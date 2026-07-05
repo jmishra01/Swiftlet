@@ -7,7 +7,7 @@ use crate::{
     lexer::{Symbol, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::utils::dot_state,
+    parser::utils::{dot_state, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
     terms,
 };
@@ -515,11 +515,7 @@ impl ClrParser {
 
         if rule.rule_option.is_expand() && children.len() == 1 {
             stack_symbols.push(children.pop().unwrap());
-        } else if children.len() == 1
-            && let Some(Ast::Tree(name, _)) = children.first()
-            && let Some(alias_rule) = rule.rule_option.alias_rule()
-            && alias_rule.contains(name)
-        {
+        } else if seq_in_rule_alias(&rule, &children) {
             stack_symbols.push(children.pop().unwrap());
         } else {
             children.reverse();
@@ -640,13 +636,47 @@ impl ParserBackend for ClrParser {
                     }
                 }
             } else {
-                return Err(ParseError::RuleNotFound(lookahead.token.word().to_string()).into());
+                let (line, column) = tokenizer.get_line_column();
+                let location = tokenizer.get_start();
+                let expected = self
+                    .state_terminals
+                    .get(&state)
+                    .map(|sym| {
+                        sym.iter()
+                            .filter_map(|s| tokenizer.get_terminal_def(s))
+                            .map(|td| td.value.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let text = tokenizer.get_text().to_string();
+                let caret = format!("{}^", " ".repeat(column.saturating_sub(1)));
+                return Err(ParseError::FailedToParse {
+                    location,
+                    line,
+                    column,
+                    expected,
+                    text,
+                    caret,
+                }
+                .into());
             }
         }
         if let Some(ast) = stack_symbols.pop() {
             return Ok(ast);
         }
-        Err(ParseError::FailedToParse(tokenizer.get_text().to_string()).into())
+        let (line, column) = tokenizer.get_line_column();
+        let location = tokenizer.get_start();
+        let text = tokenizer.get_text().to_string();
+        let caret = format!("{}^", " ".repeat(column.saturating_sub(1)));
+        Err(ParseError::FailedToParse {
+            location,
+            line,
+            column,
+            expected: vec![],
+            text,
+            caret,
+        }
+        .into())
     }
 }
 

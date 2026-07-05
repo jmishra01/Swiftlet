@@ -3,7 +3,7 @@ use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
-use crate::parser::utils::dot_state;
+use crate::parser::utils::{dot_state, seq_in_rule_alias};
 use crate::parser_frontends::GrammarRuntime;
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -99,7 +99,7 @@ struct LeoItem {
 
 /// An Earley item with backpointers for deferred AST construction.
 ///
-/// Children are **not** accumulated during parsing. Instead `backpointers` records
+/// Children are **not** accumulated during parsing. Instead, `backpointers` records
 /// how this item was reached, and the full tree is reconstructed in a single
 /// post-parse pass -- eliminating the O(n2) child-cloning cascade of the eager approach.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,7 +183,7 @@ impl ChartColumn {
     /// - **Explicit mode**: new backpointers are merged onto the existing item so all
     /// derivations remain available for tree reconstruction.
     ///
-    /// Returns the items's index if a new slot was created, `None` if merged or dopped.
+    /// Returns the item's index if a new slot was created, `None` if merged or dopped.
     fn insert(&mut self, mut item: EarleyItem, resolve: bool) -> Option<usize> {
         let core = StateCore {
             rule: ArcPtr(item.rule.clone()),
@@ -291,7 +291,7 @@ impl EarleyParser {
         // and only for a non-nullable comppleter (`state_start < i`), which guarantees the chain
         // columns are full build and avoids same-column (nullable) hazards.
         //
-        // When a deterministic reigght-recursive chain exists, jump straight to its topmost
+        // When a deterministic right-recursive chain exists, jump straight to its topmost
         // item in one step instead of walking 0(chain) intermediate completions.
         if resolve && state_start < i && self.ensure_leo(chart, state_start, &rule_origin) {
             let leo = &chart[state_start].leo[&rule_origin];
@@ -356,7 +356,7 @@ impl EarleyParser {
     /// so advancing completes it).
     ///
     /// Implemented iteratively (no recursion) so arbitrarily deep right-recursive chains
-    /// cannot over flow the stack. Every level walked shares the same topmost item, so the
+    /// cannot overflow the stack. Every level walked shares the same topmost item, so the
     /// whole deterministic chain is memoized in one pass -- giving amortized O(n) total.
     fn ensure_leo(&self, chart: &mut Vec<ChartColumn>, j: usize, a: &Arc<Symbol>) -> bool {
         if chart[j].leo.contains_key(a) {
@@ -554,6 +554,7 @@ impl EarleyParser {
         self.wrap_contribution(&rule, seq, parent_expand, parent_origin)
     }
 
+
     /// Applies the hidden / expand / alias tree-transformation rules to a completed rule's
     /// child sequence, yielding the node(s) it contributes to its parent. Shared by chart-item
     /// completion and Leo-chain recontribution (which synthesizes items not present in the chart).
@@ -568,10 +569,7 @@ impl EarleyParser {
             seq
         } else if seq.len() == 1 && rule.expand {
             seq
-        } else if seq.len() == 1
-            && let Some(Ast::Tree(name, _)) = seq.first()
-            && let Some(alias) = rule.rule_option.alias_rule()
-            && alias.contains(name) {
+        } else if seq_in_rule_alias(&rule, &seq) {
             seq
         } else {
             vec![Ast::Tree(rule.origin.as_str().to_string(), seq)]
@@ -611,10 +609,10 @@ impl EarleyParser {
                     let (pc, pi, cc, ci) = (*parent_col, *parent_item, *completer_col, *completer_item);
                     let parent_expand = chart[pc].items[pi].rule.expand;
                     let parent_origin = chart[pc].items[pi].rule.origin.clone();
-                    let parent_seqs = self.build_all_sequence(chart, pc, pi);
-                    let contribs = self.contribution_all(chart, cc, ci, parent_expand, &parent_origin);
-                    for parent_seq in &parent_seqs {
-                        for contrib in &contribs {
+                    let parent_seq = self.build_all_sequence(chart, pc, pi);
+                    let contrib = self.contribution_all(chart, cc, ci, parent_expand, &parent_origin);
+                    for parent_seq in &parent_seq {
+                        for contrib in &contrib {
                             let mut seq = parent_seq.clone();
                             seq.extend(contrib.clone());
                             results.push(seq);
@@ -678,9 +676,18 @@ impl EarleyParser {
         expected_token: &[Arc<Symbol>],
     ) -> Result<Ast, SwiftletError> {
         let Some(last_col) = chart.last() else {
-            return Err(ParseError::FailedToParse(
-                "earley parser produced no chart columns".to_string(),
-            )
+            let (line, column) = tokenizer.get_line_column();
+            let location = tokenizer.get_start();
+            let text = tokenizer.get_text().to_string();
+            let caret = format!("{}^", " ".repeat(column.saturating_sub(1)));
+            return Err(ParseError::FailedToParse {
+                location,
+                line,
+                column,
+                expected: vec![],
+                text,
+                caret,
+            }
             .into());
         };
 
@@ -985,7 +992,7 @@ mod tests {
             .expect_err("empty chart should return an error");
         assert!(matches!(
             err,
-            SwiftletError::Parse(ParseError::FailedToParse(_))
+            SwiftletError::Parse(ParseError::FailedToParse { .. })
         ));
     }
 }

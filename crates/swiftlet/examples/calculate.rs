@@ -1,6 +1,9 @@
 use std::sync::Arc;
 use swiftlet::preclude::*;
 
+#[global_allocator]
+static  ALLOC: dhat::Alloc = dhat::Alloc;
+
 fn calculate(ast: &Ast) -> i32 {
     match ast {
         Ast::Token(token) => token.word().parse::<i32>().unwrap(),
@@ -16,6 +19,7 @@ fn calculate(ast: &Ast) -> i32 {
 }
 
 fn main() {
+    let _profiler = dhat::Profiler::new_heap();
     let grammar = r#"
         start: expr
         expr: expr "+" INT -> add
@@ -45,4 +49,6 @@ fn main() {
             println!("Error: {}", e);
         }
     }
+
+    println!("{:?}", _profiler);
 }

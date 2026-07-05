@@ -148,3 +148,6 @@ TODO.md
 
 # Coverage file
 tarpaulin-report.html
+
+# Memory profile
+dhat-heap.json
