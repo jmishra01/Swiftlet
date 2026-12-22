@@ -156,7 +156,7 @@ multi_test!(
     r#"
     s: A
     A: "a" B
-    B: ["b" "c"]
+    B: ["b" | "c"]
     "#,
     "ab",
     "s",
@@ -170,7 +170,7 @@ multi_test!(
     r#"
     s: A
     A: "a" B
-    B: ["b" "c"]
+    B: ["b" | "c"]
     "#,
     "ac",
     "s",

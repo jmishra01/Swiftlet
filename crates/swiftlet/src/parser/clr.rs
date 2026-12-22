@@ -1,4 +1,4 @@
-use crate::error::{LexerError, ParseError, SwiftletError};
+use crate::error::{ParseError, SwiftletError};
 use crate::lexer::TokenMatch;
 use crate::{
     ParserConfig,
@@ -7,7 +7,7 @@ use crate::{
     lexer::{Symbol, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::utils::dot_state,
+    parser::utils::{ROOT_RULE, dot_state, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
     terms,
 };
@@ -123,6 +123,11 @@ pub(crate) fn get_last_symbol() -> Arc<Symbol> {
     terms!("$END")
 }
 
+/// Returns the terminal standing for input that no expected terminal matches.
+fn unexpected_symbol() -> Arc<Symbol> {
+    terms!("$UNEXPECTED")
+}
+
 /// Creates a stable comparison key for an item set.
 fn item_set_key(items: &ItemSet) -> ItemSetKey {
     let mut key = items
@@ -158,7 +163,7 @@ pub(crate) fn setup(
     }
 
     let augmented_grammar = Arc::new(Rule::new(
-        non_terms!("gamma"),
+        non_terms!(ROOT_RULE),
         vec![start],
         Arc::new(RuleMeta::default()),
         0,
@@ -175,6 +180,7 @@ pub struct ClrParser {
     pub(crate) rules: Vec<Arc<Rule>>,
     pub(crate) mapped: SymbolMap,
     pub(crate) first: First,
+    nullable: FxHashSet<Arc<Symbol>>,
     action: Action,
     goto: GoTo,
     #[allow(dead_code)]
@@ -186,10 +192,14 @@ pub struct ClrParser {
 
 impl ClrParser {
     /// Creates a CLR parser and builds canonical items plus ACTION/GOTO tables.
-    pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, parser_conf: Arc<ParserConfig>) -> ClrParser {
+    pub(crate) fn new(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_conf: Arc<ParserConfig>,
+    ) -> ClrParser {
         let (rules, mapped) = setup(parser_frontend.clone(), non_terms!(parser_conf.start));
 
-        let first = first_set(&rules);
+        let nullable = nullable_set(&rules);
+        let first = first_set(&rules, &nullable);
 
         #[cfg(feature = "debug")]
         if parser_conf.debug {
@@ -202,6 +212,7 @@ impl ClrParser {
             rules,
             mapped,
             first,
+            nullable,
             action: FxHashMap::default(),
             goto: FxHashMap::default(),
             state_symbol: FxHashMap::default(),
@@ -318,7 +329,12 @@ impl ClrParser {
         &self,
         canonical_items: &VecItemSet,
         transition: &GoTo,
-    ) -> (Action, GoTo, StateSymbol, FxHashMap<usize, Vec<Arc<Symbol>>>) {
+    ) -> (
+        Action,
+        GoTo,
+        StateSymbol,
+        FxHashMap<usize, Vec<Arc<Symbol>>>,
+    ) {
         let mut action: Action = FxHashMap::default();
         let mut goto: GoTo = FxHashMap::default();
         let mut state_symbol: StateSymbol = FxHashMap::default();
@@ -326,7 +342,7 @@ impl ClrParser {
         for (index, item) in canonical_items.iter().enumerate() {
             for it in item.iter() {
                 if it.is_complete() {
-                    if it.rule.origin == non_terms!("gamma") {
+                    if it.rule.origin == non_terms!(ROOT_RULE) {
                         action
                             .entry((index, get_last_symbol()))
                             .or_default()
@@ -395,8 +411,13 @@ impl ClrParser {
         if lr_table.len() == 1 {
             return Ok(lr_table.first().unwrap());
         }
-        let conflict_label =
-            || lr_table.iter().map(|x| x.name()).collect::<Vec<_>>().join("-");
+        let conflict_label = || {
+            lr_table
+                .iter()
+                .map(|x| x.name())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
         let mut best_action = None;
         let mut best_priority = 0usize;
 
@@ -468,26 +489,7 @@ impl ClrParser {
         stack_states.push(pos);
         stack_symbols.push(Ast::Token(lookahead.token.clone()));
 
-        match self.get_lookahead(tokenizer, pos) {
-            Ok(next_lookahead) => match next_lookahead {
-                Some(next_lookahead) => Ok(next_lookahead),
-                None => Err(LexerError::State(pos.to_string()).into()),
-            },
-            Err(_) => {
-                let token = Arc::new(Token::new(
-                    Arc::<str>::from(get_last_symbol().as_ref().as_str()),
-                    0,
-                    get_last_symbol().as_ref().as_str().len(),
-                    0,
-                    get_last_symbol(),
-                ));
-                Ok(TokenMatch {
-                    token,
-                    next_start: 0,
-                    next_line: 0,
-                })
-            }
-        }
+        self.get_lookahead(tokenizer, pos)
     }
 
     /// Executes reduce action and performs goto transition.
@@ -513,20 +515,13 @@ impl ClrParser {
             }
         }
 
-        if rule.rule_option.is_expand() && children.len() == 1 {
-            stack_symbols.push(children.pop().unwrap());
-        } else if children.len() == 1
-            && let Some(Ast::Tree(name, _)) = children.first()
-            && let Some(alias_rule) = rule.rule_option.alias_rule()
-            && alias_rule.contains(name)
+        if (rule.rule_option.is_expand() && children.len() == 1)
+            || seq_in_rule_alias(rule, &children)
         {
             stack_symbols.push(children.pop().unwrap());
         } else {
             children.reverse();
-            stack_symbols.push(Ast::Tree(
-                rule.origin.as_ref().as_str().to_string(),
-                children,
-            ));
+            stack_symbols.push(Ast::Tree(rule.tree_name().to_string(), children));
         }
 
         if let Some(index) = stack_states.last()
@@ -540,16 +535,23 @@ impl ClrParser {
     }
 
     /// Scans for the next token in `state` by probing all terminals expected there,
-    /// returning the highest-priority match. Returns an `$END` sentinel when no terminal matches,
-    /// signaling end-of-input to the shift/reduce loop.
+    /// returning the highest-priority match. When nothing matches, returns the `$END` sentinel if
+    /// the input is used up, and otherwise a sentinel that has no action and so fails the parse.
+    ///
+    /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
     /// The terminal list is pre-sorted at construction time so no allocation occurs here.
     fn get_lookahead(
         &self,
         tokenizer: &mut Tokenizer,
         state: usize,
-    ) -> Result<Option<TokenMatch>, SwiftletError> {
-        let terminals = self.state_terminals.get(&state).unwrap();
+    ) -> Result<TokenMatch, SwiftletError> {
+        // A state has no terminals when it only waits for a rule that can never be completed.
+        let terminals = self
+            .state_terminals
+            .get(&state)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
 
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
@@ -563,26 +565,41 @@ impl ClrParser {
             }
         }
 
+        let mut empty_match = None;
         for sym in terminals {
-            match tokenizer.peek_token_with_next_symbol(sym) {
-                Ok(Some(lookahead)) => {
-                    #[cfg(feature = "debug")]
-                    if self.parser_conf.debug {
-                        println!("lookahead: {:?}", lookahead);
-                    }
-                    tokenizer.commit_token_match(&lookahead);
-                    return Ok(Some(lookahead));
+            if let Some(lookahead) = tokenizer.peek_token_with_next_symbol(sym)? {
+                if lookahead.token.start() == lookahead.token.end() {
+                    empty_match.get_or_insert(lookahead);
+                    continue;
                 }
-                Ok(None) => {}
-                Err(err) => return Err(err),
+                #[cfg(feature = "debug")]
+                if self.parser_conf.debug {
+                    println!("lookahead: {:?}", lookahead);
+                }
+                tokenizer.commit_token_match(&lookahead);
+                return Ok(lookahead);
             }
         }
 
-        Ok(Some(TokenMatch {
-            token: Arc::new(Token::new("", 0, 0, 0, get_last_symbol())),
+        let sentinel = if tokenizer.at_end() {
+            get_last_symbol()
+        } else {
+            unexpected_symbol()
+        };
+        let max_empty = self.parser_frontend.get_parser().max_empty_matches();
+        if let Some(lookahead) = empty_match
+            && tokenizer.empty_matches() < max_empty
+            && !self.action.contains_key(&(state, sentinel.clone()))
+        {
+            tokenizer.commit_token_match(&lookahead);
+            return Ok(lookahead);
+        }
+
+        Ok(TokenMatch {
+            token: Arc::new(Token::new("", 0, 0, 0, sentinel)),
             next_start: 0,
             next_line: 0,
-        }))
+        })
     }
 }
 
@@ -600,15 +617,7 @@ impl ParserBackend for ClrParser {
     fn parse(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
         let mut stack_states = vec![0usize];
         let mut stack_symbols = Vec::new();
-        let mut lookahead = match self.get_lookahead(tokenizer, 0) {
-            Ok(lookahead) => match lookahead {
-                Some(lookahead) => lookahead,
-                None => return Err(LexerError::State("0".to_string()).into()),
-            },
-            Err(err) => {
-                return Err(err);
-            }
-        };
+        let mut lookahead = self.get_lookahead(tokenizer, 0)?;
 
         loop {
             let state = *stack_states.last().unwrap();
@@ -640,13 +649,47 @@ impl ParserBackend for ClrParser {
                     }
                 }
             } else {
-                return Err(ParseError::RuleNotFound(lookahead.token.word().to_string()).into());
+                let (line, column) = tokenizer.get_line_column();
+                let location = tokenizer.get_start();
+                let expected = self
+                    .state_terminals
+                    .get(&state)
+                    .map(|sym| {
+                        sym.iter()
+                            .filter_map(|s| tokenizer.get_terminal_def(s))
+                            .map(|td| td.value.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let text = tokenizer.get_text().to_string();
+                let caret = tokenizer.caret();
+                return Err(ParseError::FailedToParse {
+                    location,
+                    line,
+                    column,
+                    expected,
+                    text,
+                    caret,
+                }
+                .into());
             }
         }
         if let Some(ast) = stack_symbols.pop() {
             return Ok(ast);
         }
-        Err(ParseError::FailedToParse(tokenizer.get_text().to_string()).into())
+        let (line, column) = tokenizer.get_line_column();
+        let location = tokenizer.get_start();
+        let text = tokenizer.get_text().to_string();
+        let caret = tokenizer.caret();
+        Err(ParseError::FailedToParse {
+            location,
+            line,
+            column,
+            expected: vec![],
+            text,
+            caret,
+        }
+        .into())
     }
 }
 
@@ -676,20 +719,26 @@ pub(crate) fn closure(
         if !next_symbol.is_terminal()
             && let Some(productions) = lr_parser.mapped.get(next_symbol)
         {
-            if let Some(v) = item.rule.expansion[item.dot + 1..].first() {
-                let lookahead = lr_parser.get_first(v).unwrap();
-                for (index, rule) in productions.iter() {
-                    for lh in lookahead.iter() {
-                        let next_item = Arc::new(ClrItem::new(*index, 0, rule.clone(), lh.clone()));
-                        if items.insert(next_item.clone()) {
-                            worklist.push(next_item);
-                        }
-                    }
+            // FIRST of everything after the symbol; the item's own lookahead shows through when
+            // all of it can be empty.
+            let mut lookahead = SymbolSet::new();
+            let mut rest_is_nullable = true;
+            for symbol in &item.rule.expansion[item.dot + 1..] {
+                if let Some(first) = lr_parser.get_first(symbol) {
+                    lookahead.extend(first.iter().cloned());
                 }
-            } else {
-                for (index, rule) in productions.iter() {
-                    let next_item =
-                        Arc::new(ClrItem::new(*index, 0, rule.clone(), item.lookahead.clone()));
+                if !lr_parser.nullable.contains(symbol) {
+                    rest_is_nullable = false;
+                    break;
+                }
+            }
+            if rest_is_nullable {
+                lookahead.insert(item.lookahead.clone());
+            }
+
+            for (index, rule) in productions.iter() {
+                for lh in lookahead.iter() {
+                    let next_item = Arc::new(ClrItem::new(*index, 0, rule.clone(), lh.clone()));
                     if items.insert(next_item.clone()) {
                         worklist.push(next_item);
                     }
@@ -711,8 +760,7 @@ fn find_canonical_items(
     let mut pending = vec![0usize];
 
     while let Some(item_index) = pending.pop() {
-        let symbols: Vec<Arc<Symbol>> =
-            next_symbols_by_index[item_index].iter().cloned().collect();
+        let symbols: Vec<Arc<Symbol>> = next_symbols_by_index[item_index].iter().cloned().collect();
 
         for symbol in &symbols {
             let moved_items: Vec<Arc<ClrItem>> = canonical_items[item_index]
@@ -772,39 +820,50 @@ pub(crate) fn canonical_items(lr_parser: &mut ClrParser) -> (VecItemSet, GoTo) {
     (canonical_items, transitions)
 }
 
+/// Computes the non-terminals that can match nothing.
+fn nullable_set(rules: &[Arc<Rule>]) -> FxHashSet<Arc<Symbol>> {
+    let mut nullable: FxHashSet<Arc<Symbol>> = FxHashSet::default();
+    loop {
+        let known = nullable.len();
+        for rule in rules {
+            if rule.expansion.iter().all(|sym| nullable.contains(sym)) {
+                nullable.insert(rule.origin.clone());
+            }
+        }
+        if nullable.len() == known {
+            return nullable;
+        }
+    }
+}
+
 /// Computes FIRST sets used during CLR closure expansion.
-pub(crate) fn first_set(rules: &[Arc<Rule>]) -> First {
-    let mut first: First = rules
-        .iter()
-        .map(|x| (x.origin.clone(), SymbolSet::new()))
-        .collect();
+pub(crate) fn first_set(rules: &[Arc<Rule>], nullable: &FxHashSet<Arc<Symbol>>) -> First {
+    let mut first: First = FxHashMap::default();
+    for rule in rules {
+        first.entry(rule.origin.clone()).or_default();
+        for terminal in rule.expansion.iter().filter(|sym| sym.is_terminal()) {
+            first
+                .entry(terminal.clone())
+                .or_default()
+                .insert(terminal.clone());
+        }
+    }
 
     let mut added = true;
-
     while added {
         added = false;
-        for rule in rules.iter() {
-            let origin = &rule.origin;
-            if let Some(e) = rule.expansion.first() {
-                if e.is_terminal() {
-                    if first.get_mut(origin).unwrap().insert(e.clone()) {
-                        added = true;
-                    }
-                    let val = first.entry(e.clone()).or_default();
-                    val.insert(e.clone());
-                } else if !first[e].is_empty() {
-                    // Collect into Vec (not SymbolSet) to avoid hashing the temp buffer;
-                    // two separate borrows of `first` are needed because `e` and `origin`
-                    // could be the same key.
-                    let e_symbols: Vec<Arc<Symbol>> = first[e].iter().cloned().collect();
-                    let origin_symbol_set  = first.get_mut(origin).unwrap();
-                    let val_len = origin_symbol_set.len();
-                    origin_symbol_set.extend(e_symbols);
-                    added = (origin_symbol_set.len() > val_len) || added;
+        for rule in rules {
+            for symbol in &rule.expansion {
+                // Collected first because `symbol` and the origin may be the same key.
+                let symbols: Vec<Arc<Symbol>> =
+                    first.get(symbol).into_iter().flatten().cloned().collect();
+                let origin = first.entry(rule.origin.clone()).or_default();
+                let known = origin.len();
+                origin.extend(symbols);
+                added |= origin.len() > known;
+                if !nullable.contains(symbol) {
+                    break;
                 }
-            }
-            for t in rule.expansion[1..].iter().filter(|x| x.is_terminal()) {
-                first.entry(t.clone()).or_default().insert(t.clone());
             }
         }
     }
@@ -812,8 +871,6 @@ pub(crate) fn first_set(rules: &[Arc<Rule>]) -> First {
 }
 
 // ---------------- CLR Debug ---------------- //
-/// Prints numbered rules for debug tracing.
-
 #[cfg(feature = "debug")]
 #[inline]
 /// Prints FIRST sets for debug tracing.

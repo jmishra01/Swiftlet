@@ -1,0 +1,79 @@
+"""Regression tests for bugs that reached Python through the Rust core."""
+
+import unittest
+
+from swiftlet import Swiftlet, Token
+
+from helpers import ALGORITHMS
+
+
+def words(tree) -> list[str]:
+    return [token.get_word() for token in tree.scan_values(lambda _: True)]
+
+
+class RegressionTests(unittest.TestCase):
+    def check(self, grammar: str, accepted: dict[str, list[str]], rejected=()) -> None:
+        for algorithm in ALGORITHMS:
+            parser = Swiftlet(grammar, algorithm=algorithm)
+            for text, expected in accepted.items():
+                with self.subTest(algorithm=algorithm, text=text):
+                    self.assertEqual(words(parser.parse(text)), expected)
+            for text in rejected:
+                with self.subTest(algorithm=algorithm, text=text):
+                    with self.assertRaises(ValueError):
+                        parser.parse(text)
+
+    def test_trailing_input_is_an_error(self) -> None:
+        self.check('start: "a" "b"', {"ab": ["a", "b"]}, ["abZZZ"])
+
+    def test_every_regex_alternative_is_anchored(self) -> None:
+        self.check('start: "x" A\nA: /a|b/', {"xb": ["x", "b"]}, ["xzzb"])
+
+    def test_rules_can_match_nothing(self) -> None:
+        self.check('start: b "c"\nb: "a"?', {"c": ["c"], "ac": ["a", "c"]})
+
+    def test_group_alternatives_stay_separate(self) -> None:
+        self.check(
+            'start: "x" ["b" | "c" "d"]',
+            {"x": ["x"], "xb": ["x", "b"], "xcd": ["x", "c", "d"]},
+            ["xbcd"],
+        )
+
+    def test_differently_cased_literals_do_not_collide(self) -> None:
+        self.check('start: "a" "A"', {"aA": ["a", "A"]}, ["aa", "AA"])
+
+    def test_ignore_accepts_a_regex(self) -> None:
+        self.check('start: "a" "b"\n%ignore /\\t+/', {"a\t\tb": ["a", "b"]})
+
+    def test_inline_regex_matches_unicode(self) -> None:
+        self.check("start: /.+/", {"aé": ["aé"]})
+
+    def test_token_lines_follow_ignored_newlines(self) -> None:
+        for algorithm in ALGORITHMS:
+            parser = Swiftlet(
+                "start: WORD+\n%import (WS, WORD)\n%ignore WS", algorithm=algorithm
+            )
+            tokens = parser.parse("a\n\nb").get_children()
+            self.assertTrue(all(isinstance(token, Token) for token in tokens))
+            self.assertEqual([token.get_line() for token in tokens], [0, 2])
+
+    def test_bad_grammars_raise_instead_of_ending_the_process(self) -> None:
+        for grammar in (
+            "start: T\nT: /(/",
+            'start: T\nT: "z".."a"',
+            'start.-1: "a"',
+            "start: FOO",
+        ):
+            for algorithm in ALGORITHMS:
+                with self.subTest(grammar=grammar, algorithm=algorithm):
+                    with self.assertRaises(ValueError):
+                        Swiftlet(grammar, algorithm=algorithm)
+
+    def test_missing_start_rule_raises(self) -> None:
+        for algorithm in ALGORITHMS:
+            with self.assertRaises(ValueError):
+                Swiftlet('start: "a"', start="nope", algorithm=algorithm).parse("a")
+
+
+if __name__ == "__main__":
+    unittest.main()

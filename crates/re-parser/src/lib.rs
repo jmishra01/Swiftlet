@@ -86,7 +86,10 @@ mod tests {
     fn test_concat_literals() {
         assert_eq!(
             parse("ab"),
-            Ok(Regex::Concat(vec![Regex::Literal('a'), Regex::Literal('b')]))
+            Ok(Regex::Concat(vec![
+                Regex::Literal('a'),
+                Regex::Literal('b')
+            ]))
         );
     }
 
@@ -158,7 +161,10 @@ mod tests {
 
     #[test]
     fn test_invalid_escape() {
-        assert!(matches!(parse(r"\z"), Err(ParseError::InvalidEscape('z', _))));
+        assert!(matches!(
+            parse(r"\z"),
+            Err(ParseError::InvalidEscape('z', _))
+        ));
     }
 
     // --------------------------------------------------------------- quantifiers
@@ -356,12 +362,18 @@ mod tests {
 
     #[test]
     fn test_unmatched_open_paren() {
-        assert!(matches!(parse("(a"), Err(ParseError::UnmatchedOpenParen(_))));
+        assert!(matches!(
+            parse("(a"),
+            Err(ParseError::UnmatchedOpenParen(_))
+        ));
     }
 
     #[test]
     fn test_unmatched_close_paren() {
-        assert!(matches!(parse("a)"), Err(ParseError::UnmatchedCloseParen(_))));
+        assert!(matches!(
+            parse("a)"),
+            Err(ParseError::UnmatchedCloseParen(_))
+        ));
     }
 
     // -------------------------------------------------------- character classes
@@ -420,7 +432,10 @@ mod tests {
 
     #[test]
     fn test_invalid_range() {
-        assert!(matches!(parse("[z-a]"), Err(ParseError::InvalidRange('z', 'a'))));
+        assert!(matches!(
+            parse("[z-a]"),
+            Err(ParseError::InvalidRange('z', 'a'))
+        ));
     }
 
     #[test]

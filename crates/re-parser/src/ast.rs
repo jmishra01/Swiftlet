@@ -154,9 +154,7 @@ impl Regex {
 
             Regex::Concat(nodes) => nodes.iter().map(Regex::min_width).sum(),
 
-            Regex::Alternation(nodes) => {
-                nodes.iter().map(Regex::min_width).min().unwrap_or(0)
-            }
+            Regex::Alternation(nodes) => nodes.iter().map(Regex::min_width).min().unwrap_or(0),
         }
     }
 

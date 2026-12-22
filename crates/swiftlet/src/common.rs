@@ -3,7 +3,8 @@ use crate::terminal_def;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-static COMMON_TERMINALS: LazyLock<HashMap<String, Arc<TerminalDef>>> = LazyLock::new(build_common_terminals);
+static COMMON_TERMINALS: LazyLock<HashMap<String, Arc<TerminalDef>>> =
+    LazyLock::new(build_common_terminals);
 
 pub(crate) fn get_common_terminals() -> &'static HashMap<String, Arc<TerminalDef>> {
     &COMMON_TERMINALS
@@ -21,16 +22,15 @@ pub(crate) fn build_common_terminals() -> HashMap<String, Arc<TerminalDef>> {
     let upper_case_letter = "[A-Z]";
     let letter = "[a-zA-Z]";
     let word = format!("{letter}+");
-    let cname = "[_a-zA-Z][_a-zA-Z0-9]+";
+    let cname = "[_a-zA-Z][_a-zA-Z0-9]*";
     let ws_inline = r"(\s|\t)+";
     let ws = r"[ \t\f\r\n]+";
     let cr = r"\r";
     let lf = r"\n";
     let newline = r"(\r?\n)+";
     let sh_comment = r"#[^\n]*";
-    // let string_pattern = r#""([^"\\]*(\\[^"]*)*)""#;
-    let string_pattern = r#"".*?""#;
-    let quote_pattern = "'.*?'";
+    let string_pattern = r#""(?:[^"\\\n]|\\.)*""#;
+    let quote_pattern = r"'(?:[^'\\\n]|\\.)*'";
 
     HashMap::from([
         (

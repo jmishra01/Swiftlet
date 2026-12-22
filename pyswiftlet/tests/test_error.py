@@ -19,7 +19,7 @@ class ErrorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "conflict"):
             parser.parse("1 + 2 + 3")
 
-    def test_clr_returns_rule_not_found_for_unknown_start_token(self) -> None:
+    def test_clr_returns_parse_location_for_unknown_start_token(self) -> None:
         grammar = r"""
         start: expr
         expr: INT
@@ -28,10 +28,10 @@ class ErrorTests(unittest.TestCase):
         """
         parser = Swiftlet(grammar, algorithm="clr")
 
-        with self.assertRaisesRegex(ValueError, "Didn't find any rule for word"):
+        with self.assertRaisesRegex(ValueError, "Failed to parse at position"):
             parser.parse("abc")
 
-    def test_clr_returns_rule_not_found_for_incomplete_expression(self) -> None:
+    def test_clr_returns_parse_location_for_incomplete_expression(self) -> None:
         grammar = r"""
         start: expr
         expr: INT "+" INT
@@ -40,7 +40,7 @@ class ErrorTests(unittest.TestCase):
         """
         parser = Swiftlet(grammar, algorithm="clr")
 
-        with self.assertRaisesRegex(ValueError, "Didn't find any rule for word"):
+        with self.assertRaisesRegex(ValueError, "Failed to parse at position"):
             parser.parse("42 +")
 
     def test_from_file_returns_error_for_missing_grammar_file(self) -> None:

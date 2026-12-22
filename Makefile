@@ -8,13 +8,27 @@ ROUNDS ?= 200
 REPETITIONS ?= 50
 ALGORITHM ?= earley
 
-.PHONY: build-rust build-python build-python-extension test-python bench-rust bench-python compare-benchmarks clean-python-artifacts
+.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust bench-python compare-benchmarks clean-python-artifacts
+
+check-rust: format-check-rust lint-rust test-rust doc-rust
+
+format-rust:
+	cargo fmt --all
+
+format-check-rust:
+	cargo fmt --all -- --check
+
+lint-rust:
+	cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+doc-rust:
+	RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
 
 build-rust:
 	cargo build -p swiftlet --release
 
 test-rust:
-	cargo test -p swiftlet -q
+	cargo test --workspace --all-features
 
 bench-rust:
 	cargo bench -p swiftlet -q

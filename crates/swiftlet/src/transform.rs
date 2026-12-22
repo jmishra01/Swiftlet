@@ -1,666 +1,680 @@
 use crate::ast::Ast;
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
-use crate::lexer::{RegexFlag, Symbol, TerminalDef, get_symbol};
-use crate::terminal_def;
-use fancy_regex::Regex;
-use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use crate::lexer::{RegexFlag, Symbol, TerminalDef};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
-static ESCAPE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\p{P})").unwrap());
-static REGEX_FLAGS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/[imsux]*$").unwrap());
+/// Upper bound on the number of productions a single sequence may be multiplied out into.
+///
+/// Optional items are normally expanded in place (`a? b` becomes `a b | b`), which keeps LR
+/// tables free of avoidable conflicts. The count doubles with every optional, so past this
+/// limit an optional is moved to a nullable helper rule instead.
+const MAX_INLINE_ALTERNATIVES: usize = 256;
 
-pub type OptVecStr = Option<Vec<String>>;
-pub type OptStr = Option<String>;
+type Result<T> = std::result::Result<T, SwiftletError>;
+/// One production body.
+type Alternative = Vec<Arc<Symbol>>;
+
+fn grammar_error<T>(message: impl Into<String>) -> Result<T> {
+    Err(GrammarError::Parse(message.into()).into())
+}
+
+/// Returns the text of the first token below `ast`.
+fn leaf_text(ast: &Ast) -> &str {
+    ast.tokens().next().map(|token| token.word()).unwrap_or("")
+}
+
+/// Returns the child nodes of `ast`, or an empty slice for a token.
+fn children(ast: &Ast) -> &[Ast] {
+    ast.children().unwrap_or_default()
+}
 
 /// Recursively collects all leaf token values from an AST subtree.
 ///
 /// Double-quoted strings have their surrounding quotes stripped; bare tokens are
-/// returned as-is. Used to extract imported/ignored terminal names from grammar directives.
+/// returned as-is. Used to extract imported terminal names from grammar directives.
 pub(crate) fn fetch_terminals(ast: &Ast) -> Vec<String> {
-    match ast {
-        Ast::Tree(_, childs) => childs.iter().flat_map(fetch_terminals).collect::<Vec<_>>(),
-        Ast::Token(token) => {
-            let word = token.word();
-            vec![if word.starts_with("\"") & word.ends_with("\"") {
-                word[1..word.len() - 1].to_string()
-            } else {
-                word.to_string()
-            }]
+    ast.tokens()
+        .map(|token| token.word().trim_matches('"').to_string())
+        .collect()
+}
+
+/// Splits a grammar string literal into its unescaped text and case-insensitivity flag.
+fn parse_literal(literal: &str) -> (String, bool) {
+    let (body, ignore_case) = match literal.strip_suffix("\"i") {
+        // `"i` is a flag only when another quote opens the literal.
+        Some(body) if body.starts_with('"') => (body, true),
+        _ => (literal.strip_suffix('"').unwrap_or(literal), false),
+    };
+    (
+        unescape(body.strip_prefix('"').unwrap_or(body)),
+        ignore_case,
+    )
+}
+
+/// Resolves backslash escapes; unknown escapes are kept verbatim.
+fn unescape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(pos) = rest.find('\\') {
+        out.push_str(&rest[..pos]);
+        rest = &rest[pos + 1..];
+        let hex = |digits: usize| {
+            rest.get(1..1 + digits)
+                .filter(|code| code.bytes().all(|b| b.is_ascii_hexdigit()))
+                .and_then(|code| u32::from_str_radix(code, 16).ok())
+                .and_then(char::from_u32)
+                .map(|ch| (ch, 1 + digits))
+        };
+        let resolved = match rest.chars().next() {
+            Some('n') => Some(('\n', 1)),
+            Some('r') => Some(('\r', 1)),
+            Some('t') => Some(('\t', 1)),
+            Some('f') => Some(('\u{c}', 1)),
+            Some('v') => Some(('\u{b}', 1)),
+            Some(ch @ ('\\' | '"' | '\'')) => Some((ch, 1)),
+            Some('x') => hex(2),
+            Some('u') => hex(4),
+            _ => None,
+        };
+        match resolved {
+            Some((ch, width)) => {
+                out.push(ch);
+                rest = &rest[width..];
+            }
+            None => out.push('\\'),
         }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Splits `/pattern/flags` into its pattern and flags.
+fn split_regex(literal: &str) -> (&str, &str) {
+    let body = literal.strip_prefix('/').unwrap_or(literal);
+    body.rsplit_once('/').unwrap_or((body, ""))
+}
+
+/// Builds the character class matched by a `"a".."z"` range node.
+fn range_pattern(node: &Ast) -> Result<String> {
+    let bounds: Vec<(String, bool)> = node
+        .tokens()
+        .map(|token| parse_literal(token.word()))
+        .collect();
+    let single = |text: &str| {
+        let mut chars = text.chars();
+        chars.next().filter(|_| chars.next().is_none())
+    };
+    let [(first, first_ci), (last, last_ci)] = bounds.as_slice() else {
+        return grammar_error("a range needs a start and an end");
+    };
+    let (Some(start), Some(end)) = (single(first), single(last)) else {
+        return grammar_error(format!(
+            "range \"{first}\"..\"{last}\" must have a single character on each side"
+        ));
+    };
+    if start > end {
+        return grammar_error(format!("range \"{first}\"..\"{last}\" is reversed"));
+    }
+    let escape = |ch: char| {
+        if ch.is_ascii_punctuation() {
+            format!("\\{ch}")
+        } else {
+            ch.to_string()
+        }
+    };
+    let class = format!("[{}-{}]", escape(start), escape(end));
+    Ok(if *first_ci || *last_ci {
+        format!("(?i:{class})")
+    } else {
+        class
+    })
+}
+
+/// Parses the optional priority of a `rule` or `term` node (`NAME.10: ...`).
+fn parse_priority(node: &Ast) -> Result<isize> {
+    let Some(priority) = children(node)
+        .iter()
+        .find(|child| child.tree_name() == Some("priority"))
+    else {
+        return Ok(0);
+    };
+    let text = leaf_text(priority);
+    match text.parse() {
+        Ok(priority) => Ok(priority),
+        Err(_) => grammar_error(format!("priority '{text}' is out of range")),
     }
 }
 
 /// Compiles terminal AST nodes from a grammar parse tree into [`TerminalDef`] instances.
 ///
-/// Walk through terminal declarations in order, resolving cross-references between them
-/// (e.g. when one terminal pattern references another by name). Build-in terminals supplied via
-/// `known_terminals` are available for lookup but not re-emitted.
+/// References between terminals are resolved on demand, so declaration order does not matter.
+/// Built-in terminals supplied via `known_terminals` are available for lookup but not re-emitted.
 pub struct TerminalCompiler<'a> {
-    terminals: Vec<&'a Ast>,
-    map: HashMap<String, Arc<TerminalDef>>,
-    local_terminal_names: Vec<String>,
-    index: usize,
-    terminal_len: usize,
+    terminals: Vec<(&'a str, &'a Ast)>,
+    known: HashMap<String, Arc<TerminalDef>>,
+    patterns: HashMap<&'a str, String>,
+    in_progress: Vec<&'a str>,
 }
 
 impl<'a> TerminalCompiler<'a> {
-    /// Creates a new compiler with the grammar's terminal AST nodes and any pre-resolved build-in
-    /// terminals that may be referenced by the grammar's patterns/
-    pub fn new(
-        terminals: Vec<&'a Ast>,
-        known_terminals: HashMap<String, Arc<TerminalDef>>,
-    ) -> Self {
-        let terminal_len = terminals.len();
+    /// Creates a new compiler with the grammar's terminal AST nodes and any pre-resolved built-in
+    /// terminals that may be referenced by the grammar's patterns.
+    pub fn new(terminals: Vec<&'a Ast>, known: HashMap<String, Arc<TerminalDef>>) -> Self {
         Self {
-            terminals,
-            map: known_terminals,
-            local_terminal_names: Vec::new(),
-            index: 0,
-            terminal_len,
+            terminals: terminals
+                .into_iter()
+                .map(|term| (leaf_text(term), term))
+                .collect(),
+            known,
+            patterns: HashMap::new(),
+            in_progress: Vec::new(),
         }
     }
 
-    /// Returns the [`TerminalDef`]s produced by the most recent [`compile`](Self::compile) call,
-    /// in declaration order, excluding any pre-supplied built-in terminals.
-    pub fn get_terminals(&self) -> Vec<Arc<TerminalDef>> {
-        self.local_terminal_names
+    /// Compiles every terminal, returning the definitions in declaration order.
+    pub fn compile(mut self) -> Result<Vec<Arc<TerminalDef>>> {
+        let mut seen = HashSet::new();
+        for (name, _) in &self.terminals {
+            if !seen.insert(*name) || self.known.contains_key(*name) {
+                return grammar_error(format!("Terminal '{name}' is defined more than once."));
+            }
+        }
+
+        let mut compiled = Vec::with_capacity(self.terminals.len());
+        for (name, term) in self.terminals.clone() {
+            let pattern = self.resolve(name)?;
+            compiled.push(Arc::new(TerminalDef::try_with_regex(
+                name,
+                &pattern,
+                RegexFlag::default(),
+                parse_priority(term)?,
+            )?));
+        }
+        Ok(compiled)
+    }
+
+    /// Returns the regex source of the terminal called `name`.
+    fn resolve(&mut self, name: &str) -> Result<String> {
+        if let Some(terminal) = self.known.get(name) {
+            return Ok(terminal.value.clone());
+        }
+        if let Some(pattern) = self.patterns.get(name) {
+            return Ok(pattern.clone());
+        }
+        let Some(&(name, term)) = self.terminals.iter().find(|(other, _)| *other == name) else {
+            return grammar_error(undefined_terminal(name));
+        };
+        if self.in_progress.contains(&name) {
+            return grammar_error(format!(
+                "Terminal '{name}' refers to itself; use a rule for recursion."
+            ));
+        }
+        self.in_progress.push(name);
+        let pattern = self.pattern(children(term).last().unwrap_or(term))?;
+        self.in_progress.pop();
+        self.patterns.insert(name, pattern.clone());
+        Ok(pattern)
+    }
+
+    /// Joins the patterns of `nodes` as alternatives.
+    fn alternation(&mut self, nodes: &[Ast]) -> Result<String> {
+        let patterns = nodes
             .iter()
-            .filter_map(|name| self.map.get(name).cloned())
-            .collect()
+            .map(|node| self.pattern(node))
+            .collect::<Result<Vec<_>>>()?;
+        Ok(match patterns.as_slice() {
+            [pattern] => pattern.clone(),
+            _ => format!("(?:{})", patterns.join("|")),
+        })
     }
 
-    /// Processes all terminal AST nodes in order, populating the internal definition map.
-    ///
-    /// Call [`get_terminals`](Self::get_terminals) afterward to retrieve the results.
-    pub fn compile(&mut self) {
-        while self.index < self.terminal_len {
-            let terminal = self.terminals[self.index];
-            self._transform(terminal);
-            self.index += 1;
-        }
-    }
-
-    fn transform_string(&mut self, child: &[Ast]) -> OptStr {
-        let first = child.first().unwrap();
-        if let Some(w) = self._transform(first) {
-            if w.ends_with("\"i") {
-                let word = &w.as_str()[1..w.len() - 2];
-                let word = ESCAPE.replace_all(word, r"\$1");
-                return Some(format!("(?i:{})", word));
-            }
-            let word = &w.as_str()[1..w.len() - 1];
-            let word = ESCAPE.replace_all(word, r"\$1");
-            return Some(word.to_string());
-        }
-        None
-    }
-
-    fn transform_regex(&mut self, child: &[Ast]) -> OptStr {
-        let first = child.first().unwrap();
-        let pattern = self._transform(first)?;
-        let mut pattern = pattern.as_str();
-        pattern = pattern.strip_prefix("/")?;
-
-        let captures = REGEX_FLAGS.captures(pattern).unwrap().unwrap();
-        let capture = captures.get(0).unwrap().as_str();
-        pattern = pattern.strip_suffix(capture)?;
-        let mut flags = String::new();
-
-        for flag in "isux".chars() {
-            if capture.contains(flag) {
-                flags = format!("{}{}", flags, flag);
-            }
-        }
-
-        let mut pattern = if !flags.is_empty() {
-            format!("(?{}:{})", flags, pattern)
-        } else {
-            pattern.to_string()
-        };
-        if capture.contains("m") {
-            pattern = format!("(?m:^{})", pattern);
-        }
-        Some(pattern)
-    }
-
-    fn transform_maybe(&mut self, child: &[Ast]) -> OptStr {
-        let first = child.first().unwrap();
-        let maybe = self._transform(first)?;
-        Some(format!("[{}]", maybe))
-    }
-
-    fn transform_op_expansion(&mut self, child: &[Ast]) -> OptStr {
-        let first = child.first().unwrap();
-        let second = child.last().unwrap();
-        let sign = self._transform(second)?;
-
-        match first {
-            Ast::Tree(name, _) => match name.as_str() {
-                "terminal" => {
-                    let terminal = self._transform(first)?;
-                    let is_contains = self.map.contains_key(&terminal);
-                    if !is_contains {
-                        for index in (self.index + 1)..self.terminal_len {
-                            let terminal = self.terminals[index];
-                            self._transform(terminal);
-                        }
-                    }
-                    let value = self.map.get(&terminal).unwrap();
-                    Some(format!("({}){}", value.value, sign))
-                }
-                _ => {
-                    let value = self._transform(first)?;
-                    Some(format!("{}{}", value, sign))
-                }
-            },
-            _ => unreachable!(),
-        }
-    }
-
-    fn transform_or_expansion(&mut self, child: &[Ast]) -> OptStr {
-        let val = self.transform_resolve_internal_terminal(child)?;
-        if val.len() > 1 {
-            return Some(format!("({})", val.join("|")));
-        }
-        Some(val.first().unwrap().to_string())
-    }
-
-    fn transform_expansion(&mut self, child: &[Ast]) -> OptStr {
-        match self.transform_resolve_internal_terminal(child) {
-            Some(arr) => Some(arr.join("")),
-            None => None,
-        }
-    }
-
-    fn transform_resolve_internal_terminal(&mut self, child: &[Ast]) -> OptVecStr {
-        Some(
-            child
-                .iter()
-                .filter_map(|c| match c {
-                    Ast::Token(_) => None,
-                    Ast::Tree(name, childs) => match name.as_str() {
-                        "terminal" => {
-                            let child_terminal_name = self.transform_terminal(childs).unwrap();
-                            if !self.map.contains_key(&child_terminal_name) {
-                                for _index in (self.index + 1)..self.terminal_len {
-                                    let term = self.terminals[_index];
-                                    match term {
-                                        Ast::Tree(_, term_children) => {
-                                            let &_first =
-                                                term.trees_named("terminal")?.first()?;
-                                            let token_word = self._transform(_first)?;
-                                            if token_word.cmp(&child_terminal_name).is_eq() {
-                                                self.transform_term(term_children);
-                                            }
-                                        }
-                                        _ => unreachable!(),
-                                    }
-                                }
-                            }
-                            self.map
-                                .get(&child_terminal_name)
-                                .map(|term| term.value.clone())
-                        }
-                        _ => self._transform(c),
-                    },
+    /// Translates one grammar expression into regex source.
+    fn pattern(&mut self, ast: &Ast) -> Result<String> {
+        let nodes = children(ast);
+        match ast.tree_name().unwrap_or_default() {
+            "terminal" => self.resolve(leaf_text(ast)),
+            "string" => {
+                let (text, ignore_case) = parse_literal(leaf_text(ast));
+                let text = fancy_regex::escape(&text);
+                Ok(if ignore_case {
+                    format!("(?i:{text})")
+                } else {
+                    text.into_owned()
                 })
-                .collect::<Vec<_>>(),
-        )
-    }
-
-    fn transform_term(&mut self, child: &[Ast]) -> OptStr {
-        let first_child = child.first().unwrap();
-        let name_term = self._transform(first_child)?;
-        if self.map.contains_key(&name_term) {
-            return None;
-        }
-
-        let priority = if child.len() > 2 {
-            self._transform(&child[1])?.parse::<usize>().unwrap()
-        } else {
-            0
-        };
-        let second_child = child.last().unwrap();
-        let value = self._transform(second_child)?;
-        let terminal_def =
-            TerminalDef::with_regex(&name_term, &value, RegexFlag::default(), priority);
-        self.local_terminal_names.push(name_term.clone());
-        self.map.insert(name_term, Arc::new(terminal_def));
-        None
-    }
-
-    fn transform_terminal(&mut self, child: &[Ast]) -> OptStr {
-        self._transform(child.first().unwrap())
-    }
-
-    fn transform_range(&mut self, child: &[Ast]) -> OptStr {
-        let first = child.first().unwrap();
-        let first_range = self._transform(first)?;
-        let first_range = first_range[1..first_range.len() - 1].to_owned();
-
-        let second = child.last().unwrap();
-        let second_range = self._transform(second)?;
-        let second_range = second_range[1..second_range.len() - 1].to_owned();
-
-        Some(format!("[{}-{}]", first_range, second_range))
-    }
-
-    fn transform_priority(&mut self, child: &[Ast]) -> OptStr {
-        self._transform(child.last().unwrap())
-    }
-
-    fn _transform(&mut self, ast: &Ast) -> OptStr {
-        match ast {
-            Ast::Token(token) => Some(token.word().to_string()),
-            Ast::Tree(name, children) => match name.as_str() {
-                "term" => self.transform_term(children),
-                "string" => self.transform_string(children),
-                "expansion" => self.transform_expansion(children),
-                "or_expansion" => self.transform_or_expansion(children),
-                "op_expansion" => self.transform_op_expansion(children),
-                "terminal" => self.transform_terminal(children),
-                "regex" => self.transform_regex(children),
-                "maybe" => self.transform_maybe(children),
-                "range" => self.transform_range(children),
-                "priority" => self.transform_priority(children),
-                _ => panic!("{} tree not found.", name),
-            },
+            }
+            "regex" => {
+                let (pattern, flags) = split_regex(leaf_text(ast));
+                let mut pattern = pattern.to_string();
+                if flags.contains('m') {
+                    pattern = format!("(?m:^(?:{pattern}))");
+                }
+                let inline: String = "isux".chars().filter(|f| flags.contains(*f)).collect();
+                if !inline.is_empty() {
+                    // The newline ends a trailing `# comment` in a verbose pattern.
+                    let end = if inline.contains('x') { "\n" } else { "" };
+                    pattern = format!("(?{inline}:{pattern}{end})");
+                }
+                Ok(pattern)
+            }
+            "range" => range_pattern(ast),
+            "or_expansion" => self.alternation(nodes),
+            "expansion" => nodes
+                .iter()
+                .map(|node| Ok(isolate(self.pattern(node)?)))
+                .collect(),
+            "maybe" => Ok(format!("(?:{})?", self.alternation(nodes)?)),
+            "op_expansion" => {
+                let operand = quantifiable(self.pattern(&nodes[0])?);
+                Ok(format!("{operand}{}", leaf_text(&nodes[1])))
+            }
+            "non_terminal" => grammar_error(format!(
+                "Rule '{}' cannot be used inside a terminal.",
+                leaf_text(ast)
+            )),
+            "alias" => grammar_error("Aliases cannot be used inside a terminal."),
+            other => grammar_error(format!("'{other}' cannot be used inside a terminal.")),
         }
     }
 }
 
-/// Normalizes origin symbol and derives rule options from name and priority.
-fn origin_apply(name: &str, priority: usize, alias_rule: OptVecStr) -> (String, Arc<RuleMeta>) {
-    let is_expand = name.starts_with("?");
-    let rule_option = Arc::new(RuleMeta::new(is_expand, priority, alias_rule));
-    let clean_name = if is_expand {
-        name.strip_prefix("?").unwrap().to_string()
+/// Wraps a pattern whose alternation or inline flags would leak into its neighbours.
+fn isolate(pattern: String) -> String {
+    if pattern.contains('|') || pattern.contains("(?") {
+        format!("(?:{pattern})")
     } else {
-        name.to_string()
-    };
-
-    (clean_name, rule_option)
+        pattern
+    }
 }
 
-/// Converts grammar-parser AST nodes into parser rules and terminal definitions.
+/// Wraps a pattern so that a following `+`, `*` or `?` applies to all of it.
+fn quantifiable(pattern: String) -> String {
+    let mut chars = pattern.chars();
+    let single = match (chars.next(), chars.next(), chars.next()) {
+        (Some(_), None, _) | (Some('\\'), Some(_), None) => true,
+        (Some('['), ..) => pattern.find(']') == Some(pattern.len() - 1),
+        _ => false,
+    };
+    if single {
+        pattern
+    } else {
+        format!("(?:{pattern})")
+    }
+}
+
+/// Error text for a terminal that has no definition.
+pub(crate) fn undefined_terminal(name: &str) -> String {
+    format!(
+        "Terminal '{name}' is used, but it is not defined. \
+Define it, or import it with %import if it is built in."
+    )
+}
+
+/// Converts grammar-parser AST nodes into parser rules and anonymous terminal definitions.
 pub struct RuleCompiler {
-    terminal: Vec<Arc<TerminalDef>>,
+    /// Anonymous terminals created for literals, regexes and ranges written inside rules.
+    terminals: Vec<Arc<TerminalDef>>,
+    /// Name given to each distinct `(pattern, flags)` pair.
+    anonymous: HashMap<(String, String), Arc<Symbol>>,
+    /// Pattern of every named terminal; anonymous terminals must not reuse these names.
+    named: HashMap<String, String>,
+    /// Rule names that are taken, by declared rules or by aliases.
+    rule_names: HashSet<String>,
     count: usize,
-    cache: HashMap<String, String>,
+    helpers: HashMap<(&'static str, Vec<Alternative>), Arc<Symbol>>,
     rules: HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
 }
 
 impl RuleCompiler {
-    /// Creates an empty transformer with shared built-in terminals.
-    pub fn new() -> Self {
+    /// Creates a compiler aware of the grammar's named terminals.
+    pub fn new(named_terminals: &[Arc<TerminalDef>]) -> Self {
         Self {
-            terminal: Vec::new(),
-            count: 0usize,
-            cache: HashMap::new(),
+            terminals: Vec::new(),
+            anonymous: HashMap::new(),
+            named: named_terminals
+                .iter()
+                .map(|terminal| (terminal.name.get_value(), terminal.value.clone()))
+                .collect(),
+            rule_names: HashSet::new(),
+            count: 0,
+            helpers: HashMap::new(),
             rules: HashMap::new(),
         }
     }
 
-    /// Returns transformed grammar and validates non-terminal references.
-    pub fn get_grammar(&self) -> Result<HashMap<Arc<Symbol>, Vec<Arc<Rule>>>, SwiftletError> {
-        for v in self.rules.values() {
-            for r in v.iter() {
-                for e in r.expansion.iter() {
-                    if !e.is_terminal() && !self.rules.contains_key(e) {
-                        return Err(
-                            GrammarError::RuleProductionNotFound(e.as_str().to_string()).into()
-                        );
-                    }
+    /// Returns the compiled rules after checking that every referenced rule exists.
+    pub fn get_grammar(&self) -> Result<HashMap<Arc<Symbol>, Vec<Arc<Rule>>>> {
+        for rule in self.rules.values().flatten() {
+            for symbol in &rule.expansion {
+                if !symbol.is_terminal() && !self.rules.contains_key(symbol) {
+                    return Err(GrammarError::RuleProductionNotFound(symbol.get_value()).into());
                 }
             }
         }
-
         Ok(self.rules.clone())
     }
 
     /// Returns generated terminals.
     pub fn get_terminal(&self) -> Vec<Arc<TerminalDef>> {
-        self.terminal.clone()
+        self.terminals.clone()
     }
 
-    #[inline]
-    /// Transforms a terminal or non-terminal leaf node.
-    fn terminal_non_terminal(&mut self, tree: &[Ast]) -> OptVecStr {
-        self._transform(&tree[0])
-    }
-
-    #[inline]
-    /// Expands concatenated expressions into full production combinations.
-    fn expansions(&mut self, tree: &[Ast]) -> OptVecStr {
-        if tree.len() == 1 {
-            let ret = self._transform(&tree[0]);
-            return ret;
-        }
-        let mut v_result = Vec::from(["".to_string()]);
-        for node in tree.iter() {
-            if let Some(t) = self._transform(node) {
-                v_result = t
-                    .iter()
-                    .flat_map(|x| {
-                        v_result
-                            .iter()
-                            .map(|y| format!("{} {}", y, x.clone()).trim().to_string())
-                    })
-                    .collect::<Vec<String>>();
-            }
-        }
-
-        Some(v_result)
-    }
-
-    #[inline]
-    /// Transforms OR alternatives and memoizes generated helper rules.
-    fn or_expansion(&mut self, tree: &[Ast]) -> OptVecStr {
-        if tree.len() == 1 {
-            return self._transform(tree.first().unwrap());
-        }
-
-        let result: Vec<String> = tree
-            .iter()
-            .filter_map(|x| self._transform(x))
-            .flatten()
-            .collect();
-        let or_text = result.join("|");
-
-        if let Some(rule_name) = self.cache.get(&or_text) {
-            return Some(vec![rule_name.clone()]);
-        }
-
-        self.count += 1;
-        let rule_name = format!("_or_expr_{}", self.count);
-        self.cache.insert(or_text, rule_name.clone());
-        self.insert_rules(rule_name.as_str(), result, 0, None);
-
-        Some(vec![rule_name])
-    }
-
-    #[inline]
-    /// Expands postfix operators (`?`, `+`, `*`) into helper productions.
-    fn op_expansion(&mut self, tree: &[Ast]) -> OptVecStr {
-        let second = self._transform(&tree[1]).unwrap()[0].clone();
-
-        if let Ast::Tree(name, _) = &tree[0]
-            && name.cmp(&"terminal".to_string()).is_eq()
-        {
-            let v_result = self._transform(&tree[0]).unwrap()[0].clone();
-
-            if let Some(r) = self
-                .terminal
-                .iter()
-                .find(|&x| x.get_name().as_ref().as_str() == v_result.as_str())
-            {
-                return Some(vec![format!("{}{}", r.value, second).trim().to_string()]);
-            }
-        }
-
-        let mut v_result = Vec::from([self._transform(&tree[0]).unwrap().join(" ")]);
-
-        let second = second.trim();
-
-        match second {
-            "?" => {
-                v_result.push("".to_string());
-                Some(v_result)
-            }
-            "+" | "*" => {
-                let e = &v_result[0];
-                self.count += 1;
-                let r = format!("_expr_{}_{}", second.trim(), self.count);
-
-                self.insert_rules(
-                    r.as_str(),
-                    vec![format!("{} {}", r, e), e.to_string()],
-                    0,
-                    None,
-                );
-
-                match second {
-                    "+" => Some(vec![r]),
-                    _ => Some(vec![r, "".to_string()]),
-                }
-            }
-            _ => None,
-        }
-    }
-
-    /// Inserts a new production list into the rule map.
-    fn insert_rules(
-        &mut self,
-        rule_name: &str,
-        prod: Vec<String>,
-        priority: usize,
-        alias_rules: OptVecStr,
-    ) {
-        let (clean_name, rule_option) = origin_apply(rule_name, priority, alias_rules);
-
-        let expansion = prod
-            .iter()
-            .enumerate()
-            .map(|(order, exp)| {
-                Arc::new(Rule::new(
-                    Arc::new(Symbol::NonTerminal(clean_name.clone())),
-                    exp.split(" ").map(get_symbol).collect(),
-                    rule_option.clone(),
-                    order,
-                ))
-            })
-            .collect::<Vec<Arc<Rule>>>();
-
-        self.rules
-            .insert(get_symbol(clean_name.as_str()), expansion);
-    }
-
-    #[inline]
-    /// Transforms a rule declaration node.
-    fn rule(&mut self, tree: &[Ast]) -> OptVecStr {
-        let rule_name = self._transform(&tree[0]).unwrap();
-        let child = tree.last().unwrap();
-
-        let mut alias_rules = vec![];
-
-        if let Some(alias_trees) = child.trees_named("alias") {
-            for alias_tree in alias_trees {
-                if let Some(Ast::Tree(_, alias_childs)) = alias_tree.last_child()
-                    && let Some(Ast::Token(alias_child)) = alias_childs.last()
-                {
-                    alias_rules.push(alias_child.word().to_string());
-                }
-            }
-        }
-
-        let prod = self._transform(child).unwrap();
-        let priority = if tree.len() > 2 {
-            let priority = self._transform(&tree[1]).unwrap();
-            priority[0].as_str().parse::<usize>().unwrap()
-        } else {
-            0
-        };
-
-        self.insert_rules(rule_name[0].as_str(), prod, priority, Some(alias_rules));
-
-        None
-    }
-
-    #[inline]
-    /// Transforms a string range node into a character class regex.
-    fn range(&mut self, tree: &[Ast]) -> OptVecStr {
-        let first = self._transform(&tree[0]).unwrap();
-        let second = self._transform(&tree[1]).unwrap();
-
-        let clean = |x: &String| {
-            x.strip_prefix("\"")
-                .unwrap()
-                .strip_suffix("\"")
-                .unwrap()
-                .to_string()
-        };
-
-        let first = clean(first.first().unwrap());
-        let second = clean(second.first().unwrap());
-
-        let range = format!("[{first}-{second}]");
-
-        Some(vec![range])
-    }
-
-    #[inline]
-    /// Transforms a string literal into a synthetic terminal.
-    fn string(&mut self, tree: &[Ast]) -> OptVecStr {
-        let word = self._transform(&tree[0]).unwrap();
-        let word = word[0].strip_prefix("\"")?;
-        let is_case_insensitive = word.ends_with("\"i");
-        let word = if is_case_insensitive {
-            word.strip_suffix("\"i")?
-        } else {
-            word.strip_suffix("\"")?
-        };
-        let terminal_name = word.to_uppercase();
-
-        if is_case_insensitive {
-            self.terminal.push(terminal_def!(
-                terminal_name.as_str(),
-                word,
-                RegexFlag {
-                    i: is_case_insensitive,
-                    ..Default::default()
-                },
-                1
-            ));
-        } else {
-            self.terminal
-                .push(terminal_def!(terminal_name.as_str(), word, 1));
-        }
-
-        Some(vec![terminal_name])
-    }
-
-    #[inline]
-    /// Transforms parenthesized expressions into a helper rule.
-    fn pars(&mut self, tree: &[Ast]) -> OptVecStr {
-        let mut v_result: Vec<String> = Vec::new();
-        let mut name = "_".to_string();
-
-        for node in tree.iter() {
-            if let Some(v_str) = self._transform(node) {
-                let joined = v_str.join(" ").to_string();
-                name.push_str(joined.replace(" ", "_").as_str());
-                v_result.push(joined);
-            }
-        }
-
-        self.insert_rules(name.as_str(), v_result, 0, None);
-
-        Some(Vec::from([name]))
-    }
-
-    #[inline]
-    /// Transforms optional expression into `(expr | empty)`.
-    fn maybe(&mut self, tree: &[Ast]) -> OptVecStr {
-        let v_result = tree
-            .iter()
-            .filter_map(|x| self._transform(x))
-            .flatten()
-            .collect::<Vec<String>>()
-            .join(" ")
-            .trim()
-            .to_string();
-        Some(vec![v_result, "".to_string()])
-    }
-
-    /// Returns parsed priority token.
-    fn priority(&mut self, tree: &[Ast]) -> OptVecStr {
-        self._transform(&tree[0])
-    }
-
-    /// Transforms alias production and injects alias rule.
-    fn alias(&mut self, tree: &[Ast]) -> OptVecStr {
-        let last_node = tree.last().unwrap();
-        let rule = self._transform(last_node).unwrap();
-
-        let production = tree
-            .iter()
-            .take(tree.len() - 1)
-            .flat_map(|x| self._transform(x).unwrap())
-            .collect::<Vec<String>>()
-            .join(" ")
-            .trim()
-            .to_string();
-
-        self.insert_rules(rule.first().unwrap(), vec![production], 1, None);
-
-        Some(rule)
-    }
-
-    /// Transforms regex literal node into a synthetic regex terminal.
-    fn regex(&mut self, tree: &[Ast]) -> OptVecStr {
-        let node = tree.last().unwrap();
-        let rule = self._transform(node).unwrap();
-        let mut pattern = rule.first().unwrap().as_str();
-        pattern = pattern.strip_prefix("/")?;
-
-        let captures = REGEX_FLAGS.captures(pattern).unwrap().unwrap();
-        let capture = captures.get(0).unwrap().as_str();
-        let regex_flag = RegexFlag {
-            i: capture.contains('i'),
-            m: capture.contains('m'),
-            s: capture.contains('s'),
-            u: capture.contains('u'),
-            x: capture.contains('x'),
-        };
-
-        pattern = pattern.strip_suffix(capture)?;
-
-        let terminal_name = format!("__PATTERN__{}__1", pattern.to_uppercase());
-
-        self.terminal.push(terminal_def!(
-            terminal_name.as_str(),
-            pattern,
-            regex_flag,
-            0
-        ));
-
-        Some(vec![terminal_name])
-    }
-
-    /// Transforms a list of grammar rule AST nodes, populating the internal rule and terminal maps.
+    /// Compiles grammar rule AST nodes, populating the internal rule and terminal maps.
     ///
     /// Call [`get_grammar`](Self::get_grammar) and [`get_terminal`](Self::get_terminal)
     /// afterward to retrieve the results.
-    pub fn compile(&mut self, tree: Vec<&Ast>) -> OptVecStr {
-        let len = tree.len();
-        for i in 0..len {
-            let rule = tree.get(i).unwrap();
-            self._transform(rule);
-        }
-
-        None
+    pub fn compile(&mut self, rules: &[&Ast]) -> Result<()> {
+        self.rule_names.extend(
+            rules
+                .iter()
+                .map(|rule| leaf_text(rule).trim_start_matches('?').to_string()),
+        );
+        rules.iter().try_for_each(|rule| self.rule(rule))
     }
 
-    /// Dispatches AST transformation by node type.
-    fn _transform(&mut self, ast: &Ast) -> OptVecStr {
-        match ast {
-            Ast::Token(token) => Some(vec![token.word().to_string()]),
-            Ast::Tree(name, tree) => match name.as_str() {
-                "terminal" | "non_terminal" => self.terminal_non_terminal(tree),
-                "expansions" | "expansion" => self.expansions(tree),
-                "or_expansion" => self.or_expansion(tree),
-                "op_expansion" => self.op_expansion(tree),
-                "rule" => self.rule(tree),
-                "range" => self.range(tree),
-                "string" => self.string(tree),
-                "alias" => self.alias(tree),
-                "pars" => self.pars(tree),
-                "maybe" => self.maybe(tree),
-                "priority" => self.priority(tree),
-                "regex" => self.regex(tree),
-                _ => panic!("not matched, {name}"),
-            },
+    /// Compiles one rule declaration. Repeated declarations add alternatives.
+    fn rule(&mut self, node: &Ast) -> Result<()> {
+        let name = leaf_text(node);
+        let body = children(node).last().unwrap_or(node);
+        let aliases = body
+            .iter_trees("alias")
+            .filter_map(|alias| alias.last_child())
+            .map(|alias| leaf_text(alias).to_string())
+            .collect();
+        let Ok(priority) = usize::try_from(parse_priority(node)?) else {
+            return grammar_error(format!("Rule '{name}' cannot have a negative priority."));
+        };
+
+        let alternatives = self.alternatives(body)?;
+        let clean_name = name.trim_start_matches('?');
+        let meta = RuleMeta::new(clean_name != name, priority, Some(aliases));
+        self.insert_rules(clean_name, alternatives, meta);
+        Ok(())
+    }
+
+    /// Adds productions for `name` and returns its symbol.
+    fn insert_rules(
+        &mut self,
+        name: &str,
+        alternatives: Vec<Alternative>,
+        meta: RuleMeta,
+    ) -> Arc<Symbol> {
+        let origin = Arc::new(Symbol::NonTerminal(name.to_string()));
+        let meta = Arc::new(meta);
+        let rules = self.rules.entry(origin.clone()).or_default();
+        for expansion in alternatives {
+            let order = rules.len();
+            rules.push(Arc::new(Rule::new(
+                origin.clone(),
+                expansion,
+                meta.clone(),
+                order,
+            )));
         }
+        origin
+    }
+
+    /// Returns a hidden helper rule matching `alternatives`, reusing an equivalent one.
+    fn helper(&mut self, kind: &'static str, alternatives: Vec<Alternative>) -> Arc<Symbol> {
+        let key = (kind, alternatives);
+        if let Some(symbol) = self.helpers.get(&key) {
+            return symbol.clone();
+        }
+        self.count += 1;
+        let name = format!("{kind}_{}", self.count);
+        let mut productions = Vec::new();
+        for alternative in &key.1 {
+            if kind == "_expr_+" {
+                let mut repeated = vec![Arc::new(Symbol::NonTerminal(name.clone()))];
+                repeated.extend(alternative.iter().cloned());
+                productions.push(repeated);
+            }
+            productions.push(alternative.clone());
+        }
+        let symbol = self.insert_rules(&name, productions, RuleMeta::default());
+        self.helpers.insert(key, symbol.clone());
+        symbol
+    }
+
+    /// Expands a grammar expression into the productions it stands for.
+    ///
+    /// An empty production means that the expression can match nothing.
+    fn alternatives(&mut self, ast: &Ast) -> Result<Vec<Alternative>> {
+        let nodes = children(ast);
+        match ast.tree_name().unwrap_or_default() {
+            "terminal" => Ok(vec![vec![Arc::new(Symbol::Terminal(
+                leaf_text(ast).to_string(),
+            ))]]),
+            "non_terminal" => Ok(vec![vec![Arc::new(Symbol::NonTerminal(
+                leaf_text(ast).to_string(),
+            ))]]),
+            "string" | "regex" | "range" => {
+                Ok(vec![self.anonymous_terminal(ast)?.into_iter().collect()])
+            }
+            "expansion" => self.sequence(nodes),
+            "or_expansion" => self.choice(nodes),
+            "maybe" => {
+                let mut alternatives = self.union(nodes)?;
+                alternatives.retain(|alternative| !alternative.is_empty());
+                alternatives.push(vec![]);
+                Ok(alternatives)
+            }
+            "op_expansion" => self.repetition(&nodes[0], leaf_text(&nodes[1])),
+            "alias" => self.alias(nodes),
+            other => grammar_error(format!("'{other}' cannot be used inside a rule.")),
+        }
+    }
+
+    /// Collects the alternatives of every node.
+    fn union(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
+        let mut result = Vec::new();
+        for node in nodes {
+            result.extend(self.alternatives(node)?);
+        }
+        Ok(result)
+    }
+
+    /// Expands concatenated expressions into every combination of their alternatives.
+    fn sequence(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
+        let mut result: Vec<Alternative> = vec![vec![]];
+        for node in nodes {
+            let mut alternatives = self.alternatives(node)?;
+            if alternatives.len() > 1 && result.len() * alternatives.len() > MAX_INLINE_ALTERNATIVES
+            {
+                alternatives = vec![vec![self.helper("_optional", alternatives)]];
+            }
+            result = alternatives
+                .iter()
+                .flat_map(|tail| {
+                    result
+                        .iter()
+                        .map(move |head| head.iter().chain(tail).cloned().collect())
+                })
+                .collect();
+        }
+        // `a? a?` yields the production `a` twice; keep the first.
+        let mut seen = HashSet::new();
+        result.retain(|alternative| seen.insert(alternative.clone()));
+        Ok(result)
+    }
+
+    /// Moves `|` alternatives into a helper rule.
+    fn choice(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
+        if let [node] = nodes {
+            return self.alternatives(node);
+        }
+        let mut alternatives = self.union(nodes)?;
+        let total = alternatives.len();
+        alternatives.retain(|alternative| !alternative.is_empty());
+        let nullable = alternatives.len() < total;
+
+        let mut result = match alternatives.len() {
+            0 | 1 => alternatives,
+            _ => vec![vec![self.helper("_or_expr", alternatives)]],
+        };
+        if nullable {
+            result.push(vec![]);
+        }
+        Ok(result)
+    }
+
+    /// Expands the postfix operators `?`, `+` and `*`.
+    fn repetition(&mut self, operand: &Ast, operator: &str) -> Result<Vec<Alternative>> {
+        let mut alternatives = self.alternatives(operand)?;
+        let total = alternatives.len();
+        alternatives.retain(|alternative| !alternative.is_empty());
+        let nullable = alternatives.len() < total;
+
+        if operator != "?" && !alternatives.is_empty() {
+            alternatives = vec![vec![self.helper("_expr_+", alternatives)]];
+        }
+        if nullable || operator != "+" {
+            alternatives.push(vec![]);
+        }
+        Ok(alternatives)
+    }
+
+    /// Compiles `expansion -> name` into its own rule, which appears in the tree as `name`.
+    fn alias(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
+        let Some((alias, body)) = nodes.split_last() else {
+            return grammar_error("an alias needs an expression and a name");
+        };
+        let alias = leaf_text(alias);
+        let alternatives = self.sequence(body)?;
+
+        // The same alias may be used many times, or match a rule's name, so the rule behind
+        // each use gets a name of its own.
+        let mut name = alias.to_string();
+        let mut suffix = 2;
+        while !self.rule_names.insert(name.clone()) {
+            name = format!("{alias}@{suffix}");
+            suffix += 1;
+        }
+        let meta = RuleMeta::new(false, 1, None).with_tree_name(alias);
+        Ok(vec![vec![self.insert_rules(&name, alternatives, meta)]])
+    }
+
+    /// Returns the terminal for a literal, regex or range written outside a terminal definition.
+    ///
+    /// Returns `None` for the empty literal `""`, which matches nothing.
+    pub(crate) fn anonymous_terminal(&mut self, ast: &Ast) -> Result<Option<Arc<Symbol>>> {
+        let text = leaf_text(ast);
+        match ast.tree_name().unwrap_or_default() {
+            "string" => {
+                let (value, ignore_case) = parse_literal(text);
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                let flags = if ignore_case { "\"i" } else { "\"" };
+                let raw = text.strip_suffix('i').unwrap_or(text);
+                let raw = raw.strip_prefix('"').unwrap_or(raw);
+                let raw = raw.strip_suffix('"').unwrap_or(raw);
+                let candidates = [raw.to_uppercase(), raw.to_string()];
+                self.register(value, flags, &candidates, |name, value| {
+                    if ignore_case {
+                        let flags = RegexFlag {
+                            i: true,
+                            ..Default::default()
+                        };
+                        TerminalDef::try_with_regex(name, &fancy_regex::escape(value), flags, 1)
+                    } else {
+                        Ok(TerminalDef::with_string(name, value, 1))
+                    }
+                })
+                .map(Some)
+            }
+            kind @ ("regex" | "range") => {
+                let (pattern, flags) = if kind == "regex" {
+                    let (pattern, flags) = split_regex(text);
+                    (pattern.to_string(), flags)
+                } else {
+                    (range_pattern(ast)?, "")
+                };
+                let name = format!("__PATTERN__{}__1", pattern.to_uppercase());
+                self.register(pattern, flags, &[name], |name, pattern| {
+                    let flags = RegexFlag {
+                        i: flags.contains('i'),
+                        m: flags.contains('m'),
+                        s: flags.contains('s'),
+                        u: true,
+                        x: flags.contains('x'),
+                    };
+                    TerminalDef::try_with_regex(name, pattern, flags, 0)
+                })
+                .map(Some)
+            }
+            other => grammar_error(format!("'{other}' is not a terminal.")),
+        }
+    }
+
+    /// Reuses or creates the anonymous terminal for `(value, flags)`.
+    fn register(
+        &mut self,
+        value: String,
+        flags: &str,
+        candidates: &[String],
+        build: impl FnOnce(&str, &str) -> Result<TerminalDef>,
+    ) -> Result<Arc<Symbol>> {
+        let key = (value, flags.to_string());
+        if let Some(symbol) = self.anonymous.get(&key) {
+            return Ok(symbol.clone());
+        }
+
+        // `"if"` next to `IF: "if"` is the same token, so it shares the named terminal.
+        if flags == "\""
+            && self.named.get(&candidates[0]).map(String::as_str)
+                == Some(fancy_regex::escape(&key.0).as_ref())
+        {
+            let symbol = Arc::new(Symbol::Terminal(candidates[0].clone()));
+            self.anonymous.insert(key, symbol.clone());
+            return Ok(symbol);
+        }
+
+        let is_free = |name: &String| {
+            name != "$END"
+                && !self.named.contains_key(name)
+                && !self.anonymous.values().any(|used| used.as_str() == name)
+        };
+        let name = candidates
+            .iter()
+            .cloned()
+            .chain((2..).map(|n| format!("{}_{n}", candidates[0])))
+            .find(is_free)
+            .unwrap_or_default();
+
+        let terminal = Arc::new(build(&name, &key.0)?);
+        let symbol = terminal.name.clone();
+        self.terminals.push(terminal);
+        self.anonymous.insert(key, symbol.clone());
+        Ok(symbol)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unescape_resolves_known_escapes_and_keeps_the_rest() {
+        assert_eq!(unescape(r"a\n\t\\\x41\u00e9"), "a\n\t\\A\u{e9}");
+        assert_eq!(unescape(r"\"), "\\");
+        assert_eq!(unescape(r"\d\xZZ\é"), r"\d\xZZ\é");
+    }
+
+    #[test]
+    fn parse_literal_reads_the_case_flag() {
+        assert_eq!(parse_literal(r#""ab""#), ("ab".to_string(), false));
+        assert_eq!(parse_literal(r#""ab"i"#), ("ab".to_string(), true));
+        assert_eq!(parse_literal(r#""\"""#), ("\"".to_string(), false));
+    }
+
+    #[test]
+    fn quantifiable_wraps_only_when_needed() {
+        for pattern in ["a", r"\+", "[a-z]", r"\d"] {
+            assert_eq!(quantifiable(pattern.to_string()), pattern);
+        }
+        assert_eq!(quantifiable("ab".to_string()), "(?:ab)");
+        assert_eq!(quantifiable("[a][b]".to_string()), "(?:[a][b])");
     }
 }

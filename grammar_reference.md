@@ -110,6 +110,11 @@ Example:
 
 They are useful for operators and keywords.
 
+The escapes `\n`, `\r`, `\t`, `\f`, `\v`, `\\`, `\"`, `\'`, `\xHH` and `\uHHHH` are
+supported. Add `i` after the closing quote to ignore case: `"select"i`.
+
+A range such as `"a".."z"` matches one character between the two endpoints.
+
 Example: [gr_string_literals.rs](crates/swiftlet/examples/gr_string_literals.rs)
 
 ------------------------------------------------------------------------
@@ -156,6 +161,7 @@ Grammar expressions support repetition operators.
 | `*`      | zero or more |
 | `+`      | one or more  |
 | `?`      | optional     |
+| `[...]`  | optional     |
 
 Example:
 
@@ -206,7 +212,8 @@ Example:
     KEYWORD.10: "select"
     IDENTIFIER: /[a-zA-Z_]+/
 
-Higher priority terminals are matched first.
+Higher priority terminals are matched first. The default is `0`, and a terminal's
+priority may be negative.
 
 ------------------------------------------------------------------------
 
@@ -288,12 +295,12 @@ The `%import` directive imports grammar definitions from other modules.
 
 Example:
 
-    %import NUMBER
+    %import INT
     %import WS
 
 Or
 
-    %import ( NUMBER, WS )
+    %import (INT, WS)
 
 This allows grammar reuse and modular design.
 
@@ -301,7 +308,7 @@ This allows grammar reuse and modular design.
 
 | Terminal Name | Description                  |
 |---------------|------------------------------|
-| CWORD         | Match words separated by `_` |
+| CNAME         | Match an identifier          |
 | DECIMAL       | Match decimal number         |
 | DIGIT         | Match single digit number    |
 | HEXDIGIT      | Match hex-digit number       |
@@ -317,6 +324,16 @@ This allows grammar reuse and modular design.
 | WS            | Match white space            |
 
 Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
+
+------------------------------------------------------------------------
+
+## Comments
+
+Text from `//` to the end of the line is a comment. A `\` at the end of a line continues
+the definition on the next one.
+
+    // Greeting grammar
+    start: "hello" NAME  // the name is required
 
 ------------------------------------------------------------------------
 

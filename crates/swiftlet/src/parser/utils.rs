@@ -1,3 +1,4 @@
+use crate::ast::Ast;
 use crate::grammar::Rule;
 use std::sync::Arc;
 
@@ -23,6 +24,20 @@ pub fn dot_state(rule: &Arc<Rule>, dot: usize) -> (String, String, String) {
     (origin, before_dot, after_dot)
 }
 
+/// Name of the augmented start rule. `$` keeps it apart from rules named by the user.
+pub(crate) const ROOT_RULE: &str = "$root";
+
+pub(crate) fn seq_in_rule_alias(rule: &Rule, seq: &[Ast]) -> bool {
+    if seq.len() == 1
+        && let Some(Ast::Tree(name, _)) = seq.first()
+        && let Some(alias) = rule.rule_option.alias_rule()
+        && alias.contains(name)
+    {
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use crate::grammar::{Rule, RuleMeta};
@@ -33,13 +48,12 @@ mod tests {
     use std::sync::LazyLock;
 
     static RULES: LazyLock<Arc<Rule>> = LazyLock::new(|| {
-        let rules = Arc::new(Rule::new(
+        Arc::new(Rule::new(
             non_terms!("expr".to_string()),
             vec![non_terms!("expr"), terms!("id")],
             Arc::from(RuleMeta::default()),
             0,
-        ));
-        rules
+        ))
     });
 
     #[test]

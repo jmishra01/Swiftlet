@@ -20,7 +20,7 @@ fn main() {
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
-    match parser.parse(&text) {
+    match parser.parse(text) {
         Ok(ast) => {
             ast.print()
             // Output: Tree("start", [Tree("hello", ["hello"]), Tree("world", ["world"])])

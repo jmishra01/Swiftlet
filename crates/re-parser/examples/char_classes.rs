@@ -57,11 +57,11 @@ fn main() {
     println!("\n=== Escape shorthands inside brackets ===");
     print_class(r"[\d]");
     print_class(r"[\w\s]");
-    print_class(r"[^\W_]");   // word chars minus underscore
+    print_class(r"[^\W_]"); // word chars minus underscore
 
     println!("\n=== Mixed ===");
-    print_class(r"[a-z\d_]");   // lowercase letter, digit, or underscore
-    print_class(r"[^a-z\s]");   // not a lowercase letter and not whitespace
+    print_class(r"[a-z\d_]"); // lowercase letter, digit, or underscore
+    print_class(r"[^a-z\s]"); // not a lowercase letter and not whitespace
 
     println!("\n=== Class inside a larger pattern ===");
     let pattern = r"[A-Z][a-z]+";

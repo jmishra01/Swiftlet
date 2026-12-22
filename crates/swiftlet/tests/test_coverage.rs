@@ -53,21 +53,14 @@ fn rule_compiler_maybe_in_rule_clr() {
 }
 
 #[test]
-fn rule_compiler_range_in_rule_is_exercised() {
-    // Covers RuleCompiler::range() (lines 476-493). A range like "a".."z" in a
-    // rule body produces `[a-z]` which get_symbol() classifies as NonTerminal
-    // (contains lowercase chars), so grammar compilation fails with
-    // RuleProductionNotFound — that's the expected behaviour.
-    let grammar = "start: letter\nletter: \"a\"..\"z\"\n";
-    let err = match Swiftlet::from_str(grammar) {
-        Ok(_) => panic!("range-in-rule with lowercase chars should fail to compile"),
-        Err(e) => e,
-    };
-    assert!(
-        matches!(err, SwiftletError::Grammar(_)),
-        "expected GrammarError, got: {:?}",
-        err
-    );
+fn rule_compiler_range_in_rule() {
+    // A range written directly in a rule becomes an anonymous terminal.
+    let s = Swiftlet::from_str("start: letter\nletter: \"a\"..\"z\"\n").unwrap();
+    for config in [earley("start"), clr("start")] {
+        let parser = s.parser(config);
+        assert!(parser.parse("q").is_ok());
+        assert!(parser.parse("5").is_err());
+    }
 }
 
 #[test]
@@ -204,7 +197,11 @@ fn terminal_compiler_multiline_regex_flag() {
     "#;
     // If the regex compiles, the grammar loads successfully.
     let result = Swiftlet::from_str(grammar);
-    assert!(result.is_ok(), "multiline regex grammar should compile: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "multiline regex grammar should compile: {:?}",
+        result.err()
+    );
 }
 
 // ---------- Earley explicit ambiguity coverage ----------
@@ -249,10 +246,7 @@ fn clr_parse_fails_cleanly_on_incomplete_input() {
     let s = Swiftlet::from_str(grammar).unwrap();
     let err = s.parser(clr("start")).parse("x").unwrap_err();
     assert!(
-        matches!(
-            err,
-            SwiftletError::Parse(_) | SwiftletError::Lexer(_)
-        ),
+        matches!(err, SwiftletError::Parse(_) | SwiftletError::Lexer(_)),
         "unexpected error type: {:?}",
         err
     );
@@ -314,7 +308,11 @@ fn rule_compiler_expandable_rule_earley() {
     );
     let result2 = s.parser(earley("start")).parse("hello").unwrap();
     let text2 = result2.inline_text();
-    assert!(!text2.contains("Tree(\"value\""), "?value should expand: {}", text2);
+    assert!(
+        !text2.contains("Tree(\"value\""),
+        "?value should expand: {}",
+        text2
+    );
 }
 
 #[test]
@@ -383,7 +381,11 @@ fn earley_explicit_ambiguity_with_expandable_rule() {
     });
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     let result = swiftlet.parser(config).parse("1 + 2 + 3");
-    assert!(result.is_ok(), "explicit ambiguity with ?base should succeed: {:?}", result.err());
+    assert!(
+        result.is_ok(),
+        "explicit ambiguity with ?base should succeed: {:?}",
+        result.err()
+    );
 }
 
 // ---------- CLR parser errors ----------
@@ -400,5 +402,8 @@ fn clr_fails_on_unknown_token_at_start() {
         .parser(clr("start"))
         .parse("abc")
         .unwrap_err();
-    assert!(matches!(err, SwiftletError::Parse(_) | SwiftletError::Lexer(_)));
+    assert!(matches!(
+        err,
+        SwiftletError::Parse(_) | SwiftletError::Lexer(_)
+    ));
 }

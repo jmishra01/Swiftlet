@@ -21,7 +21,7 @@ fn main() {
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
-    let parsed_text = parser.parse(&text);
+    let parsed_text = parser.parse(text);
 
     match parsed_text {
         Ok(tree) => {

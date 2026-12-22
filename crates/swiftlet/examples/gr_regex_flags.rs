@@ -13,7 +13,7 @@ fn main() {
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     for text in texts {
-        match parser.parse(&text) {
+        match parser.parse(text) {
             Ok(ast) => {
                 ast.print()
                 // Output:

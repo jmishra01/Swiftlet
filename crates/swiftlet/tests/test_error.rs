@@ -36,7 +36,7 @@ fn clr_returns_conflict_for_ambiguous_grammar() {
 }
 
 #[test]
-fn clr_returns_rule_not_found_for_unknown_start_token() {
+fn clr_returns_failed_to_parse_for_unknown_start_token() {
     let grammar = r#"
     start: expr
     expr: INT
@@ -54,12 +54,12 @@ fn clr_returns_rule_not_found_for_unknown_start_token() {
 
     assert!(matches!(
         err,
-        SwiftletError::Parse(ParseError::RuleNotFound(word)) if word.is_empty()
+        SwiftletError::Parse(ParseError::FailedToParse { .. })
     ));
 }
 
 #[test]
-fn clr_returns_rule_not_found_for_incomplete_expression() {
+fn clr_returns_failed_to_parse_for_incomplete_expression() {
     let grammar = r#"
     start: expr
     expr: INT "+" INT
@@ -77,7 +77,7 @@ fn clr_returns_rule_not_found_for_incomplete_expression() {
 
     assert!(matches!(
         err,
-        SwiftletError::Parse(ParseError::RuleNotFound(word)) if word.is_empty()
+        SwiftletError::Parse(ParseError::FailedToParse { .. })
     ));
 }
 

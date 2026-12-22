@@ -38,8 +38,18 @@ pub enum ParseError {
     Conflict { description: String },
     #[error("Didn't find transition for non-terminal: {0:?}")]
     Transition(String),
-    #[error("Failed to parse input text: \"{0}\"")]
-    FailedToParse(String),
+    #[error(
+        "Failed to parse at position {location} (line {line}, column {column}). \
+Expected one of: {expected:?}\n{text}\n{caret}"
+    )]
+    FailedToParse {
+        location: usize,
+        line: usize,
+        column: usize,
+        expected: Vec<String>,
+        text: String,
+        caret: String,
+    },
     #[error("Didn't find any rule for word: \"{0}\" in the given grammar.")]
     RuleNotFound(String),
 }

@@ -56,6 +56,11 @@ impl GrammarRules {
         &self.all_expansions
     }
 
+    /// Limit on consecutive zero-width tokens, which stops `Z+` from matching nothing forever.
+    pub(crate) fn max_empty_matches(&self) -> usize {
+        self.all_expansions.iter().map(|rule| rule.len()).sum()
+    }
+
     /// Returns all rules for the specified symbol, if present.
     pub fn get_expansion(&self, key: &Arc<Symbol>) -> Option<&Vec<Arc<Rule>>> {
         self.rules.get(key)

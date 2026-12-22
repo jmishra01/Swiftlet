@@ -1,6 +1,6 @@
+use crate::lexer::Token;
 use std::collections::VecDeque;
 use std::fmt::Display;
-use crate::lexer::Token;
 use std::sync::Arc;
 
 /// Represents either a token leaf or a named tree node in the parse result.
@@ -131,7 +131,7 @@ impl Ast {
     /// Use this as the building block for custom searches. For name-filtered tree-only
     /// traversal prefer [`iter_trees`](Self::iter_trees)
     pub fn iter_all(&self) -> AstDfsIter<'_> {
-        AstDfsIter {stack: vec![self]}
+        AstDfsIter { stack: vec![self] }
     }
 
     /// Returns a breadth-first iterators **every** node in this subtree.
@@ -141,7 +141,7 @@ impl Ast {
     pub fn iter_subtree(&self) -> AstBfsIter<'_> {
         let mut queue = VecDeque::new();
         queue.push_back(self);
-        AstBfsIter {queue}
+        AstBfsIter { queue }
     }
 
     /// Returns an iterator over every leaf [`Token`] in this subtree, depth first.
@@ -161,7 +161,10 @@ impl Ast {
     /// ```ignore
     /// let nums: Vec<_> = ast.find_tokens("INT").map(|t| t.word()).collect();
     /// ```
-    pub fn find_tokens<'a>(&'a self, terminal: &'a str) -> impl Iterator<Item = &'a Arc<Token>> + 'a {
+    pub fn find_tokens<'a>(
+        &'a self,
+        terminal: &'a str,
+    ) -> impl Iterator<Item = &'a Arc<Token>> + 'a {
         self.iter_all().filter_map(move |n| match n {
             Ast::Token(tok) if tok.terminal() == terminal => Some(tok),
             _ => None,
@@ -177,8 +180,9 @@ impl Ast {
     /// ```
     pub fn find_pred<'a, F>(&'a self, predicate: F) -> impl Iterator<Item = &'a Ast> + 'a
     where
-        F: Fn(&Ast) -> bool + 'a, {
-        self.iter_all().filter(move |n| predicate(*n))
+        F: Fn(&Ast) -> bool + 'a,
+    {
+        self.iter_all().filter(move |n| predicate(n))
     }
 
     /// Yields the `.word()` text of every token for which `pred` returns `true`, depth-first.
@@ -188,7 +192,8 @@ impl Ast {
     /// ```
     pub fn scan_values<'a, F>(&'a self, pred: F) -> impl Iterator<Item = &'a str> + 'a
     where
-        F: Fn(&Token) -> bool + 'a, {
+        F: Fn(&Token) -> bool + 'a,
+    {
         self.iter_all().filter_map(move |n| match n {
             Ast::Token(tok) if pred(tok.as_ref()) => Some(tok.word()),
             _ => None,
@@ -270,7 +275,6 @@ impl<'a> Iterator for AstBfsIter<'a> {
     }
 }
 
-
 /// Converts an AST to a compact single-line textual form.
 fn inline_print(tree: &Ast) -> String {
     let mut buf = String::new();
@@ -292,7 +296,7 @@ fn write_inline(tree: &Ast, buf: &mut String) {
                 buf.push_str(token.word());
                 buf.push_str("\")");
             }
-        },
+        }
         Ast::Tree(name, children) => {
             buf.push_str("Tree(\"");
             buf.push_str(name);
@@ -418,17 +422,13 @@ mod tests {
         let first_expr = tree.tree("expr");
         assert!(matches!(first_expr, Some(Ast::Tree(name, _)) if name == "expr"));
 
-        let expr_nodes = tree
-            .trees_named("expr")
-            .expect("expr nodes should exist");
+        let expr_nodes = tree.trees_named("expr").expect("expr nodes should exist");
         assert_eq!(expr_nodes.len(), 2);
 
-        let leaf_nodes = tree
-            .trees_named("leaf")
-            .expect("leaf nodes should exist");
+        let leaf_nodes = tree.trees_named("leaf").expect("leaf nodes should exist");
         assert_eq!(leaf_nodes.len(), 1);
 
-        assert!(matches!(tree.tree("missing"), None));
+        assert!(tree.tree("missing").is_none());
         assert_eq!(token_ast("x", "IDENT").trees_named("expr"), None);
     }
 
@@ -495,7 +495,7 @@ mod tests {
     fn node_label(n: &Ast) -> &str {
         match n {
             Ast::Tree(name, _) => name.as_str(),
-            Ast::Token(tok) => tok.terminal()
+            Ast::Token(tok) => tok.terminal(),
         }
     }
 
@@ -511,7 +511,12 @@ mod tests {
         //          |--- leaf -> Token(__RAW, "c")
         let tree = sample_tree();
         let labels: Vec<_> = tree.iter_all().map(node_label).collect();
-        assert_eq!(labels, vec!["root", "expr", "IDENT", "_hidden", "expr", "IDENT", "leaf", "__RAW"]);
+        assert_eq!(
+            labels,
+            vec![
+                "root", "expr", "IDENT", "_hidden", "expr", "IDENT", "leaf", "__RAW"
+            ]
+        );
     }
 
     #[test]
@@ -529,7 +534,12 @@ mod tests {
         // Level 1: expr, _hidden
         // Level 2: IDENT("a"), expr, leaf
         // Level 3: IDENT("b"), __RAW("c")
-        assert_eq!(labels, vec!["root", "expr", "_hidden", "IDENT", "expr", "leaf", "IDENT", "__RAW"]);
+        assert_eq!(
+            labels,
+            vec![
+                "root", "expr", "_hidden", "IDENT", "expr", "leaf", "IDENT", "__RAW"
+            ]
+        );
     }
 
     #[test]
@@ -555,11 +565,11 @@ mod tests {
 
     #[test]
     fn find_tokens_filters_by_terminal_name() {
-        let tree  = sample_tree();
+        let tree = sample_tree();
 
         // Only IDENT tokens
         let ident_words: Vec<_> = tree.find_tokens("IDENT").map(|t| t.word()).collect();
-        assert_eq!(ident_words, vec!["a","b"]);
+        assert_eq!(ident_words, vec!["a", "b"]);
 
         // Only __RAW tokens
         let raw_words: Vec<_> = tree.find_tokens("__RAW").map(|t| t.word()).collect();
@@ -583,7 +593,10 @@ mod tests {
         assert_eq!(token_nodes.len(), 3);
 
         // Predicate that matches nothing
-        assert_eq!(tree.find_pred(|n| n.tree_name() == Some("missing")).count(), 0);
+        assert_eq!(
+            tree.find_pred(|n| n.tree_name() == Some("missing")).count(),
+            0
+        );
     }
 
     #[test]

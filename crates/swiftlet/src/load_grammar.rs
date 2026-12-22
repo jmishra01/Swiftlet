@@ -1,14 +1,14 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use crate::engine::ParserEngine;
 use crate::common::get_common_terminals;
+use crate::engine::ParserEngine;
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Algorithm, Rule, create_rules};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
-use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals};
+use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals, undefined_terminal};
 use crate::{ParserConfig, terminal_def};
 
 pub(crate) static PARSER: LazyLock<Arc<GrammarRuntime>> = LazyLock::new(grammar_runtime);
@@ -35,15 +35,21 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
         terminal_def!("TERMINAL", "_?[A-Z][_A-Z0-9]*", RegexFlag::default(), 22),
         terminal_def!(
             "STRING",
-            r#""(\\"|\\|[^"\n])*?"i?"#,
+            r#""(\\\\|\\"|\\|[^"\n])*?"i?"#,
             RegexFlag::default(),
             21
         ),
         terminal_def!("REGEXP", _regex.as_str(), RegexFlag::default(), 20),
-        terminal_def!("_NL_OR", r"(\r?\n)+\s*\|", RegexFlag::default(), 19),
-        terminal_def!("_NL", r"(\r?\n)+\s*", RegexFlag::default(), 18),
+        // Line breaks absorb the comments and blank lines around them.
+        terminal_def!(
+            "_NL_OR",
+            r"((//[^\n]*)?\r?\n\s*)+\|",
+            RegexFlag::default(),
+            19
+        ),
+        terminal_def!("_NL", r"((//[^\n]*)?\r?\n\s*)+", RegexFlag::default(), 18),
         terminal_def!("WS", r"[ \t]+", RegexFlag::default(), 17),
-        terminal_def!("BACKSLASH", r"\\[ ]*\n", RegexFlag::default(), 16),
+        terminal_def!("BACKSLASH", r"\\[ \t]*\r?\n", RegexFlag::default(), 16),
         terminal_def!("_TO", "->", 15),
         terminal_def!("_IGNORE", r"%ignore", 14),
         terminal_def!("_IMPORT", r"%import", 13),
@@ -66,7 +72,7 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
 /// Returns grammar-language production rules.
 pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
     create_rules([
-        ("start", vec!["_list"]),
+        ("start", vec!["_list", "_NL _list"]),
         ("_list", vec!["_item", "_item _list"]),
         ("_item", vec!["rule", "term", "ignore", "import"]),
         (
@@ -128,7 +134,7 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
 pub(crate) fn grammar_runtime() -> Arc<GrammarRuntime> {
     let parser_conf = Arc::new(GrammarRules::new(
         grammar_rules(),
-        Vec::from(["WS".to_string(), "COMMENT".to_string()]),
+        Vec::from(["WS".to_string(), "BACKSLASH".to_string()]),
     ));
     let lexer_conf = Arc::new(LexerConf::new(grammar_terminals()));
 
@@ -142,69 +148,75 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         .map_err(|e| GrammarError::Parse(e.to_string()))?;
 
     let common_terminals = get_common_terminals();
-    let imported_terminals = tree
-        .trees_named("import")
-        .map(|imports| {
-            imports
-                .iter()
-                .flat_map(|import| fetch_terminals(import))
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
-
-    let mut terminals = if let Some(terminals) = tree.trees_named("term") {
-        let known_terminals = imported_terminals
-            .iter()
-            .filter_map(|name| {
-                common_terminals
-                    .get(name)
-                    .map(|terminal| (name.clone(), terminal.clone()))
-            })
-            .collect::<HashMap<_, _>>();
-        let mut terminal_compiler = TerminalCompiler::new(terminals, known_terminals);
-        terminal_compiler.compile();
-        terminal_compiler.get_terminals()
-    } else {
-        vec![]
-    };
-
-    let ignores: Vec<String> = tree
-        .trees_named("ignore")
-        .map(|ignores| ignores.iter().flat_map(|t| fetch_terminals(t)).collect())
-        .unwrap_or_default();
-
-    terminals.reserve(ignores.len() + imported_terminals.len());
-
-    let mut update_terminals = |arg0: &String| {
-        if let Some(t) = common_terminals.get(arg0) {
-            terminals.push(t.clone());
-        } else {
-            terminals.push(Arc::new(TerminalDef::with_regex(
-                arg0,
-                arg0,
-                RegexFlag::default(),
-                5
-            )));
+    let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
+    for import in tree.iter_trees("import") {
+        for name in fetch_terminals(import) {
+            let Some(terminal) = common_terminals.get(&name) else {
+                return Err(GrammarError::Parse(format!(
+                    "'{name}' is not a built-in terminal, so it cannot be imported."
+                ))
+                .into());
+            };
+            known_terminals.insert(name, terminal.clone());
         }
-    };
+    }
 
-    ignores.iter().chain(imported_terminals.iter()).for_each(&mut update_terminals);
+    let terms = tree.iter_trees("term").collect();
+    let mut terminals = TerminalCompiler::new(terms, known_terminals.clone()).compile()?;
+    terminals.extend(known_terminals.into_values());
 
-    let Some(rules) = tree.trees_named("rule") else {
+    // Built-in terminals may be ignored without importing them first.
+    for ignored in tree
+        .iter_trees("ignore")
+        .flat_map(|ignore| ignore.iter_trees("terminal"))
+        .flat_map(fetch_terminals)
+    {
+        if terminals.iter().any(|def| def.name.as_str() == ignored) {
+            continue;
+        }
+        match common_terminals.get(&ignored) {
+            Some(terminal) => terminals.push(terminal.clone()),
+            None => return Err(GrammarError::Parse(undefined_terminal(&ignored)).into()),
+        }
+    }
+
+    let rules: Vec<_> = tree.iter_trees("rule").collect();
+    if rules.is_empty() {
         return Err(GrammarError::Parse(
             "grammar does not contain any rule definitions".to_string(),
-        ).into());
-    };
+        )
+        .into());
+    }
 
-    let mut transformer = RuleCompiler::new();
+    let mut compiler = RuleCompiler::new(&terminals);
+    compiler.compile(&rules)?;
 
-    transformer.compile(rules);
+    let mut ignores = Vec::new();
+    for ignored in tree
+        .iter_trees("ignore")
+        .flat_map(|ignore| ignore.children().unwrap_or_default())
+    {
+        if ignored.tree_name() == Some("terminal") {
+            ignores.extend(fetch_terminals(ignored));
+        } else if let Some(symbol) = compiler.anonymous_terminal(ignored)? {
+            ignores.push(symbol.get_value());
+        }
+    }
 
-    let rules = transformer.get_grammar()?;
+    let rules = compiler.get_grammar()?;
+    terminals.extend(compiler.get_terminal());
 
-    terminals.extend(transformer.get_terminal());
+    let defined: HashSet<&Arc<Symbol>> = terminals.iter().map(|def| def.get_name()).collect();
+    for symbol in rules.values().flatten().flat_map(|rule| &rule.expansion) {
+        if symbol.is_terminal() && !defined.contains(symbol) {
+            return Err(GrammarError::Parse(undefined_terminal(symbol.as_str())).into());
+        }
+    }
+
     terminals.sort_by(|first, second| {
-        second.priority.cmp(&first.priority)
+        second
+            .priority
+            .cmp(&first.priority)
             .then(second.max_width.cmp(&first.max_width))
             .then(second.min_width.cmp(&first.min_width))
             .then(second.value.len().cmp(&first.value.len()))
@@ -222,7 +234,6 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
 
     Ok(Arc::new(GrammarRuntime::new(lexer_conf, parser_conf)))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -382,7 +393,6 @@ mod tests {
         "#,
         r#"Tree("start", [Tree("rule", [Tree("non_terminal", [Token(RULE, "s")]), Tree("or_expansion", [Tree("non_terminal", [Token(RULE, "e")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""+"")]), Tree("string", [Token(STRING, ""-"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "t")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""*"")]), Tree("string", [Token(STRING, ""\"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "d")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "d")]), Tree("or_expansion", [Tree("expansion", [Tree("string", [Token(STRING, ""("")]), Tree("non_terminal", [Token(RULE, "e")]), Tree("string", [Token(STRING, "")"")])]), Tree("non_terminal", [Token(RULE, "v")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "v")]), Tree("or_expansion", [Tree("terminal", [Token(TERMINAL, "INT")])])]), Tree("import", [Tree("terminal", [Token(TERMINAL, "WS")]), Tree("terminal", [Token(TERMINAL, "INT")])]), Tree("ignore", [Tree("terminal", [Token(TERMINAL, "WS")])])])"#
     );
-
 
     #[test]
     fn load_grammar_returns_error_instead_of_panicking_for_invalid_grammar() {
