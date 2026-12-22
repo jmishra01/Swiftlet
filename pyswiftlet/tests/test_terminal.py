@@ -106,7 +106,7 @@ TERMINAL_CASES = {
         r"""
         s: A
         A: "a" B
-        B: ["b" "c"]
+        B: ["b" | "c"]
         """,
         "ab",
         "s",
@@ -115,7 +115,7 @@ TERMINAL_CASES = {
         r"""
         s: A
         A: "a" B
-        B: ["b" "c"]
+        B: ["b" | "c"]
         """,
         "ac",
         "s",

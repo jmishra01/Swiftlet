@@ -24,6 +24,7 @@ column: NAME
 func_name: NAME
 literal: INT | DECIMAL | STRING
 STRING: /'[a-zA-Z0-9_ ]+'/
+NULL.1: /NULL\b/
 NAME: /[a-zA-Z][a-zA-Z1-9_]+/
 %import (WS, INT, DECIMAL)
 %ignore WS

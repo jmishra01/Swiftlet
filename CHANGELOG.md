@@ -1,5 +1,37 @@
 # Changelog
 
+### Unreleased
+
+These fixes apply to both the Rust crate and the Python package.
+
+### Changed
+Some grammars and inputs that were accepted by mistake are now rejected:
+- Input left over after a complete parse is an error. It used to be dropped silently.
+- `[...]` in a terminal means "optional", as it does in a rule. It used to be a character class; write `"b" | "c"` for that.
+- Undefined terminals, unknown `%import` names, duplicate terminals and self-referencing terminals are grammar errors.
+- String literals resolve escapes, so `"\n"` is a line break.
+- Repeating a rule adds alternatives instead of replacing the first definition.
+
+### Fixed
+- `/a|b/` could skip text before `b`, and alternation leaked out of its part of a terminal (`/a|b/ "c"`).
+- Rules can match nothing (`start: A?` on empty input).
+- Alternatives inside `[...]`, `(...)+` and aliases were joined into one sequence.
+- `+`, `*` and `?` in terminals apply to the whole operand, and strings such as `"+"` match literally.
+- Terminals that differ only in case (`"a"` and `"A"`) no longer collide, and an alias can be used more than once.
+- Inline regexes are Unicode-aware; `/.+/` used to panic.
+- `%ignore` accepts regexes, and matches strings literally.
+- Ranges can be used in rules, and their endpoints are literal.
+- Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
+- Python: a panic in the Rust core raises an exception instead of ending the process.
+- Cyclic grammars no longer overflow the stack in explicit mode, and terminals that match nothing no longer loop forever.
+- Building the tree for deeply nested input no longer overflows the stack.
+- Loading time no longer doubles with every optional in a rule.
+- Token line numbers count every line break, and the error caret lines up after full-width characters.
+- `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
+
+### Added
+- Grammars can contain `//` comments, `\` line continuations and a byte order mark.
+
 ### Rust: v0.2.3 & Python: v0.2.2 - 2026-06-17
 
 Changes in `v0.2.1..v0.2.2`

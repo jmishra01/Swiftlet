@@ -1,0 +1,401 @@
+//! Regression tests for grammar and parser bugs, many first reported against Python's Lark.
+//! Every case runs on both backends unless it is about one of them.
+
+use swiftlet::ast::Ast;
+use swiftlet::error::{ParseError, SwiftletError};
+use swiftlet::grammar::Algorithm;
+use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
+
+fn parser(grammar: &str, algorithm: Algorithm, ambiguity: Ambiguity) -> Parser {
+    Swiftlet::from_str(grammar)
+        .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
+        .parser(ParserConfig {
+            algorithm,
+            ambiguity,
+            ..Default::default()
+        })
+}
+
+fn backends(grammar: &str) -> [Parser; 2] {
+    [Algorithm::Earley, Algorithm::CLR].map(|algo| parser(grammar, algo, Ambiguity::Resolve))
+}
+
+/// Compact tree text: `rule(child, ...)`, with tokens shown as their matched text.
+fn show(ast: &Ast) -> String {
+    match ast {
+        Ast::Token(token) => token.word().to_string(),
+        Ast::Tree(name, children) => {
+            let children: Vec<_> = children.iter().map(show).collect();
+            format!("{name}({})", children.join(" "))
+        }
+    }
+}
+
+#[track_caller]
+fn accepts(grammar: &str, cases: &[(&str, &str)]) {
+    for parser in backends(grammar) {
+        for (text, tree) in cases {
+            match parser.parse(text) {
+                Ok(ast) => assert_eq!(show(&ast), *tree, "{text:?}\n{grammar}"),
+                Err(err) => panic!("{text:?} should parse: {err}\n{grammar}"),
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn rejects(grammar: &str, texts: &[&str]) {
+    for parser in backends(grammar) {
+        for text in texts {
+            if let Ok(ast) = parser.parse(text) {
+                panic!("{text:?} should fail, got {}\n{grammar}", show(&ast));
+            }
+        }
+    }
+}
+
+#[track_caller]
+fn grammar_error(grammar: &str, expected: &str) {
+    match Swiftlet::from_str(grammar) {
+        Ok(_) => panic!("grammar should be rejected:\n{grammar}"),
+        Err(err) => assert!(err.to_string().contains(expected), "{err}"),
+    }
+}
+
+// ---------- Input that is left over ----------
+
+#[test]
+fn trailing_input_is_an_error() {
+    rejects(r#"start: "a" "b""#, &["abZZZ", "ab ab"]);
+    let ints = "start: INT+\n%import (WS, INT)\n%ignore WS";
+    rejects(ints, &["1 2 x"]);
+    accepts(ints, &[("1 2 \n", "start(1 2)")]);
+}
+
+// ---------- Terminals ----------
+
+#[test]
+fn every_regex_alternative_is_anchored() {
+    let grammar = "start: \"x\" A\nA: /a|b/";
+    accepts(grammar, &[("xa", "start(x a)"), ("xb", "start(x b)")]);
+    rejects(grammar, &["xzzb"]);
+    rejects(r#"start: "x" /a|b/"#, &["xzzb"]);
+}
+
+/// Lark #1414, #1633, #1745.
+#[test]
+fn alternation_stays_inside_its_part_of_a_terminal() {
+    let grammar = "start: T\nT: /admin|user/ \"_id\"";
+    accepts(
+        grammar,
+        &[
+            ("admin_id", "start(admin_id)"),
+            ("user_id", "start(user_id)"),
+        ],
+    );
+    rejects(grammar, &["admin", "admin_"]);
+}
+
+#[test]
+fn terminal_operators_apply_to_the_whole_operand() {
+    accepts(
+        "start: T\nT: \"a\" [\"b\"]",
+        &[("a", "start(a)"), ("ab", "start(ab)")],
+    );
+    accepts("start: T\nT: \"ab\"+", &[("abab", "start(abab)")]);
+    rejects("start: T\nT: \"ab\"+", &["abb"]);
+    let group = "start: T\nT: \"x\" (\"ab\")*";
+    accepts(group, &[("x", "start(x)"), ("xabab", "start(xabab)")]);
+    rejects(group, &["xabb"]);
+}
+
+#[test]
+fn terminal_strings_match_literally() {
+    accepts(
+        "start: N PLUS N\nPLUS: \"+\"\nN: /[0-9]/",
+        &[("1+2", "start(1 + 2)")],
+    );
+    let dot = r#"start: "a.b"i"#;
+    accepts(dot, &[("A.B", "start(A.B)")]);
+    rejects(dot, &["axb"]);
+    accepts(r#"start: "f("i ")""#, &[("F()", "start(F( ))")]);
+}
+
+/// Lark #309.
+#[test]
+fn string_escapes_are_resolved() {
+    accepts(r#"start: "\\" "a""#, &[("\\a", "start(\\ a)")]);
+    accepts(r#"start: "\"" "\n" "a""#, &[("\"\na", "start(\" \n a)")]);
+    accepts("start: T\nT: \"\\t\" \"x\"", &[("\tx", "start(\tx)")]);
+}
+
+#[test]
+fn literals_may_contain_spaces() {
+    accepts(r#"start: "a b" "c""#, &[("a bc", "start(a b c)")]);
+}
+
+/// Lark #1633, #1643.
+#[test]
+fn range_endpoints_are_literal() {
+    let grammar = "start: T\nT: \"^\"..\"z\"";
+    accepts(grammar, &[("z", "start(z)"), ("^", "start(^)")]);
+    rejects(grammar, &["5"]);
+    accepts(r#"start: "a".."c" "d""#, &[("bd", "start(b d)")]);
+    grammar_error("start: T\nT: \"z\"..\"a\"", "reversed");
+    grammar_error("start: T\nT: \"ab\"..\"z\"", "single character");
+}
+
+#[test]
+fn differently_cased_terminals_do_not_collide() {
+    for grammar in [r#"start: "a" "A""#, "start: /a/ /A/"] {
+        accepts(grammar, &[("aA", "start(a A)")]);
+        rejects(grammar, &["aa", "AA"]);
+    }
+    let named = "start: \"if\" IF\nIF: \"zz\"";
+    accepts(named, &[("ifzz", "start(if zz)")]);
+    rejects(named, &["zzzz", "ifif"]);
+    let flags = r#"start: "a" "b" | "c" "a"i"#;
+    accepts(flags, &[("cA", "start(c A)")]);
+    rejects(flags, &["Ab"]);
+}
+
+#[test]
+fn inline_regexes_are_unicode_by_default() {
+    accepts("start: /.+/", &[("aé", "start(aé)")]);
+    accepts(r"start: /\w+/ /\W/", &[("é!", "start(é !)")]);
+    accepts("start: \"<\" /[^>]+/ \">\"", &[("<é>", "start(< é >)")]);
+}
+
+#[test]
+fn terminals_can_have_negative_priority() {
+    let grammar = "start: ANY | WORD\nANY.-1: /.+/\nWORD: /[a-z]+/";
+    for parser in backends(grammar) {
+        let ast = parser.parse("ab").unwrap();
+        assert_eq!(ast.tokens().next().unwrap().terminal(), "WORD");
+    }
+    grammar_error("start.-1: \"a\"", "negative priority");
+}
+
+#[test]
+fn invalid_terminals_are_grammar_errors() {
+    grammar_error("start: T\nT: /(/", "Invalid pattern");
+    grammar_error("start: /(/", "Invalid pattern");
+    grammar_error("start: T\nT: \"a\" T | \"b\"", "refers to itself");
+    grammar_error("start: T\nT: \"a\" U\nU: \"b\" T", "refers to itself");
+    grammar_error(
+        "start: T\nT: a\na: \"x\"",
+        "cannot be used inside a terminal",
+    );
+    grammar_error("start: T\nT: /\\w/a", "cannot be used inside a terminal"); // Lark #1527
+    grammar_error("start: T\nT: \"a\"\nT: \"b\"", "more than once");
+}
+
+#[test]
+fn undefined_terminals_are_grammar_errors() {
+    grammar_error("start: FOO", "'FOO' is used");
+    grammar_error("start: T\nT: FOO \"a\"", "'FOO' is used");
+    grammar_error("start: \"a\"\n%ignore FOO", "'FOO' is used");
+    grammar_error("start: \"a\"\n%import FOO", "not a built-in terminal");
+}
+
+#[test]
+fn built_in_terminals_cover_short_names_and_escaped_quotes() {
+    accepts("start: CNAME\n%import CNAME", &[("x", "start(x)")]);
+    accepts(
+        "start: STRING\n%import STRING",
+        &[(r#""a\"b""#, r#"start("a\"b")"#)],
+    );
+}
+
+// ---------- Rules ----------
+
+/// Lark #526, #741.
+#[test]
+fn rules_can_match_nothing() {
+    accepts("start: A?\nA: \"a\"", &[("", "start()"), ("a", "start(a)")]);
+    accepts(
+        "start: A*\nA: \"a\"",
+        &[("", "start()"), ("aa", "start(a a)")],
+    );
+    accepts(
+        "start: b C\nb: A?\nA: \"a\"\nC: \"c\"",
+        &[("c", "start(b() c)"), ("ac", "start(b(a) c)")],
+    );
+    accepts("start: b b \"x\"\nb: \"\"", &[("x", "start(b() b() x)")]);
+}
+
+#[test]
+fn alternatives_inside_groups_stay_separate() {
+    let maybe = r#"start: "x" ["b" | "c" "d"]"#;
+    accepts(
+        maybe,
+        &[
+            ("x", "start(x)"),
+            ("xb", "start(x b)"),
+            ("xcd", "start(x c d)"),
+        ],
+    );
+    rejects(maybe, &["xbcd", "xc"]);
+    accepts(
+        "start: \"x\" (A B?)+\nA: \"a\"\nB: \"b\"",
+        &[("xa", "start(x a)"), ("xaba", "start(x a b a)")],
+    );
+    accepts(
+        "start: A? B -> v\nA: \"a\"\nB: \"b\"",
+        &[("ab", "v(a b)"), ("b", "v(b)")],
+    );
+}
+
+/// Lark #1312, #1436.
+#[test]
+fn repeating_an_optional_terminates() {
+    for grammar in ["start: (A?)*\nA: \"a\"", "start: [A]*\nA: \"a\""] {
+        accepts(grammar, &[("", "start()"), ("aa", "start(a a)")]);
+    }
+}
+
+#[test]
+fn repeated_rules_and_aliases_keep_every_definition() {
+    accepts(
+        "start: \"a\"\nstart: \"b\"",
+        &[("a", "start(a)"), ("b", "start(b)")],
+    );
+    accepts(
+        "start: e e\ne: \"x\" -> v\n | \"y\" -> v",
+        &[("xy", "start(v(x) v(y))")],
+    );
+    // The alias must not let `a` match what `b` matches.
+    let shared = "start: a b\na: \"x\" -> b\nb: \"y\"";
+    accepts(shared, &[("xy", "start(b(x) b(y))")]);
+    rejects(shared, &["yy", "xx"]);
+}
+
+/// Lark #506: every optional used to double the number of productions.
+#[test]
+fn many_optionals_load_quickly() {
+    let optionals: String = ('a'..='z').map(|ch| format!("\"{ch}\"? ")).collect();
+    accepts(
+        &format!("start: {optionals}"),
+        &[("adz", "start(a d z)"), ("", "start()")],
+    );
+}
+
+#[test]
+fn missing_start_rule_is_a_parse_error() {
+    for algorithm in [Algorithm::Earley, Algorithm::CLR] {
+        let parser = Swiftlet::from_str("start: \"a\"")
+            .unwrap()
+            .parser(ParserConfig {
+                start: "nope".to_string(),
+                algorithm,
+                ..Default::default()
+            });
+        assert!(matches!(
+            parser.parse("a"),
+            Err(SwiftletError::Parse(ParseError::RuleNotFound(name))) if name == "nope"
+        ));
+    }
+}
+
+#[test]
+fn rules_that_never_finish_are_rejected_without_a_panic() {
+    rejects("start: \"b\" x\nx: y\ny: x", &["b", "bb"]);
+}
+
+// ---------- Directives and grammar text ----------
+
+#[test]
+fn ignore_accepts_regexes_and_matches_strings_literally() {
+    accepts(
+        "start: \"a\" \"b\"\n%ignore /\\t+/",
+        &[("a\t\tb", "start(a b)")],
+    );
+    let dot = "start: \"a\" \"b\"\n%ignore \".\"";
+    accepts(dot, &[("a..b", "start(a b)")]);
+    rejects(dot, &["axb"]);
+    accepts(
+        "start: \"a\" \"b\"\nC.10: /#[^\\n]*\\n/\n%ignore C",
+        &[("a#hi\nb", "start(a b)")],
+    );
+}
+
+/// Lark #1626, #1701.
+#[test]
+fn grammar_text_may_have_comments_continuations_and_a_bom() {
+    let tree = [("ab", "start(a b)")];
+    accepts(
+        "// first\n// second\nstart: \"a\" \"b\" // last\n// end",
+        &tree,
+    );
+    accepts(
+        "start: a b\n\n// between\n\na: \"a\"\n  // inner\nb: \"b\"",
+        &[("ab", "start(a(a) b(b))")],
+    );
+    accepts(
+        "start: \"a\" // one\n  | \"b\" // two",
+        &[("b", "start(b)")],
+    );
+    accepts("start: \"a\" \\\n  \"b\"", &tree);
+    accepts("\u{feff}start: \"a\" \"b\"", &tree);
+    accepts(r#"start: "//" "b""#, &[("//b", "start(// b)")]);
+}
+
+// ---------- Parser robustness ----------
+
+/// Lark #1585, #1729.
+#[test]
+fn cyclic_grammars_have_finite_explicit_results() {
+    for (grammar, text) in [
+        ("start: \"a\" | start start*", "aa"),
+        ("start: a\na: b | \"x\"\nb: a", "x"),
+        ("start: start | \"x\"", "x"),
+    ] {
+        let parser = parser(grammar, Algorithm::Earley, Ambiguity::Explicit);
+        assert!(parser.parse(text).is_ok(), "{grammar}");
+    }
+}
+
+/// Lark #1640.
+#[test]
+fn empty_matches_do_not_loop() {
+    let grammar = "start: Z+\nZ: /x*/";
+    accepts(grammar, &[("x", "start(x)"), ("", "start()")]);
+    rejects(grammar, &["y", "xy"]);
+    accepts("start: \"a\" Z\nZ: /x*/", &[("a", "start(a )")]);
+}
+
+/// Lark #1746.
+#[test]
+fn deep_nesting_does_not_overflow_the_stack() {
+    let depth = 5_000;
+    let text = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+    let grammar = r#"start: "(" start ")" | "x""#;
+    for (algorithm, ambiguity) in [
+        (Algorithm::Earley, Ambiguity::Resolve),
+        (Algorithm::Earley, Ambiguity::Explicit),
+        (Algorithm::CLR, Ambiguity::Resolve),
+    ] {
+        let ast = parser(grammar, algorithm, ambiguity).parse(&text).unwrap();
+        assert_eq!(ast.tokens().count(), 2 * depth + 1);
+    }
+}
+
+/// Lark #472, #1646.
+#[test]
+fn tokens_report_their_line() {
+    let grammar = "start: WORD+\n%import (WS, WORD)\n%ignore WS";
+    for parser in backends(grammar) {
+        let ast = parser.parse("a\n\nb c\nd").unwrap();
+        let lines: Vec<_> = ast.tokens().map(|token| token.line()).collect();
+        assert_eq!(lines, [0, 2, 2, 3]);
+    }
+}
+
+/// Lark #1530.
+#[test]
+fn caret_lines_up_after_wide_characters() {
+    for parser in backends(r#"start: "古古" "a""#) {
+        let message = parser.parse("古古b").unwrap_err().to_string();
+        assert!(message.ends_with("古古b\n    ^"), "{message}");
+    }
+}

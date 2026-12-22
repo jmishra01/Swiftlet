@@ -120,7 +120,7 @@ fn normalize_grammar(grammar: &str) -> String {
     format!(
         r#"{}
         "#,
-        grammar.trim()
+        grammar.trim_start_matches('\u{feff}').trim()
     )
 }
 

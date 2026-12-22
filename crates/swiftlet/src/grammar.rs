@@ -25,6 +25,7 @@ pub(crate) struct RuleMeta {
     expand: bool,
     priority: usize,
     alias_rule: Option<Vec<String>>,
+    tree_name: Option<String>,
 }
 
 impl RuleMeta {
@@ -34,7 +35,14 @@ impl RuleMeta {
             expand,
             priority,
             alias_rule,
+            tree_name: None,
         }
+    }
+
+    /// Sets the tree-node name, for rules whose own name is generated.
+    pub(crate) fn with_tree_name(mut self, name: &str) -> Self {
+        self.tree_name = Some(name.to_string());
+        self
     }
 
     /// Returns whether this rule should be expanded (flattened) in tree building.
@@ -105,6 +113,14 @@ impl Rule {
     /// Returns the rule priority used for conflict resolution
     pub fn priority(&self) -> usize {
         self.rule_option.priority()
+    }
+
+    /// Returns the name given to tree nodes built from this rule.
+    pub(crate) fn tree_name(&self) -> &str {
+        match &self.rule_option.tree_name {
+            Some(name) => name,
+            None => self.origin.as_str(),
+        }
     }
 
     /// Returns the expansion length.

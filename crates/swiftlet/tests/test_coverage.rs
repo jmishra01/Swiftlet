@@ -53,21 +53,14 @@ fn rule_compiler_maybe_in_rule_clr() {
 }
 
 #[test]
-fn rule_compiler_range_in_rule_is_exercised() {
-    // Covers RuleCompiler::range() (lines 476-493). A range like "a".."z" in a
-    // rule body produces `[a-z]` which get_symbol() classifies as NonTerminal
-    // (contains lowercase chars), so grammar compilation fails with
-    // RuleProductionNotFound — that's the expected behaviour.
-    let grammar = "start: letter\nletter: \"a\"..\"z\"\n";
-    let err = match Swiftlet::from_str(grammar) {
-        Ok(_) => panic!("range-in-rule with lowercase chars should fail to compile"),
-        Err(e) => e,
-    };
-    assert!(
-        matches!(err, SwiftletError::Grammar(_)),
-        "expected GrammarError, got: {:?}",
-        err
-    );
+fn rule_compiler_range_in_rule() {
+    // A range written directly in a rule becomes an anonymous terminal.
+    let s = Swiftlet::from_str("start: letter\nletter: \"a\"..\"z\"\n").unwrap();
+    for config in [earley("start"), clr("start")] {
+        let parser = s.parser(config);
+        assert!(parser.parse("q").is_ok());
+        assert!(parser.parse("5").is_err());
+    }
 }
 
 #[test]

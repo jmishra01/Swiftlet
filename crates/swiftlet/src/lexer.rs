@@ -1,4 +1,4 @@
-use crate::error::SwiftletError;
+use crate::error::{GrammarError, SwiftletError};
 use fancy_regex::{Regex, RegexBuilder};
 use re_parser;
 use rustc_hash::FxHashMap;
@@ -77,10 +77,7 @@ impl Pattern {
                 None
             }
             Pattern::PatternRegex(regex) => {
-                if let Ok(Some(caps)) = regex.captures(text)
-                    && caps.len() > 0
-                    && let Some(mt) = caps.get(0)
-                {
+                if let Ok(Some(mt)) = regex.find(text) {
                     return Some((mt.end(), mt.as_str().len()));
                 }
                 None
@@ -124,12 +121,12 @@ pub struct TerminalDef {
     pub(crate) pattern: Pattern,
     pub(crate) min_width: usize,
     pub(crate) max_width: usize,
-    pub(crate) priority: usize,
+    pub(crate) priority: isize,
 }
 
 impl TerminalDef {
     /// Creates a literal-string terminal definition.
-    pub(crate) fn with_string(name: &str, value: &str, priority: usize) -> Self {
+    pub(crate) fn with_string(name: &str, value: &str, priority: isize) -> Self {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
 
         Self {
@@ -142,23 +139,39 @@ impl TerminalDef {
         }
     }
 
-    /// Creates a regex-based terminal definition using the provided flags.
+    /// Creates a regex-based terminal definition from a pattern known to be valid.
     pub(crate) fn with_regex(
         name: &str,
         value: &str,
         regex_flag: RegexFlag,
-        priority: usize,
+        priority: isize,
     ) -> Self {
+        Self::try_with_regex(name, value, regex_flag, priority)
+            .unwrap_or_else(|err| panic!("{err}"))
+    }
+
+    /// Creates a regex-based terminal definition, reporting an invalid pattern as an error.
+    pub(crate) fn try_with_regex(
+        name: &str,
+        value: &str,
+        regex_flag: RegexFlag,
+        priority: isize,
+    ) -> Result<Self, SwiftletError> {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
         let (pattern, min_width, max_width) = {
-            let rb = RegexBuilder::new((r"^".to_string() + value).as_str())
+            // The group anchors every alternative of `a|b`, not just the first. The newline ends
+            // a trailing `# comment` in a verbose pattern.
+            let end = if regex_flag.x { "\n" } else { "" };
+            let rb = RegexBuilder::new(&format!("^(?:{value}{end})"))
                 .case_insensitive(regex_flag.i)
                 .multi_line(regex_flag.m)
                 .dot_matches_new_line(regex_flag.s)
                 .unicode_mode(regex_flag.u)
                 .verbose_mode(regex_flag.x)
                 .build()
-                .unwrap();
+                .map_err(|err| {
+                    GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
+                })?;
             let pr = Pattern::PatternRegex(rb);
 
             let (min, max) = match re_parser::parse(value) {
@@ -174,14 +187,14 @@ impl TerminalDef {
             (pr, min, max)
         };
 
-        Self {
+        Ok(Self {
             name,
             value: value.to_string(),
             pattern,
             min_width,
             max_width,
             priority,
-        }
+        })
     }
 
     /// Returns a reference to the terminal symbol name (avoids Arc clone at call site).
@@ -320,7 +333,27 @@ pub(crate) struct TokenProbe {
     /// Source line after consuming the match.
     pub(crate) next_line: usize,
     /// Matched terminal's priority.
-    pub(crate) priority: usize,
+    pub(crate) priority: isize,
+}
+
+impl TokenProbe {
+    /// Returns whether the match consumed no text.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.start == self.next_start
+    }
+}
+
+/// Counts line breaks in `text`.
+fn count_newlines(text: &str) -> usize {
+    text.bytes().filter(|byte| *byte == b'\n').count()
+}
+
+/// Returns whether terminals draw `ch` two columns wide.
+fn is_wide(ch: char) -> bool {
+    matches!(ch as u32,
+        0x1100..=0x115F | 0x2E80..=0x303E | 0x3041..=0xA4CF | 0xAC00..=0xD7A3 | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE6F | 0xFF00..=0xFF60 | 0xFFE0..=0xFFE6 | 0x1F300..=0x1F64F
+        | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
 }
 
 /// Tokenizes input text using the configured terminal definitions.
@@ -333,13 +366,15 @@ pub struct Tokenizer {
     sym_terminal_def: Arc<FxHashMap<Arc<Symbol>, Arc<TerminalDef>>>,
     ignore_terminals: Arc<[Arc<TerminalDef>]>,
     /// Memoized list of `(offset, line)` positions at which a terminal should be probed,
-    /// starting from `self.start` after greedily skipping leading ignored terminals.
+    /// starting from `self.start` and after greedily skipping leading ignored terminals.
     ///
     /// The trajectory depends only on `start` / `line` and the (fixed) ignore set -- never on
     /// which terminal is being peeked -- so it is shared across all peeks at the current
     /// position and rebuild only when `commit_token_match` advances the cursor. This avoids
     /// re-running the whitespace/ignores regexes once per expected terminal in every column.
     skip_cache: RefCell<Option<Vec<(usize, usize)>>>,
+    /// Number of consecutive commits that did not move the cursor.
+    empty_matches: usize,
 }
 
 impl Tokenizer {
@@ -359,7 +394,44 @@ impl Tokenizer {
             sym_terminal_def,
             ignore_terminals,
             skip_cache: RefCell::new(None),
+            empty_matches: 0,
         }
+    }
+
+    /// Returns how many zero-width tokens in a row were consumed at the current position.
+    pub(crate) fn empty_matches(&self) -> usize {
+        self.empty_matches
+    }
+
+    /// Returns whether only ignored text remains.
+    pub(crate) fn at_end(&self) -> bool {
+        self.with_trajectory(|trajectory| {
+            trajectory
+                .last()
+                .is_some_and(|(start, _)| *start == self.len)
+        })
+    }
+
+    /// Runs `f` on the skip trajectory of the current position, computing it if needed.
+    fn with_trajectory<T>(&self, f: impl FnOnce(&[(usize, usize)]) -> T) -> T {
+        let mut cache = self.skip_cache.borrow_mut();
+        f(cache.get_or_insert_with(|| self.skip_trajectory()))
+    }
+
+    /// Returns a `^` marker padded to line up with the current column.
+    pub(crate) fn caret(&self) -> String {
+        let prefix = &self.text[..self.start];
+        let segment = prefix.rsplit('\n').next().unwrap_or_default();
+        let mut caret: String = segment
+            .chars()
+            .map(|ch| match ch {
+                '\t' => "\t",
+                ch if is_wide(ch) => "  ",
+                _ => " ",
+            })
+            .collect();
+        caret.push('^');
+        caret
     }
 
     /// Returns the current cursor byte offset in the source text.
@@ -388,9 +460,14 @@ impl Tokenizer {
     }
 
     /// Advances the cursor to `(next_start, next_line)` and invalidates the skip cache.
-    pub(crate) fn commit_position(&mut self, next_start: usize, next_end: usize) {
+    pub(crate) fn commit_position(&mut self, next_start: usize, next_line: usize) {
+        self.empty_matches = if next_start == self.start {
+            self.empty_matches + 1
+        } else {
+            0
+        };
         self.start = next_start;
-        self.line = next_end;
+        self.line = next_line;
         // Cursor moved -- the cached skip trajectory no longer applies.
         *self.skip_cache.get_mut() = None;
     }
@@ -420,25 +497,22 @@ impl Tokenizer {
         let mut start = self.start;
         let mut line = self.line;
 
-        while start < self.len {
+        loop {
             trajectory.push((start, line));
 
-            let slice_text = &self.text[start..self.len];
-            let mut advanced = false;
-            for term_def in self.ignore_terminals.iter() {
-                if let Some((mt_end, _)) = term_def.pattern.capture(slice_text) {
-                    if term_def.name.as_ref().as_str() == "_NL" {
-                        line += 1;
-                    }
-                    start += mt_end;
-                    advanced = true;
-                    break;
-                }
-            }
-
-            if !advanced {
+            let rest = &self.text[start..];
+            let skipped = self
+                .ignore_terminals
+                .iter()
+                .filter_map(|term_def| term_def.capture(rest))
+                .map(|(end, _)| end)
+                .max()
+                .unwrap_or(0);
+            if skipped == 0 {
                 break;
             }
+            line += count_newlines(&rest[..skipped]);
+            start += skipped;
         }
         trajectory
     }
@@ -461,32 +535,19 @@ impl Tokenizer {
     /// and shared all terminals peeked there.
     pub(crate) fn peek_probe(&self, next_symbols: &Arc<Symbol>) -> Option<TokenProbe> {
         let terminal = self.sym_terminal_def.get(next_symbols)?;
-        if self.skip_cache.borrow().is_none() {
-            let trajectory = self.skip_trajectory();
-            *self.skip_cache.borrow_mut() = Some(trajectory);
-        }
-
-        let cache = self.skip_cache.borrow();
-        let trajectory = cache.as_ref().expect("skip trajectory just populated");
-
-        for &(start, line) in trajectory.iter() {
-            if let Some((mt_end, _)) = terminal.capture(&self.text[start..]) {
-                let next_start = start + mt_end;
-                let next_line = if terminal.name.as_ref().as_str() == "_NL" {
-                    line + 1
-                } else {
-                    line
-                };
-                return Some(TokenProbe {
+        self.with_trajectory(|trajectory| {
+            trajectory.iter().find_map(|&(start, line)| {
+                let (length, _) = terminal.capture(&self.text[start..])?;
+                let next_start = start + length;
+                Some(TokenProbe {
                     start,
                     line,
                     next_start,
-                    next_line,
+                    next_line: line + count_newlines(&self.text[start..next_start]),
                     priority: terminal.priority,
-                });
-            }
-        }
-        None
+                })
+            })
+        })
     }
 
     /// Probes for `next_symbols` at the current cursor, returning a full `TokenMatch` on success.

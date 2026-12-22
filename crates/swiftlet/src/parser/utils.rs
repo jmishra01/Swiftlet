@@ -24,6 +24,9 @@ pub fn dot_state(rule: &Arc<Rule>, dot: usize) -> (String, String, String) {
     (origin, before_dot, after_dot)
 }
 
+/// Name of the augmented start rule. `$` keeps it apart from rules named by the user.
+pub(crate) const ROOT_RULE: &str = "$root";
+
 pub(crate) fn seq_in_rule_alias(rule: &Rule, seq: &[Ast]) -> bool {
     if seq.len() == 1
         && let Some(Ast::Tree(name, _)) = seq.first()

@@ -3,7 +3,7 @@ use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
-use crate::parser::utils::{dot_state, seq_in_rule_alias};
+use crate::parser::utils::{ROOT_RULE, dot_state, seq_in_rule_alias};
 use crate::parser_frontends::GrammarRuntime;
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -113,7 +113,27 @@ pub(crate) struct SymbolTokenState {
     symbol: Arc<Symbol>,
     probe: TokenProbe,
     state_index: usize,
-    priority: usize,
+    priority: isize,
+}
+
+/// One step of rebuilding the tree from backpointers.
+///
+/// Steps work on a stack of values: node sequences, or lists of them in explicit mode.
+enum BuildTask<'c> {
+    /// Push the sequence of the item at `(column, index)`.
+    Item(usize, usize),
+    /// Push an empty sequence.
+    Empty,
+    /// Append a token to the top value.
+    Token(Arc<Token>),
+    /// Turn the top value, built by `rule`, into what it contributes to `parent`.
+    Wrap { rule: &'c Rule, parent: &'c Rule },
+    /// Concatenate the top two values; `swapped` puts the top one first.
+    Join { swapped: bool },
+    /// Add the derivations in the top value to the value below (explicit mode).
+    Merge,
+    /// Mark an item as finished (explicit mode).
+    Leave(usize, usize),
 }
 
 /// Chart column for the deferred Earley parser.
@@ -129,6 +149,9 @@ struct ChartColumn {
     /// Memoized Leo transitions, keyed by the completed non-terminal. Populated lazily
     /// during completion; consulted again during tree reconstruction.
     leo: FxHashMap<Arc<Symbol>, LeoItem>,
+    /// Completed items that matched nothing in this column, by non-terminal. Items that start
+    /// waiting for one later still have to be advanced over it.
+    empty: FxHashMap<Arc<Symbol>, Vec<usize>>,
 }
 
 impl EarleyItem {
@@ -171,6 +194,7 @@ impl ChartColumn {
             pending_by_symbol: FxHashMap::default(),
             predicted: FxHashSet::default(),
             leo: FxHashMap::default(),
+            empty: FxHashMap::default(),
         }
     }
 
@@ -191,7 +215,16 @@ impl ChartColumn {
 
         if let Some(&existing) = self.index.get(&core) {
             if !resolve && let Some(bp) = item.backpointers.pop() {
-                self.items[existing].backpointers.push(bp);
+                let known = &mut self.items[existing].backpointers;
+                // Only an empty completion can be found twice: see `ChartColumn::empty`.
+                let is_empty = matches!(
+                    bp,
+                    Backpointer::Complete { parent_col, completer_col, .. }
+                        if parent_col == completer_col
+                );
+                if !is_empty || !known.contains(&bp) {
+                    known.push(bp);
+                }
             }
             return None;
         }
@@ -217,14 +250,14 @@ impl ChartColumn {
 pub struct EarleyParser {
     parser_frontend: Arc<GrammarRuntime>,
     parser_config: Arc<ParserConfig>,
-    /// Cached augmented start rule (`gamma -> <start>`); avoids allocation on each `parse()` call.
+    /// Cached augmented start rule (`$root -> <start>`); avoids allocation on each `parse()` call.
     start_rule: Arc<Rule>,
 }
 
 impl EarleyParser {
     pub fn new(parser_frontend: Arc<GrammarRuntime>, parser_config: Arc<ParserConfig>) -> Self {
         let start_rule = Arc::new(Rule::new(
-            Arc::new(Symbol::NonTerminal("gamma".to_string())),
+            Arc::new(Symbol::NonTerminal(ROOT_RULE.to_string())),
             vec![non_terms!(parser_config.start)],
             Arc::new(RuleMeta::default()),
             0,
@@ -312,6 +345,14 @@ impl EarleyParser {
             return;
         }
 
+        if state_start == i {
+            chart[i]
+                .empty
+                .entry(rule_origin.clone())
+                .or_default()
+                .push(item_idx);
+        }
+
         // Collect parent data before mutating `chart[i]` to satisfy the borrow checker.
         let parent_data: Vec<(usize, Arc<Rule>, usize, usize)> = chart[state_start]
             .pending_by_symbol
@@ -342,6 +383,37 @@ impl EarleyParser {
                 },
                 resolve,
             );
+        }
+    }
+
+    /// Advances item `item_idx` over completions of `symbol` that matched nothing and were
+    /// processed before the item was added.
+    fn skip_empty(
+        &self,
+        chart: &mut [ChartColumn],
+        item_idx: usize,
+        symbol: &Arc<Symbol>,
+        i: usize,
+        resolve: bool,
+    ) {
+        let Some(completers) = chart[i].empty.get(symbol).cloned() else {
+            return;
+        };
+        for completer_item in completers {
+            let parent = &chart[i].items[item_idx];
+            let advanced = EarleyItem {
+                rule: parent.rule.clone(),
+                dot: parent.dot + 1,
+                start: parent.start,
+                end: i,
+                backpointers: vec![Backpointer::Complete {
+                    parent_col: i,
+                    parent_item: item_idx,
+                    completer_col: i,
+                    completer_item,
+                }],
+            };
+            chart[i].insert(advanced, resolve);
         }
     }
 
@@ -456,255 +528,217 @@ impl EarleyParser {
 
     // -- Tree reconstruction --------------------------------------------------------
 
-    /// Returns the sequence of AST nodes for `rule.expansion[0..dot]` of an item.
+    /// Returns the sequence of AST nodes for `rule.expansion[0..dot]` of an item,
     /// following the **first** backpointer (used in resolve / single-derivation mode).
     ///
-    /// Recursion depth equals `item.dot` (<= rule length); no stack overflow risk.
+    /// Works through an explicit task stack, so deeply nested input cannot overflow the
+    /// call stack.
     fn build_sequence(&self, chart: &[ChartColumn], col: usize, item_idx: usize) -> Vec<Ast> {
-        match chart[col].items[item_idx].backpointers.first() {
-            None | Some(Backpointer::Init) => vec![],
-            Some(Backpointer::Scan {
+        let mut tasks = vec![BuildTask::Item(col, item_idx)];
+        let mut values: Vec<Vec<Ast>> = Vec::new();
+
+        while let Some(task) = tasks.pop() {
+            match task {
+                BuildTask::Item(col, item_idx) => {
+                    match chart[col].items[item_idx].backpointers.first() {
+                        None => values.push(vec![]),
+                        Some(backpointer) => self.expand(chart, backpointer, &mut tasks),
+                    }
+                }
+                BuildTask::Empty => values.push(vec![]),
+                BuildTask::Token(token) => {
+                    if let Some(seq) = values.last_mut() {
+                        seq.push(Ast::Token(token));
+                    }
+                }
+                BuildTask::Wrap { rule, parent } => {
+                    let seq = values.pop().unwrap_or_default();
+                    values.push(self.wrap_contribution(rule, seq, parent));
+                }
+                BuildTask::Join { swapped } => {
+                    let second = values.pop().unwrap_or_default();
+                    let first = values.pop().unwrap_or_default();
+                    let (mut head, tail) = if swapped {
+                        (second, first)
+                    } else {
+                        (first, second)
+                    };
+                    head.extend(tail);
+                    values.push(head);
+                }
+                BuildTask::Merge | BuildTask::Leave(..) => {}
+            }
+        }
+        values.pop().unwrap_or_default()
+    }
+
+    /// Queues the tasks that rebuild one derivation. Tasks run last-in, first-out.
+    fn expand<'c>(
+        &self,
+        chart: &'c [ChartColumn],
+        backpointer: &Backpointer,
+        tasks: &mut Vec<BuildTask<'c>>,
+    ) {
+        match backpointer {
+            Backpointer::Init => tasks.push(BuildTask::Empty),
+            Backpointer::Scan {
                 parent_col,
                 parent_item,
                 token,
-            }) => {
-                let (pc, pi, tok) = (*parent_col, *parent_item, token.clone());
-                let mut seq = self.build_sequence(chart, pc, pi);
-                // Item 4: precomputed flag avoids two starts_with calls per token.
-                if !tok.terminal_is_hidden {
-                    seq.push(Ast::Token(tok));
+            } => {
+                // Precomputed flag avoids two starts_with calls per token.
+                if !token.terminal_is_hidden {
+                    tasks.push(BuildTask::Token(token.clone()));
                 }
-                seq
+                tasks.push(BuildTask::Item(*parent_col, *parent_item));
             }
-            Some(Backpointer::Complete {
+            Backpointer::Complete {
                 parent_col,
                 parent_item,
                 completer_col,
                 completer_item,
-            }) => {
-                let (pc, pi, cc, ci) = (*parent_col, *parent_item, *completer_col, *completer_item);
-                let parent_expand = chart[pc].items[pi].rule.expand;
-                let parent_origin = chart[pc].items[pi].rule.origin.clone();
-                let mut seq = self.build_sequence(chart, pc, pi);
-                let contrib = self.contribution(chart, cc, ci, parent_expand, &parent_origin);
-                seq.extend(contrib);
-                seq
+            } => {
+                tasks.push(BuildTask::Join { swapped: false });
+                tasks.push(BuildTask::Wrap {
+                    rule: &chart[*completer_col].items[*completer_item].rule,
+                    parent: &chart[*parent_col].items[*parent_item].rule,
+                });
+                tasks.push(BuildTask::Item(*completer_col, *completer_item));
+                tasks.push(BuildTask::Item(*parent_col, *parent_item));
             }
-            Some(Backpointer::Leo {
+            Backpointer::Leo {
                 leo_col,
                 leo_sym,
                 completer_col,
                 completer_item,
-            }) => {
-                let (lc, ls, cc, ci) = (*leo_col, leo_sym.clone(), *completer_col, *completer_item);
-                self.leo_sequence(chart, lc, &ls, cc, ci)
+            } => {
+                // Rebuild the skipped completions bottom-up: each level wraps the one below as
+                // its trailing child.
+                let start = tasks.len();
+                let mut rule = &chart[*completer_col].items[*completer_item].rule;
+                tasks.push(BuildTask::Item(*completer_col, *completer_item));
+                for (col, item) in Self::leo_chain(chart, *leo_col, leo_sym) {
+                    let parent = &chart[col].items[item].rule;
+                    tasks.push(BuildTask::Wrap { rule, parent });
+                    tasks.push(BuildTask::Item(col, item));
+                    tasks.push(BuildTask::Join { swapped: true });
+                    rule = parent;
+                }
+                tasks[start..].reverse();
             }
         }
     }
 
-    /// Reconstructs the child sequence of a Leo-collapsed topmost item by walking the Leo
-    /// chain and rebuilding each skipped intermediate completion bottom-up.
-    fn leo_sequence(
-        &self,
+    /// Collects the penult items of a Leo chain bottom->top, following the same links as
+    /// `ensure_leo`.
+    fn leo_chain(
         chart: &[ChartColumn],
         leo_col: usize,
         leo_sym: &Arc<Symbol>,
-        completer_col: usize,
-        completer_item: usize,
-    ) -> Vec<Ast> {
-        // Collect the penult chain bottom->top, following the same links as `ensure_leo`.
+    ) -> Vec<(usize, usize)> {
         let mut chain: Vec<(usize, usize)> = Vec::new();
-        let mut cur_col = leo_col;
-        let mut cur_sym = leo_sym.clone();
-
-        loop {
-            let leo = &chart[cur_col].leo[&cur_sym];
-            let (pcol, pitem) = (leo.penult_col, leo.penult_item);
-            chain.push((pcol, pitem));
-            let penult = &chart[pcol].items[pitem];
-            let (k, b) = (penult.start, penult.rule.origin.clone());
-            if chart.get(k).is_some_and(|c| c.leo.contains_key(&b)) {
-                cur_col = k;
-                cur_sym = b;
-            } else {
-                break;
-            }
+        let mut next = chart[leo_col].leo.get(leo_sym);
+        while let Some(leo) = next {
+            chain.push((leo.penult_col, leo.penult_item));
+            let penult = &chart[leo.penult_col].items[leo.penult_item];
+            next = chart[penult.start].leo.get(&penult.rule.origin);
         }
-
-        // Bottom level: the penult's prefix plus the bottoming-out completer's contribution.
-        let (pb_col, pb_item) = chain[0];
-        let pb_rule = chart[pb_col].items[pb_item].rule.clone();
-        let mut current_seq = self.build_sequence(chart, pb_col, pb_item);
-        let comp = self.contribution(
-            chart,
-            completer_col,
-            completer_item,
-            pb_rule.expand,
-            &pb_rule.origin,
-        );
-        current_seq.extend(comp);
-        let mut below_rule = pb_rule;
-
-        // Fold upward: each level wraps the level below as its trailing child.
-        for &(p_col, p_item) in &chain[1..] {
-            let p_rule = chart[p_col].items[p_item].rule.clone();
-            let contrib =
-                self.wrap_contribution(&below_rule, current_seq, p_rule.expand, &p_rule.origin);
-            let mut seq = self.build_sequence(chart, p_col, p_item);
-            seq.extend(contrib);
-            current_seq = seq;
-            below_rule = p_rule;
-        }
-        current_seq
-    }
-
-    /// Computes the AST node(s) a completed chart item contributes to its parent.
-    fn contribution(
-        &self,
-        chart: &[ChartColumn],
-        col: usize,
-        item_idx: usize,
-        parent_expand: bool,
-        parent_origin: &Arc<Symbol>,
-    ) -> Vec<Ast> {
-        let seq = self.build_sequence(chart, col, item_idx);
-        let rule = chart[col].items[item_idx].rule.clone();
-        self.wrap_contribution(&rule, seq, parent_expand, parent_origin)
+        chain
     }
 
     /// Applies the hidden / expand / alias tree-transformation rules to a completed rule's
-    /// child sequence, yielding the node(s) it contributes to its parent. Shared by chart-item
-    /// completion and Leo-chain recontribution (which synthesizes items not present in the chart).
-    fn wrap_contribution(
-        &self,
-        rule: &Rule,
-        seq: Vec<Ast>,
-        parent_expand: bool,
-        parent_origin: &Arc<Symbol>,
-    ) -> Vec<Ast> {
+    /// child sequence, yielding the node(s) it contributes to its parent.
+    fn wrap_contribution(&self, rule: &Rule, seq: Vec<Ast>, parent: &Rule) -> Vec<Ast> {
         if rule.is_hidden
-            || (parent_expand && &rule.origin == parent_origin)
+            || (parent.expand && rule.origin == parent.origin)
             || (seq.len() == 1 && rule.expand)
             || seq_in_rule_alias(rule, &seq)
         {
             seq
         } else {
-            vec![Ast::Tree(rule.origin.as_str().to_string(), seq)]
+            vec![Ast::Tree(rule.tree_name().to_string(), seq)]
         }
     }
 
-    /// Like `build_sequence` but returns **every** derivation (for `Ambiguity::Explicit`)
+    /// Like `build_sequence` but returns **every** derivation (for `Ambiguity::Explicit`).
+    ///
+    /// A cyclic grammar such as `start: start | "x"` has infinitely many derivations. A
+    /// derivation that contains itself is left out, which keeps the result finite.
     fn build_all_sequence(
         &self,
         chart: &[ChartColumn],
         col: usize,
         item_idx: usize,
     ) -> Vec<Vec<Ast>> {
-        // Cone backpointers so we can call self methods while chart is also borrowed.
-        let backpointers = chart[col].items[item_idx].backpointers.clone();
-        let mut results: Vec<Vec<Ast>> = Vec::new();
+        let mut tasks = vec![BuildTask::Item(col, item_idx)];
+        let mut values: Vec<Vec<Vec<Ast>>> = Vec::new();
+        let mut active: FxHashSet<(usize, usize)> = FxHashSet::default();
 
-        for bp in &backpointers {
-            match bp {
-                Backpointer::Init => results.push(vec![]),
-                Backpointer::Scan {
-                    parent_col,
-                    parent_item,
-                    token,
-                } => {
-                    let (pc, pi, tok) = (*parent_col, *parent_item, token.clone());
-                    for mut seq in self.build_all_sequence(chart, pc, pi) {
-                        // item 4: precomputed flag avoids two starts_with calls per token.
-                        if !tok.terminal_is_hidden {
-                            seq.push(Ast::Token(tok.clone()));
-                        }
-                        results.push(seq);
+        while let Some(task) = tasks.pop() {
+            match task {
+                BuildTask::Item(col, item_idx) => {
+                    values.push(vec![]);
+                    if !active.insert((col, item_idx)) {
+                        continue;
+                    }
+                    tasks.push(BuildTask::Leave(col, item_idx));
+                    for backpointer in chart[col].items[item_idx].backpointers.iter().rev() {
+                        tasks.push(BuildTask::Merge);
+                        self.expand(chart, backpointer, &mut tasks);
                     }
                 }
-                Backpointer::Complete {
-                    parent_col,
-                    parent_item,
-                    completer_col,
-                    completer_item,
-                } => {
-                    let (pc, pi, cc, ci) =
-                        (*parent_col, *parent_item, *completer_col, *completer_item);
-                    let parent_expand = chart[pc].items[pi].rule.expand;
-                    let parent_origin = chart[pc].items[pi].rule.origin.clone();
-                    let parent_seq = self.build_all_sequence(chart, pc, pi);
-                    let contrib =
-                        self.contribution_all(chart, cc, ci, parent_expand, &parent_origin);
-                    for parent_seq in &parent_seq {
-                        for contrib in &contrib {
-                            let mut seq = parent_seq.clone();
-                            seq.extend(contrib.clone());
-                            results.push(seq);
-                        }
+                BuildTask::Leave(col, item_idx) => {
+                    active.remove(&(col, item_idx));
+                }
+                BuildTask::Empty => values.push(vec![vec![]]),
+                BuildTask::Merge => {
+                    let derivations = values.pop().unwrap_or_default();
+                    if let Some(all) = values.last_mut() {
+                        all.extend(derivations);
                     }
                 }
-
-                // Leo transitions are only created in resolve mode, so this is unreachable in
-                // Explicit mode; reconstruct the single deterministic derivation defensively.
-                Backpointer::Leo {
-                    leo_col,
-                    leo_sym,
-                    completer_col,
-                    completer_item,
-                } => {
-                    let seq = self.leo_sequence(
-                        chart,
-                        *leo_col,
-                        leo_sym,
-                        *completer_col,
-                        *completer_item,
-                    );
-                    results.push(seq);
+                BuildTask::Token(token) => {
+                    for seq in values.last_mut().into_iter().flatten() {
+                        seq.push(Ast::Token(token.clone()));
+                    }
+                }
+                BuildTask::Wrap { rule, parent } => {
+                    let wrapped = values
+                        .pop()
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|seq| self.wrap_contribution(rule, seq, parent))
+                        .collect();
+                    values.push(wrapped);
+                }
+                BuildTask::Join { swapped } => {
+                    let second = values.pop().unwrap_or_default();
+                    let first = values.pop().unwrap_or_default();
+                    let (heads, tails) = if swapped {
+                        (second, first)
+                    } else {
+                        (first, second)
+                    };
+                    let mut joined = Vec::with_capacity(heads.len() * tails.len());
+                    for head in &heads {
+                        for tail in &tails {
+                            joined.push(head.iter().chain(tail).cloned().collect());
+                        }
+                    }
+                    values.push(joined);
                 }
             }
         }
-        results
+        values.pop().unwrap_or_default()
     }
 
-    /// Like `contribution` but returns all contributions (for `Ambiguity::Explicit`).
-    fn contribution_all(
-        &self,
-        chart: &[ChartColumn],
-        col: usize,
-        item_idx: usize,
-        parent_expand: bool,
-        parent_origin: &Arc<Symbol>,
-    ) -> Vec<Vec<Ast>> {
-        let is_hidden = chart[col].items[item_idx].rule.is_hidden;
-        let origin_eq = &chart[col].items[item_idx].rule.origin == parent_origin;
-        let expand = chart[col].items[item_idx].rule.expand;
-        let origin_str = chart[col].items[item_idx].rule.origin.as_str().to_string();
-        let alias = chart[col].items[item_idx]
-            .rule
-            .rule_option
-            .alias_rule()
-            .map(|a| a.to_vec());
-
-        self.build_all_sequence(chart, col, item_idx)
-            .into_iter()
-            .map(|seq| {
-                let matches_alias = seq.len() == 1
-                    && matches!(
-                        seq.first(),
-                        Some(Ast::Tree(name, _))
-                            if alias.as_ref().is_some_and(|aliases| aliases.contains(name))
-                    );
-
-                if is_hidden
-                    || (parent_expand && origin_eq)
-                    || (seq.len() == 1 && expand)
-                    || matches_alias
-                {
-                    seq
-                } else {
-                    vec![Ast::Tree(origin_str.clone(), seq)]
-                }
-            })
-            .collect()
+    /// Turns the start rule's contribution into the root node.
+    fn root(&self, mut seq: Vec<Ast>) -> Ast {
+        if seq.len() == 1 {
+            seq.remove(0)
+        } else {
+            Ast::Tree(self.parser_config.start.clone(), seq)
+        }
     }
 
     fn finalize_basic_parse(
@@ -717,7 +751,7 @@ impl EarleyParser {
             let (line, column) = tokenizer.get_line_column();
             let location = tokenizer.get_start();
             let text = tokenizer.get_text().to_string();
-            let caret = format!("{}^", " ".repeat(column.saturating_sub(1)));
+            let caret = tokenizer.caret();
             return Err(ParseError::FailedToParse {
                 location,
                 line,
@@ -730,17 +764,17 @@ impl EarleyParser {
         };
 
         match self.parser_config.ambiguity {
+            // Tokens may match only the beginning of the text.
+            _ if !tokenizer.at_end() => {}
             Ambiguity::Resolve => {
                 if let Some((acc_idx, _)) = last_col
                     .items
                     .iter()
                     .enumerate()
-                    .find(|(_, it)| it.rule.origin.as_str() == "gamma" && it.is_complete())
+                    .find(|(_, it)| it.rule.origin.as_str() == ROOT_RULE && it.is_complete())
                 {
                     let seq = self.build_sequence(chart, chart.len() - 1, acc_idx);
-                    if let Some(seq) = seq.into_iter().next() {
-                        return Ok(seq);
-                    }
+                    return Ok(self.root(seq));
                 }
             }
             Ambiguity::Explicit => {
@@ -749,7 +783,7 @@ impl EarleyParser {
                     .items
                     .iter()
                     .enumerate()
-                    .filter(|(_, it)| it.rule.origin.as_str() == "gamma" && it.is_complete())
+                    .filter(|(_, it)| it.rule.origin.as_str() == ROOT_RULE && it.is_complete())
                     .map(|(i, _)| i)
                     .collect();
 
@@ -757,7 +791,7 @@ impl EarleyParser {
                     let mut all_tress: Vec<Ast> = Vec::new();
                     for acc_idx in acc_indices {
                         let seqs = self.build_all_sequence(chart, last_col_idx, acc_idx);
-                        all_tress.extend(seqs.into_iter().flatten());
+                        all_tress.extend(seqs.into_iter().map(|seq| self.root(seq)));
                     }
                     if !all_tress.is_empty() {
                         return if all_tress.len() == 1 {
@@ -772,7 +806,8 @@ impl EarleyParser {
 
         let exp = expected_token
             .iter()
-            .map(|x| tokenizer.get_terminal_def(x).unwrap().value.clone())
+            .filter_map(|x| tokenizer.get_terminal_def(x))
+            .map(|def| def.value.clone())
             .collect::<Vec<_>>();
         let (line, column) = tokenizer.get_line_column();
         Err(LexerError::Tokenization {
@@ -781,7 +816,7 @@ impl EarleyParser {
             column,
             expected: exp,
             text: tokenizer.get_text().to_string(),
-            caret: format!("{}^", " ".repeat(column - 1)),
+            caret: tokenizer.caret(),
         }
         .into())
     }
@@ -811,10 +846,9 @@ impl ParserBackend for EarleyParser {
             resolve,
         );
 
-        let mut j = 1_usize;
         let mut i = 0_usize;
         let mut next_possible_symbols: Vec<SymbolTokenState> = Vec::new();
-        let mut prev_next_symbol: Vec<Arc<Symbol>> = Vec::new();
+        let max_empty = self.parser_frontend.get_parser().max_empty_matches();
 
         #[cfg(feature = "debug")]
         if self.parser_config.debug {
@@ -822,15 +856,8 @@ impl ParserBackend for EarleyParser {
             println!("======================================");
         }
 
-        while i <= j {
-            if chart.get(i).is_none() {
-                chart.push(ChartColumn::new());
-            }
-
-            if !next_possible_symbols.is_empty() {
-                prev_next_symbol.clear();
-                prev_next_symbol.extend(next_possible_symbols.iter().map(|c| c.symbol.clone()));
-            }
+        // Each scanned token adds a column.
+        while i < chart.len() {
             next_possible_symbols.clear();
 
             // Process all items in column i, including those added during this loop.
@@ -845,6 +872,7 @@ impl ParserBackend for EarleyParser {
                     // Item 2: O(1) enum check replaces a HashMap lookup.
                     if !next_sym.is_terminal() {
                         self.prediction(&mut chart, &next_sym, i, resolve);
+                        self.skip_empty(&mut chart, wi, &next_sym, i, resolve);
                     } else if let Some(probe) = token_iter.peek_probe(&next_sym) {
                         // Allocation-free probe; the Token is built only if this candidate wins.
                         let priority = probe.priority;
@@ -860,11 +888,28 @@ impl ParserBackend for EarleyParser {
             }
 
             if next_possible_symbols.len() > 1 {
+                // A token that consumes nothing is the last resort.
                 next_possible_symbols.sort_by(|a, b| {
-                    b.priority
-                        .cmp(&a.priority)
+                    let is_empty = |c: &SymbolTokenState| c.probe.is_empty();
+                    is_empty(a)
+                        .cmp(&is_empty(b))
+                        .then_with(|| b.priority.cmp(&a.priority))
                         .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
                 });
+            }
+
+            // Stop at the end rather than append empty tokens to a finished parse, and give up
+            // on a terminal that keeps matching nothing.
+            if next_possible_symbols
+                .first()
+                .is_some_and(|best| best.probe.is_empty())
+                && (token_iter.empty_matches() >= max_empty
+                    || (token_iter.at_end()
+                        && chart[i].items.iter().any(|item| {
+                            item.is_complete() && item.rule.origin.as_str() == ROOT_RULE
+                        })))
+            {
+                next_possible_symbols.clear();
             }
 
             if !next_possible_symbols.is_empty() {
@@ -881,7 +926,6 @@ impl ParserBackend for EarleyParser {
                 );
                 self.scan(&mut chart, tk, best.state_index, i, resolve);
                 token_iter.commit_position(best_probe.next_start, best_probe.next_line);
-                j += 1;
 
                 for alt in next_possible_symbols.iter().skip(1) {
                     if alt.priority != best_priority
@@ -909,8 +953,16 @@ impl ParserBackend for EarleyParser {
             i += 1;
         }
 
-        chart.pop();
-        self.finalize_basic_parse(&chart, token_iter, &prev_next_symbol)
+        let mut expected: Vec<Arc<Symbol>> = Vec::new();
+        for item in chart.last().iter().flat_map(|column| &column.items) {
+            if let Some(symbol) = item.next_symbol()
+                && symbol.is_terminal()
+                && !expected.contains(symbol)
+            {
+                expected.push(symbol.clone());
+            }
+        }
+        self.finalize_basic_parse(&chart, token_iter, &expected)
     }
 }
 

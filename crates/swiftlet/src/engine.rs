@@ -1,15 +1,18 @@
 use crate::ParserConfig;
 use crate::ast::Ast;
-use crate::error::SwiftletError;
+use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
-use crate::lexer::Tokenizer;
+use crate::lexer::{Symbol, Tokenizer};
 use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser};
 use crate::parser_frontends::GrammarRuntime;
 use std::sync::Arc;
 
 /// Builds and executes the concrete parser selected by [`ParserConfig`].
 pub struct ParserEngine {
-    parser: Box<dyn ParserBackend + Send + Sync>,
+    frontend: Arc<GrammarRuntime>,
+    /// `None` when the configured start rule does not exist.
+    parser: Option<Box<dyn ParserBackend + Send + Sync>>,
+    start: String,
 }
 
 impl ParserEngine {
@@ -18,25 +21,39 @@ impl ParserEngine {
         parser_frontend: Arc<GrammarRuntime>,
         parser_conf: Arc<ParserConfig>,
     ) -> Self {
-        match parser_conf.algorithm {
-            Algorithm::Earley => Self {
-                parser: Box::new(EarleyParser::new(parser_frontend, parser_conf)),
-            },
-            Algorithm::CLR => Self {
-                parser: Box::new(ClrParser::new(parser_frontend, parser_conf)),
-            },
+        let frontend = parser_frontend.clone();
+        let start = parser_conf.start.clone();
+        let has_start = frontend
+            .get_parser()
+            .contains_rule(&Arc::new(Symbol::NonTerminal(start.clone())));
+        let parser = has_start.then(|| -> Box<dyn ParserBackend + Send + Sync> {
+            match parser_conf.algorithm {
+                Algorithm::Earley => Box::new(EarleyParser::new(parser_frontend, parser_conf)),
+                Algorithm::CLR => Box::new(ClrParser::new(parser_frontend, parser_conf)),
+            }
+        });
+        Self {
+            frontend,
+            parser,
+            start,
         }
     }
 
     /// Tokenizes input text using the parser frontend's cached ignore symbols.
     pub(crate) fn tokenize(&self, text: &str) -> Tokenizer {
-        self.parser.get_parser_frontend().tokenizer(text)
+        self.frontend.tokenizer(text)
     }
 
     /// Parses input text into an AST by tokenizing then invoking the selected parser.
+    ///
+    /// Returns [`ParseError::RuleNotFound`] when the grammar has no rule named like the
+    /// configured start rule.
     pub fn parse(&self, text: &str) -> Result<Ast, SwiftletError> {
+        let Some(parser) = &self.parser else {
+            return Err(ParseError::RuleNotFound(self.start.clone()).into());
+        };
         let mut tokens = self.tokenize(text);
-        self.parser.parse(&mut tokens)
+        parser.parse(&mut tokens)
     }
 }
 
