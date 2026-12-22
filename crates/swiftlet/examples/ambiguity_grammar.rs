@@ -2,9 +2,8 @@ use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 
-/// TODO: Some time below grammar failed
-
 fn main() {
+    // TODO: This grammar has failed intermittently in the past.
     let text = r#"
         e: t
         x: t "+" t
@@ -20,7 +19,6 @@ fn main() {
         algorithm: Algorithm::Earley,
         ambiguity: Ambiguity::Explicit,
         debug: true,
-        ..Default::default()
     });
 
     let text_parser = Swiftlet::from_str(text)

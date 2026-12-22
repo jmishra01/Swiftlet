@@ -4,8 +4,8 @@ use pyo3::types::PyList;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use swiftlet::{
-    Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig,
-    Swiftlet as RustSwiftlet, ast::Ast, grammar::Algorithm as RustAlgorithm,
+    Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
+    ast::Ast, grammar::Algorithm as RustAlgorithm,
 };
 
 // ---------------------------------------------------------------------------
@@ -97,7 +97,13 @@ impl Token {
     #[new]
     #[pyo3(signature = (word, start, end, line, terminal))]
     fn new(word: String, start: usize, end: usize, line: usize, terminal: String) -> Self {
-        Self { word, start, end, line, terminal }
+        Self {
+            word,
+            start,
+            end,
+            line,
+            terminal,
+        }
     }
 
     fn get_word(&self) -> &str {
@@ -208,14 +214,21 @@ impl Tree {
         if self.name == tree_name {
             let children = self.children.iter().map(|c| c.clone_ref(py)).collect();
             return Ok(Some(
-                Py::new(py, Tree { name: self.name.clone(), children })?.into_any(),
+                Py::new(
+                    py,
+                    Tree {
+                        name: self.name.clone(),
+                        children,
+                    },
+                )?
+                .into_any(),
             ));
         }
         for child in &self.children {
-            if let Ok(subtree) = child.bind(py).cast::<Tree>() {
-                if let Some(found) = subtree.borrow().find_tree(py, tree_name)? {
-                    return Ok(Some(found));
-                }
+            if let Ok(subtree) = child.bind(py).cast::<Tree>()
+                && let Some(found) = subtree.borrow().find_tree(py, tree_name)?
+            {
+                return Ok(Some(found));
             }
         }
         Ok(None)
@@ -226,7 +239,16 @@ impl Tree {
         let mut results: Vec<Py<PyAny>> = Vec::new();
         if self.name == tree_name {
             let children = self.children.iter().map(|c| c.clone_ref(py)).collect();
-            results.push(Py::new(py, Tree { name: self.name.clone(), children })?.into_any());
+            results.push(
+                Py::new(
+                    py,
+                    Tree {
+                        name: self.name.clone(),
+                        children,
+                    },
+                )?
+                .into_any(),
+            );
         }
         for child in &self.children {
             if let Ok(subtree) = child.bind(py).cast::<Tree>() {
@@ -294,7 +316,12 @@ impl Tree {
     }
 
     fn __str__(&self) -> String {
-        let child = self.children.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", ");
+        let child = self
+            .children
+            .iter()
+            .map(|c| c.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
         format!("Tree({}, [{}])", self.name, child)
     }
 
@@ -335,10 +362,13 @@ fn convert_to_py(py: Python<'_>, ast: &Ast) -> PyResult<Py<PyAny>> {
                 .iter()
                 .map(|c| convert_to_py(py, c))
                 .collect::<PyResult<Vec<_>>>()?;
-            Ok(Tree { name: name.to_string(), children: child }
-                .into_pyobject(py)?
-                .into_any()
-                .unbind())
+            Ok(Tree {
+                name: name.to_string(),
+                children: child,
+            }
+            .into_pyobject(py)?
+            .into_any()
+            .unbind())
         }
     }
 }
@@ -372,25 +402,47 @@ pub struct Swiftlet {
 impl Swiftlet {
     #[new]
     #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
-    fn new(grammar: &str, start: &str, algorithm: &str, ambiguity: &str, debug: bool) -> PyResult<Self> {
+    fn new(
+        grammar: &str,
+        start: &str,
+        algorithm: &str,
+        ambiguity: &str,
+        debug: bool,
+    ) -> PyResult<Self> {
         let grammar = grammar.to_string();
         let parser = build_parser(
             move |cfg| RustSwiftlet::from_str(&grammar).map(|g| g.parser((*cfg).clone())),
-            start, algorithm, ambiguity, debug,
+            start,
+            algorithm,
+            ambiguity,
+            debug,
         )?;
-        Ok(Self { inner: Arc::new(Mutex::new(parser)) })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(parser)),
+        })
     }
 
     #[staticmethod]
     #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
     /// Constructs a parser from a grammar file path.
-    fn from_file(file: &str, start: &str, algorithm: &str, ambiguity: &str, debug: bool) -> PyResult<Self> {
+    fn from_file(
+        file: &str,
+        start: &str,
+        algorithm: &str,
+        ambiguity: &str,
+        debug: bool,
+    ) -> PyResult<Self> {
         let file = file.to_string();
         let parser = build_parser(
             move |cfg| RustSwiftlet::from_file(&file).map(|g| g.parser((*cfg).clone())),
-            start, algorithm, ambiguity, debug,
+            start,
+            algorithm,
+            ambiguity,
+            debug,
         )?;
-        Ok(Self { inner: Arc::new(Mutex::new(parser)) })
+        Ok(Self {
+            inner: Arc::new(Mutex::new(parser)),
+        })
     }
 
     /// Parses *text* and returns a ``Tree`` or ``Token``.

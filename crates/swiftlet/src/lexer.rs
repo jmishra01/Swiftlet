@@ -1,11 +1,11 @@
 use crate::error::SwiftletError;
 use fancy_regex::{Regex, RegexBuilder};
+use re_parser;
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
-use re_parser;
 
 /// Distinguishes grammar terminals from non-terminals.
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -162,9 +162,7 @@ impl TerminalDef {
             let pr = Pattern::PatternRegex(rb);
 
             let (min, max) = match re_parser::parse(value) {
-                Ok(re_ast) => {
-                    (re_ast.min_width(), re_ast.max_width().unwrap_or_else(|| usize::MAX))
-                },
+                Ok(re_ast) => (re_ast.min_width(), re_ast.max_width().unwrap_or(usize::MAX)),
                 Err(_) => {
                     if value.contains("+") || value.contains("*") {
                         (value.len(), usize::MAX)
@@ -322,9 +320,8 @@ pub(crate) struct TokenProbe {
     /// Source line after consuming the match.
     pub(crate) next_line: usize,
     /// Matched terminal's priority.
-    pub(crate)  priority: usize,
+    pub(crate) priority: usize,
 }
-
 
 /// Tokenizes input text using the configured terminal definitions.
 #[derive(Debug, Clone)]
@@ -446,8 +443,6 @@ impl Tokenizer {
         trajectory
     }
 
-
-
     fn line_column(&self, location: usize) -> (usize, usize) {
         let prefix = &self.text[..location];
         let line = prefix.chars().filter(|ch| *ch == '\n').count() + 1;
@@ -464,10 +459,7 @@ impl Tokenizer {
     /// Returns the match offsets and metadata, or `None` if the terminal does not match.
     /// The skip trajectory (post-ignore probe positions) is computed once per cursor position
     /// and shared all terminals peeked there.
-    pub(crate) fn peek_probe(
-        &self,
-        next_symbols: &Arc<Symbol>,
-    ) -> Option<TokenProbe> {
+    pub(crate) fn peek_probe(&self, next_symbols: &Arc<Symbol>) -> Option<TokenProbe> {
         let terminal = self.sym_terminal_def.get(next_symbols)?;
         if self.skip_cache.borrow().is_none() {
             let trajectory = self.skip_trajectory();
@@ -490,7 +482,7 @@ impl Tokenizer {
                     line,
                     next_start,
                     next_line,
-                    priority: terminal.priority
+                    priority: terminal.priority,
                 });
             }
         }
@@ -504,14 +496,13 @@ impl Tokenizer {
     /// committed.
     pub(crate) fn peek_token_with_next_symbol(
         &self,
-        next_symbols: &Arc<Symbol>) -> Result<Option<TokenMatch>, SwiftletError> {
-        Ok(
-            self.peek_probe(next_symbols).map(|probe| TokenMatch {
-                token: self.build_token(probe.start, probe.next_start, probe.line, next_symbols),
-                next_start: probe.next_start,
-                next_line: probe.next_line
-            })
-        )
+        next_symbols: &Arc<Symbol>,
+    ) -> Result<Option<TokenMatch>, SwiftletError> {
+        Ok(self.peek_probe(next_symbols).map(|probe| TokenMatch {
+            token: self.build_token(probe.start, probe.next_start, probe.line, next_symbols),
+            next_start: probe.next_start,
+            next_line: probe.next_line,
+        }))
     }
 }
 

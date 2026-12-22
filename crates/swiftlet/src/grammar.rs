@@ -63,7 +63,7 @@ pub struct Rule {
     /// Precomputed: origin name starts with `_` (hidden node -- children are inline).
     pub(crate) is_hidden: bool,
     /// Precomputed: rule should be expanded (flattened) in the AST.
-    pub(crate) expand: bool
+    pub(crate) expand: bool,
 }
 
 impl Rule {
@@ -82,7 +82,7 @@ impl Rule {
             rule_option,
             order,
             is_hidden,
-            expand
+            expand,
         }
     }
 

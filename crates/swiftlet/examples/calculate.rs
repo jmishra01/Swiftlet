@@ -2,7 +2,7 @@ use std::sync::Arc;
 use swiftlet::preclude::*;
 
 #[global_allocator]
-static  ALLOC: dhat::Alloc = dhat::Alloc;
+static ALLOC: dhat::Alloc = dhat::Alloc;
 
 fn calculate(ast: &Ast) -> i32 {
     match ast {

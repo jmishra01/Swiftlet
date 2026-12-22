@@ -1,4 +1,4 @@
-# Swiftlet - Text parsing library 
+# <img src="images/Swiftlet-Icon.png" width=80 height=80/> Swiftlet - Text parsing library
 [![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
 [![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
 
@@ -26,14 +26,13 @@ and developer-friendly framework for building custom parsers, interpreters, and 
 
 ```rust
 use swiftlet::preclude::*;
-use std::sync::Arc;
 
-fn calculate(ast: &AST) -> i32 {
+fn calculate(ast: &Ast) -> i32 {
   match ast {
-    AST::Token(token) => {
+    Ast::Token(token) => {
       token.word().parse::<i32>().unwrap()
     }
-    AST::Tree(tree, children) => {
+    Ast::Tree(tree, children) => {
       match tree.as_str() {
         "start" | "expr" => calculate(&children[0]),
         "add" => calculate(&children[0]) + calculate(&children[2]),
@@ -56,7 +55,7 @@ fn main() {
         %ignore WS
         "#;
 
-  let conf = Arc::new(ParserOption::default());
+  let conf = ParserConfig::default();
   let grammar = Swiftlet::from_str(grammar).expect("failed to load grammar");
   let parser = grammar.parser(conf);
   let text = "10 - 2 + 5 - 2";

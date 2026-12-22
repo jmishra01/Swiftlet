@@ -41,7 +41,6 @@ impl Parser {
         }
     }
 
-
     // ---------------------------------------------------------------- grammar
     // regex       ::= alternation
     // alternation ::= concat ('|' concat)*
@@ -103,10 +102,7 @@ impl Parser {
             '*' => QuantKind::ZeroOrMore,
             '+' => QuantKind::OneOrMore,
             '?' => QuantKind::ZeroOrOne,
-            '{' => {
-                let kind = self.parse_brace_quantifier(start)?;
-                kind
-            }
+            '{' => self.parse_brace_quantifier(start)?,
             _ => unreachable!(),
         };
         // Lazy modifier
@@ -168,9 +164,8 @@ impl Parser {
                 "expected digit".to_owned(),
             ));
         }
-        buf.parse::<usize>().map_err(|_| {
-            ParseError::InvalidQuantifier(err_pos, format!("'{buf}' overflows usize"))
-        })
+        buf.parse::<usize>()
+            .map_err(|_| ParseError::InvalidQuantifier(err_pos, format!("'{buf}' overflows usize")))
     }
 
     fn parse_atom(&mut self) -> Result<Regex> {
@@ -284,7 +279,10 @@ impl Parser {
             }
         }
         if name.is_empty() {
-            return Err(ParseError::InvalidGroup(start, "empty group name".to_owned()));
+            return Err(ParseError::InvalidGroup(
+                start,
+                "empty group name".to_owned(),
+            ));
         }
         Ok(name)
     }

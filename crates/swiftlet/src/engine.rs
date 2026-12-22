@@ -14,7 +14,10 @@ pub struct ParserEngine {
 
 impl ParserEngine {
     /// Creates a parser engine backed by the parser selected in `parser_conf`.
-    pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, parser_conf: Arc<ParserConfig>) -> Self {
+    pub(crate) fn new(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_conf: Arc<ParserConfig>,
+    ) -> Self {
         match parser_conf.algorithm {
             Algorithm::Earley => Self {
                 parser: Box::new(EarleyParser::new(parser_frontend, parser_conf)),

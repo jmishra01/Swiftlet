@@ -187,8 +187,7 @@ impl<'a> TerminalCompiler<'a> {
                                     let term = self.terminals[_index];
                                     match term {
                                         Ast::Tree(_, term_children) => {
-                                            let &_first =
-                                                term.trees_named("terminal")?.first()?;
+                                            let &_first = term.trees_named("terminal")?.first()?;
                                             let token_word = self._transform(_first)?;
                                             if token_word.cmp(&child_terminal_name).is_eq() {
                                                 self.transform_term(term_children);

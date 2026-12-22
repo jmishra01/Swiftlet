@@ -24,7 +24,7 @@ fn main() {
         Ok(p) => p,
         Err(err) => panic!("{}", err),
     };
-    match parser.parse(&text) {
+    match parser.parse(text) {
         Ok(ast) => {
             ast.print()
             // Output: Tree("start", [Tree("hello", ["hello"]), Tree("world", ["world"])])

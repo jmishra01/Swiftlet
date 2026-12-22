@@ -104,7 +104,7 @@ fn analyse(pattern: &str) {
 }
 
 fn main() {
-    analyse(r"\d{4}-\d{2}-\d{2}");          // ISO date skeleton
-    analyse(r"(?P<proto>https?)://\S+");      // simple URL prefix
-    analyse(r"^[A-Z][a-z]+(?: [A-Z][a-z]+)*$");  // capitalized words
+    analyse(r"\d{4}-\d{2}-\d{2}"); // ISO date skeleton
+    analyse(r"(?P<proto>https?)://\S+"); // simple URL prefix
+    analyse(r"^[A-Z][a-z]+(?: [A-Z][a-z]+)*$"); // capitalized words
 }

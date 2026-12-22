@@ -18,9 +18,7 @@ fn count_captures(node: &Regex) -> usize {
             self_count + count_captures(inner)
         }
         Regex::Quantifier(inner, _, _) => count_captures(inner),
-        Regex::Concat(nodes) | Regex::Alternation(nodes) => {
-            nodes.iter().map(count_captures).sum()
-        }
+        Regex::Concat(nodes) | Regex::Alternation(nodes) => nodes.iter().map(count_captures).sum(),
         _ => 0,
     }
 }
@@ -30,8 +28,12 @@ fn is_fully_anchored(node: &Regex) -> bool {
     let Regex::Concat(nodes) = node else {
         return false;
     };
-    let first = nodes.first().map(|n| matches!(n, Regex::Anchor(re_parser::ast::Anchor::Start)));
-    let last = nodes.last().map(|n| matches!(n, Regex::Anchor(re_parser::ast::Anchor::End)));
+    let first = nodes
+        .first()
+        .map(|n| matches!(n, Regex::Anchor(re_parser::ast::Anchor::Start)));
+    let last = nodes
+        .last()
+        .map(|n| matches!(n, Regex::Anchor(re_parser::ast::Anchor::End)));
     first.unwrap_or(false) && last.unwrap_or(false)
 }
 
@@ -86,10 +88,7 @@ fn main() {
         r"^(?P<year>\d{4})-(?P<month>\d{2})-(?P<day>\d{2})$",
     );
 
-    report(
-        "Email (simplified)",
-        r"^[\w.+-]+@[\w-]+\.[\w.]+$",
-    );
+    report("Email (simplified)", r"^[\w.+-]+@[\w-]+\.[\w.]+$");
 
     report(
         "Semantic version",
@@ -101,10 +100,7 @@ fn main() {
         r"^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)$",
     );
 
-    report(
-        "Hex colour",
-        r"^#(?:[0-9a-fA-F]{3}){1,2}$",
-    );
+    report("Hex colour", r"^#(?:[0-9a-fA-F]{3}){1,2}$");
 
     report(
         "URL (basic)",

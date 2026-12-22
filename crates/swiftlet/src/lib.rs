@@ -47,8 +47,8 @@
 //! }
 //! ```
 pub mod ast;
-mod engine;
 mod common;
+mod engine;
 pub mod error;
 pub mod grammar;
 pub mod lexer;
@@ -130,11 +130,16 @@ pub struct Swiftlet {
 }
 
 impl Swiftlet {
-    /// Loads and validates a grammar from inline text.
-    pub fn from_str(grammar: &str) -> Result<Self, SwiftletError> {
+    fn load_from_str(grammar: &str) -> Result<Self, SwiftletError> {
         let grammar = normalize_grammar(grammar);
         let frontend = load_grammar(&grammar)?;
         Ok(Self { frontend })
+    }
+
+    /// Loads and validates a grammar from inline text.
+    #[allow(clippy::should_implement_trait)]
+    pub fn from_str(grammar: &str) -> Result<Self, SwiftletError> {
+        Self::load_from_str(grammar)
     }
 
     /// Loads and validates a grammar from a file path.
@@ -164,7 +169,7 @@ impl Swiftlet {
             println!("===========");
             let rules = self.frontend.get_parser().rules.clone();
 
-            for (_, v) in &rules {
+            for v in rules.values() {
                 for rule in v {
                     println!("{}", rule);
                 }
@@ -174,6 +179,14 @@ impl Swiftlet {
         Parser {
             parser_engine: ParserEngine::new(self.frontend.clone(), config),
         }
+    }
+}
+
+impl std::str::FromStr for Swiftlet {
+    type Err = SwiftletError;
+
+    fn from_str(grammar: &str) -> Result<Self, Self::Err> {
+        Self::load_from_str(grammar)
     }
 }
 
@@ -240,11 +253,9 @@ mod tests {
         let mut f = std::fs::File::create(&path).unwrap();
         f.write_all(grammar.as_bytes()).unwrap();
 
-        let swiftlet = Swiftlet::from_file(path.to_str().unwrap())
-            .expect("valid grammar file should load");
-        let result = swiftlet
-            .parser(ParserConfig::default())
-            .parse("hello");
+        let swiftlet =
+            Swiftlet::from_file(path.to_str().unwrap()).expect("valid grammar file should load");
+        let result = swiftlet.parser(ParserConfig::default()).parse("hello");
         assert!(result.is_ok());
         std::fs::remove_file(path).ok();
     }

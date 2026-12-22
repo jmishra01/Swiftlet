@@ -14,7 +14,7 @@ fn main() {
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     for expr in math_expr {
-        match parser.parse(&expr) {
+        match parser.parse(expr) {
             Ok(ast) => {
                 ast.print()
                 // Output:

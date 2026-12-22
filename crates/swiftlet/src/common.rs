@@ -3,7 +3,8 @@ use crate::terminal_def;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-static COMMON_TERMINALS: LazyLock<HashMap<String, Arc<TerminalDef>>> = LazyLock::new(build_common_terminals);
+static COMMON_TERMINALS: LazyLock<HashMap<String, Arc<TerminalDef>>> =
+    LazyLock::new(build_common_terminals);
 
 pub(crate) fn get_common_terminals() -> &'static HashMap<String, Arc<TerminalDef>> {
     &COMMON_TERMINALS

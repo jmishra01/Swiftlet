@@ -262,20 +262,39 @@ mod tests {
     fn test_is_fixed() {
         assert!(Width::fixed(5).is_fixed());
         assert!(!Width::unbounded(1).is_fixed());
-        assert!(!Width { min: 1, max: Some(3) }.is_fixed());
+        assert!(
+            !Width {
+                min: 1,
+                max: Some(3)
+            }
+            .is_fixed()
+        );
     }
 
     #[test]
     fn test_is_nullable() {
         assert!(Width::fixed(0).is_nullable());
-        assert!(Width { min: 0, max: Some(3) }.is_nullable());
+        assert!(
+            Width {
+                min: 0,
+                max: Some(3)
+            }
+            .is_nullable()
+        );
         assert!(!Width::fixed(1).is_nullable());
     }
 
     #[test]
     fn test_display() {
         assert_eq!(Width::fixed(3).to_string(), "exactly 3");
-        assert_eq!(Width { min: 1, max: Some(5) }.to_string(), "1..=5");
+        assert_eq!(
+            Width {
+                min: 1,
+                max: Some(5)
+            }
+            .to_string(),
+            "1..=5"
+        );
         assert_eq!(Width::unbounded(2).to_string(), "2..");
     }
 }

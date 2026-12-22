@@ -56,12 +56,12 @@ fn main() {
     print_group("(?P<word>\\w+)");
 
     println!("\n=== Lookahead assertions ===");
-    print_group("foo(?=bar)");   // 'foo' only when followed by 'bar'
-    print_group("foo(?!bar)");   // 'foo' only when NOT followed by 'bar'
+    print_group("foo(?=bar)"); // 'foo' only when followed by 'bar'
+    print_group("foo(?!bar)"); // 'foo' only when NOT followed by 'bar'
 
     println!("\n=== Lookbehind assertions ===");
-    print_group("(?<=\\d)px");   // 'px' only when preceded by a digit
-    print_group("(?<!\\d)px");   // 'px' only when NOT preceded by a digit
+    print_group("(?<=\\d)px"); // 'px' only when preceded by a digit
+    print_group("(?<!\\d)px"); // 'px' only when NOT preceded by a digit
 
     println!("\n=== Nested groups (full pretty AST) ===");
     let pattern = "(?P<date>(?P<year>\\d{4})-(?P<month>\\d{2}))";

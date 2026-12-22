@@ -92,7 +92,7 @@ fn perf() {
         algorithm: Algorithm::CLR,
         ..Default::default()
     }));
-    println!("{}       | {}          | {}", "Earley", "CLR", "Text");
+    println!("Earley       | CLR          | Text");
     println!("{}", "-".repeat(100));
     for ((text, earley_time), clr_time) in TEXTS
         .iter()

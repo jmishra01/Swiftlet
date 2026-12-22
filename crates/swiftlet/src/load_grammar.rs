@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
-use crate::engine::ParserEngine;
 use crate::common::get_common_terminals;
+use crate::engine::ParserEngine;
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Algorithm, Rule, create_rules};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
@@ -183,17 +183,21 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
                 arg0,
                 arg0,
                 RegexFlag::default(),
-                5
+                5,
             )));
         }
     };
 
-    ignores.iter().chain(imported_terminals.iter()).for_each(&mut update_terminals);
+    ignores
+        .iter()
+        .chain(imported_terminals.iter())
+        .for_each(&mut update_terminals);
 
     let Some(rules) = tree.trees_named("rule") else {
         return Err(GrammarError::Parse(
             "grammar does not contain any rule definitions".to_string(),
-        ).into());
+        )
+        .into());
     };
 
     let mut transformer = RuleCompiler::new();
@@ -204,7 +208,9 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
 
     terminals.extend(transformer.get_terminal());
     terminals.sort_by(|first, second| {
-        second.priority.cmp(&first.priority)
+        second
+            .priority
+            .cmp(&first.priority)
             .then(second.max_width.cmp(&first.max_width))
             .then(second.min_width.cmp(&first.min_width))
             .then(second.value.len().cmp(&first.value.len()))
@@ -222,7 +228,6 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
 
     Ok(Arc::new(GrammarRuntime::new(lexer_conf, parser_conf)))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -382,7 +387,6 @@ mod tests {
         "#,
         r#"Tree("start", [Tree("rule", [Tree("non_terminal", [Token(RULE, "s")]), Tree("or_expansion", [Tree("non_terminal", [Token(RULE, "e")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""+"")]), Tree("string", [Token(STRING, ""-"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "t")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""*"")]), Tree("string", [Token(STRING, ""\"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "d")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "d")]), Tree("or_expansion", [Tree("expansion", [Tree("string", [Token(STRING, ""("")]), Tree("non_terminal", [Token(RULE, "e")]), Tree("string", [Token(STRING, "")"")])]), Tree("non_terminal", [Token(RULE, "v")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "v")]), Tree("or_expansion", [Tree("terminal", [Token(TERMINAL, "INT")])])]), Tree("import", [Tree("terminal", [Token(TERMINAL, "WS")]), Tree("terminal", [Token(TERMINAL, "INT")])]), Tree("ignore", [Tree("terminal", [Token(TERMINAL, "WS")])])])"#
     );
-
 
     #[test]
     fn load_grammar_returns_error_instead_of_panicking_for_invalid_grammar() {

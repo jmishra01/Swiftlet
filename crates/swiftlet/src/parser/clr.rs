@@ -186,7 +186,10 @@ pub struct ClrParser {
 
 impl ClrParser {
     /// Creates a CLR parser and builds canonical items plus ACTION/GOTO tables.
-    pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, parser_conf: Arc<ParserConfig>) -> ClrParser {
+    pub(crate) fn new(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_conf: Arc<ParserConfig>,
+    ) -> ClrParser {
         let (rules, mapped) = setup(parser_frontend.clone(), non_terms!(parser_conf.start));
 
         let first = first_set(&rules);
@@ -318,7 +321,12 @@ impl ClrParser {
         &self,
         canonical_items: &VecItemSet,
         transition: &GoTo,
-    ) -> (Action, GoTo, StateSymbol, FxHashMap<usize, Vec<Arc<Symbol>>>) {
+    ) -> (
+        Action,
+        GoTo,
+        StateSymbol,
+        FxHashMap<usize, Vec<Arc<Symbol>>>,
+    ) {
         let mut action: Action = FxHashMap::default();
         let mut goto: GoTo = FxHashMap::default();
         let mut state_symbol: StateSymbol = FxHashMap::default();
@@ -395,8 +403,13 @@ impl ClrParser {
         if lr_table.len() == 1 {
             return Ok(lr_table.first().unwrap());
         }
-        let conflict_label =
-            || lr_table.iter().map(|x| x.name()).collect::<Vec<_>>().join("-");
+        let conflict_label = || {
+            lr_table
+                .iter()
+                .map(|x| x.name())
+                .collect::<Vec<_>>()
+                .join("-")
+        };
         let mut best_action = None;
         let mut best_priority = 0usize;
 
@@ -513,9 +526,9 @@ impl ClrParser {
             }
         }
 
-        if rule.rule_option.is_expand() && children.len() == 1 {
-            stack_symbols.push(children.pop().unwrap());
-        } else if seq_in_rule_alias(&rule, &children) {
+        if (rule.rule_option.is_expand() && children.len() == 1)
+            || seq_in_rule_alias(rule, &children)
+        {
             stack_symbols.push(children.pop().unwrap());
         } else {
             children.reverse();
@@ -718,8 +731,12 @@ pub(crate) fn closure(
                 }
             } else {
                 for (index, rule) in productions.iter() {
-                    let next_item =
-                        Arc::new(ClrItem::new(*index, 0, rule.clone(), item.lookahead.clone()));
+                    let next_item = Arc::new(ClrItem::new(
+                        *index,
+                        0,
+                        rule.clone(),
+                        item.lookahead.clone(),
+                    ));
                     if items.insert(next_item.clone()) {
                         worklist.push(next_item);
                     }
@@ -741,8 +758,7 @@ fn find_canonical_items(
     let mut pending = vec![0usize];
 
     while let Some(item_index) = pending.pop() {
-        let symbols: Vec<Arc<Symbol>> =
-            next_symbols_by_index[item_index].iter().cloned().collect();
+        let symbols: Vec<Arc<Symbol>> = next_symbols_by_index[item_index].iter().cloned().collect();
 
         for symbol in &symbols {
             let moved_items: Vec<Arc<ClrItem>> = canonical_items[item_index]
@@ -827,7 +843,7 @@ pub(crate) fn first_set(rules: &[Arc<Rule>]) -> First {
                     // two separate borrows of `first` are needed because `e` and `origin`
                     // could be the same key.
                     let e_symbols: Vec<Arc<Symbol>> = first[e].iter().cloned().collect();
-                    let origin_symbol_set  = first.get_mut(origin).unwrap();
+                    let origin_symbol_set = first.get_mut(origin).unwrap();
                     let val_len = origin_symbol_set.len();
                     origin_symbol_set.extend(e_symbols);
                     added = (origin_symbol_set.len() > val_len) || added;
@@ -842,8 +858,6 @@ pub(crate) fn first_set(rules: &[Arc<Rule>]) -> First {
 }
 
 // ---------------- CLR Debug ---------------- //
-/// Prints numbered rules for debug tracing.
-
 #[cfg(feature = "debug")]
 #[inline]
 /// Prints FIRST sets for debug tracing.
