@@ -333,6 +333,8 @@ pub struct RuleCompiler {
     /// Names of the alias rules created for the rule being compiled.
     aliases: Vec<String>,
     count: usize,
+    /// Write the alternatives of a group out in place, so that each has a precedence of its own.
+    inline_choices: bool,
     helpers: HashMap<(&'static str, Vec<Alternative>), Arc<Symbol>>,
     rules: HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
 }
@@ -350,9 +352,15 @@ impl RuleCompiler {
             rule_names: HashSet::new(),
             aliases: Vec::new(),
             count: 0,
+            inline_choices: false,
             helpers: HashMap::new(),
             rules: HashMap::new(),
         }
+    }
+
+    /// Prepares for rules whose operators have a precedence. Must be called before `compile`.
+    pub(crate) fn expect_precedence(&mut self) {
+        self.inline_choices = true;
     }
 
     /// Returns the compiled rules after checking that every referenced rule exists.
@@ -507,7 +515,7 @@ impl RuleCompiler {
         Ok(result)
     }
 
-    /// Moves `|` alternatives into a helper rule.
+    /// Moves `|` alternatives into a helper rule, unless they are written out in place.
     fn choice(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
         if let [node] = nodes {
             return self.alternatives(node);
@@ -519,6 +527,7 @@ impl RuleCompiler {
 
         let mut result = match alternatives.len() {
             0 | 1 => alternatives,
+            _ if self.inline_choices => alternatives,
             _ => vec![vec![self.helper("_or_expr", alternatives)]],
         };
         if nullable {
@@ -729,8 +738,8 @@ enum LastTerminal {
     Found(Option<Precedence>),
 }
 
-/// Finds the last terminal of `expansion`. Generated rules count as if they were written in place,
-/// so in `e ("+" | "-") e` it is `"+"` or `"-"`. Alternatives that disagree give no precedence.
+/// Finds the last terminal of `expansion`. Generated rules, such as the one for `("+" e)+`, count
+/// as if they were written in place. Alternatives that disagree give no precedence.
 fn last_terminal<'a>(
     expansion: &'a [Arc<Symbol>],
     rules: &'a HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,

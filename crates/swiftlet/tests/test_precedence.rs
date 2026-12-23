@@ -99,14 +99,30 @@ fn aliases_groups_lists_and_named_terminals_work() {
     );
 }
 
-/// Without a common level the group has no precedence, so the conflict stays.
+/// Every choice in a group has the precedence that it would have on its own.
 #[test]
-fn groups_of_mixed_levels_have_no_precedence() {
-    let grammar = "start: e\ne: e (\"+\" | \"*\") e | \"1\"\n%left \"+\"\n%left \"*\"";
-    for algorithm in [Algorithm::CLR, Algorithm::LALR] {
-        assert!(parser(grammar, algorithm).check().is_err());
-    }
-    assert!(parser(grammar, Algorithm::Earley).parse("1+1*1").is_ok());
+fn groups_work_like_separate_alternatives() {
+    assert_groups(
+        "start: e\ne: e (\"+\" | \"*\") e | \"1\"\n%left \"+\"\n%left \"*\"",
+        &[("1+1*1", "(1+(1*1))"), ("1*1+1", "((1*1)+1)")],
+    );
+    assert_groups(
+        "start: e\ne: e \"+\" (e | \"(\" e \")\") | \"1\"\n%left \"+\"",
+        &[("1+1+1", "((1+1)+1)"), ("1+(1+1)+1", "((1+((1+1)))+1)")],
+    );
+}
+
+/// Earley used to merge nested nodes of the same `?rule`, which lost the grouping.
+#[test]
+fn expanded_rules_with_repeated_declarations_keep_the_grouping() {
+    assert_groups(
+        "start: e\n?e: e \"+\" e\n?e: e \"*\" e\n?e: /\\d/\n%left \"+\"\n%left \"*\"",
+        &[("1+2*3", "(1+(2*3))"), ("1+2+3", "((1+2)+3)")],
+    );
+    assert_groups(
+        "start: e\n?e: e \"+\" N\n?e: N\nN: /\\d/",
+        &[("1+2+3", "((1+2)+3)")],
+    );
 }
 
 #[test]

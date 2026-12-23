@@ -39,13 +39,9 @@ enum BuildTask<'g> {
     Empty,
     /// Append a token to the top value.
     Token(Arc<Token>),
-    /// Take the top two values: the children of `parent` so far, and those of the completed
-    /// `rule`, which are added to them. `swapped` means that `parent` is on top.
-    Attach {
-        rule: &'g Rule,
-        parent: &'g Rule,
-        swapped: bool,
-    },
+    /// Take the top two values: the children of an item so far, and those of the completed
+    /// `rule`, which are added to them. `swapped` means that the children so far are on top.
+    Attach { rule: &'g Rule, swapped: bool },
     /// Add the derivations in the top value to the value below (explicit mode).
     Merge,
     /// Mark an item as finished (explicit mode).
@@ -104,13 +100,13 @@ impl EarleyParser {
             && matches!(config.ambiguity, Ambiguity::Resolve)
             // The debug output is about Earley items.
             && !config.debug
-            // In these cases the two parsers write the same derivation as different trees.
+            // The two parsers write the root of a hidden start rule differently.
             && !config.start.starts_with('_')
-            && grammar.get_all_expansion().iter().all(|rule| {
-                // Rule priorities are added up over the whole tree here.
-                rule.rule_option.declared_priority() == 0
-                    && !(rule.expand && rule.expansion.contains(&rule.origin))
-            })
+            // Rule priorities are added up over the whole tree here.
+            && grammar
+                .get_all_expansion()
+                .iter()
+                .all(|rule| rule.rule_option.declared_priority() == 0)
     }
 
     // -- Tree reconstruction --------------------------------------------------------
@@ -136,11 +132,7 @@ impl EarleyParser {
                         seq.push(Ast::Token(token));
                     }
                 }
-                BuildTask::Attach {
-                    rule,
-                    parent,
-                    swapped,
-                } => {
+                BuildTask::Attach { rule, swapped } => {
                     let second = values.pop().unwrap_or_default();
                     let first = values.pop().unwrap_or_default();
                     let (mut head, seq) = if swapped {
@@ -148,7 +140,7 @@ impl EarleyParser {
                     } else {
                         (first, second)
                     };
-                    self.attach(&mut head, rule, seq, parent);
+                    self.attach(&mut head, rule, seq);
                     values.push(head);
                 }
                 BuildTask::Merge | BuildTask::Leave(..) => {}
@@ -171,7 +163,6 @@ impl EarleyParser {
             Backpointer::Complete { parent, completer } => {
                 tasks.push(BuildTask::Attach {
                     rule: chart.rule(*completer),
-                    parent: chart.rule(*parent),
                     swapped: false,
                 });
                 tasks.push(BuildTask::Item(*completer));
@@ -184,27 +175,23 @@ impl EarleyParser {
                 let mut rule = chart.rule(*completer);
                 tasks.push(BuildTask::Item(*completer));
                 for item in chart.leo_chain(*entry) {
-                    let parent = chart.rule(item);
                     tasks.push(BuildTask::Item(item));
                     tasks.push(BuildTask::Attach {
                         rule,
-                        parent,
                         swapped: true,
                     });
-                    rule = parent;
+                    rule = chart.rule(item);
                 }
                 tasks[start..].reverse();
             }
         }
     }
 
-    /// Adds what a completed `rule` with the children `seq` contributes to the children of
-    /// `parent`: a node, or only `seq` if the rule is hidden, expanded or aliased.
-    fn attach(&self, children: &mut Vec<Ast>, rule: &Rule, seq: Vec<Ast>, parent: &Rule) {
-        let is_inlined = rule.is_hidden
-            || (parent.expand && rule.origin == parent.origin)
-            || (seq.len() == 1 && rule.expand)
-            || seq_in_rule_alias(rule, &seq);
+    /// Adds what a completed `rule` with the children `seq` contributes to the `children` of the
+    /// rule that uses it: a node, or only `seq` if the rule is hidden, expanded or aliased.
+    fn attach(&self, children: &mut Vec<Ast>, rule: &Rule, seq: Vec<Ast>) {
+        let is_inlined =
+            rule.is_hidden || (seq.len() == 1 && rule.expand) || seq_in_rule_alias(rule, &seq);
         if !is_inlined {
             children.push(Ast::Tree(rule.origin.get_value(), seq));
         } else if children.is_empty() {
@@ -314,11 +301,7 @@ impl EarleyParser {
                         }
                     }
                 }
-                BuildTask::Attach {
-                    rule,
-                    parent,
-                    swapped,
-                } => {
+                BuildTask::Attach { rule, swapped } => {
                     let second = values.pop().unwrap_or_default();
                     let first = values.pop().unwrap_or_default();
                     let (heads, seqs) = if swapped {
@@ -330,7 +313,7 @@ impl EarleyParser {
                         .into_iter()
                         .map(|seq| {
                             let mut tail = Vec::new();
-                            self.attach(&mut tail, rule, seq, parent);
+                            self.attach(&mut tail, rule, seq);
                             tail
                         })
                         .collect();
@@ -901,7 +884,21 @@ mod tests {
                     _ => format!("e \"{operator}\" e \":\" e"),
                 });
             }
-            let mut grammar = format!("start: e\ne: {} | \"1\"\n", alternatives.join(" | "));
+            // The same operators written in other ways must not change the choice.
+            if kinds[0] == 0 && kinds[1] == 0 && random(2) == 0 {
+                let group = [
+                    "e (\"+\" | \"-\") e",
+                    "(e \"+\" | e \"-\") e",
+                    "e (\"+\" e | \"-\" (e | \"(\" e \")\"))",
+                ][random(3)];
+                alternatives.splice(..2, [group.to_string()]);
+            }
+            let expand = ["", "?"][random(2)];
+            let separator = [" | ".to_string(), format!("\n{expand}e: ")][random(2)].clone();
+            let mut grammar = format!(
+                "start: e\n{expand}e: {} | \"1\"\n",
+                alternatives.join(&separator)
+            );
             if kinds.contains(&3) {
                 let level = random(levels.len());
                 levels[level].push(":");

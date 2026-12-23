@@ -236,7 +236,11 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         .into());
     }
 
+    let declarations: Vec<_> = tree.iter_trees("precedence").collect();
     let mut compiler = RuleCompiler::new(&terminals);
+    if !declarations.is_empty() {
+        compiler.expect_precedence();
+    }
     compiler.compile(&rules)?;
 
     let mut ignores = Vec::new();
@@ -251,7 +255,6 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         }
     }
 
-    let declarations: Vec<_> = tree.iter_trees("precedence").collect();
     let precedence = compiler.precedence(&declarations)?;
 
     let rules = compiler.get_grammar()?;

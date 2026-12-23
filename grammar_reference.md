@@ -342,10 +342,14 @@ The parser has read `expr "+" expr` and `"*"` comes next. It can finish the rule
 -   If either has no precedence, the directives do not decide. CLR and LALR report a conflict
     as usual.
 
-A group such as `("+" | "-")` counts as a terminal if all its operators are on the same line.
-Terminals inside a named rule, such as `op: "+" | "-"`, do not count.
+A group works as if its choices were written out: `expr ("+" | "*") expr` is the same as
+`expr "+" expr | expr "*" expr`. Terminals inside a named rule, such as `op: "+" | "-"`, do not
+count.
 
-All three algorithms build the same tree. Two things are special about Earley:
+CLR and LALR decide as soon as they see the next token, and do not go back. If the preferred way
+turns out not to fit, they reject the text, while Earley still finds another way to parse it.
+
+When all three algorithms accept a text, they build the same tree. Two things are special about Earley:
 
 -   With `Ambiguity::Explicit`, it still returns every tree.
 -   It is fast as long as precedence settles all ambiguities that a text runs into. If others

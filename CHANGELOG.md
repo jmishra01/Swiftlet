@@ -5,6 +5,9 @@
 ### Added
 - `%left` and `%right` set the precedence and associativity of operators, so `e: e "+" e | e "*" e` no longer needs one rule per level. They work the same way with Earley, CLR and LALR.
 
+### Fixed
+- Earley merged nested nodes of a `?rule` that is declared on several lines, such as `?e: e "+" N` and `?e: N`. It now keeps them apart, as CLR and LALR do.
+
 ### Rust: v0.5.0 & Python: v0.5.0 & npm: v0.5.0 - 2026-12-23
 
 Changes in `v0.4.0..v0.5.0`
