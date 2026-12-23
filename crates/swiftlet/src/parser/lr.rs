@@ -2,7 +2,7 @@
 //! build the ACTION and GOTO tables.
 
 use crate::error::{ParseError, SwiftletError};
-use crate::lexer::TokenMatch;
+use crate::lexer::{TokenMatch, TokenProbe};
 use crate::{
     ParserConfig,
     ast::{ALIAS_SEPARATOR, Ast, drop_all},
@@ -272,13 +272,16 @@ impl LrParser {
     ) -> Result<bool, SwiftletError> {
         let rule = self.rules.get(pos).unwrap();
 
-        let mut children = Vec::with_capacity(rule.expansion.len());
-        for _ in 0..rule.expansion.len() {
-            stack_states.pop();
-            let ast = stack_symbols.pop().unwrap();
+        let count = rule.expansion.len();
+        stack_states.truncate(stack_states.len() - count);
+        let mut children = Vec::new();
+        for ast in stack_symbols.drain(stack_symbols.len() - count..) {
             if ast.is_suppressed() {
                 match ast {
-                    Ast::Tree(_, child) => children.extend(child.into_iter().rev()),
+                    // A repetition starts with everything it has matched so far. Copying that
+                    // for every item would take quadratic time.
+                    Ast::Tree(_, child) if children.is_empty() => children = child,
+                    Ast::Tree(_, child) => children.extend(child),
                     Ast::Token(_) => continue,
                 }
             } else {
@@ -291,7 +294,6 @@ impl LrParser {
         {
             stack_symbols.push(children.pop().unwrap());
         } else {
-            children.reverse();
             stack_symbols.push(Ast::Tree(rule.origin.get_value(), children));
         }
 
@@ -337,29 +339,34 @@ impl LrParser {
             }
         }
 
+        // Only the winner becomes a token.
         let mut empty_match = None;
-        let mut best: Option<(isize, TokenMatch)> = None;
+        let mut best: Option<(&Arc<Symbol>, TokenProbe)> = None;
         for sym in terminals {
             let priority = tokenizer
                 .get_terminal_def(sym)
                 .map_or(0, |terminal| terminal.priority);
-            if best.as_ref().is_some_and(|(found, _)| *found > priority) {
+            if best
+                .as_ref()
+                .is_some_and(|(_, found)| found.priority > priority)
+            {
                 break;
             }
-            if let Some(lookahead) = tokenizer.peek_token_with_next_symbol(sym)? {
-                if lookahead.token.start() == lookahead.token.end() {
-                    empty_match.get_or_insert(lookahead);
+            if let Some(probe) = tokenizer.peek_probe(sym) {
+                if probe.is_empty() {
+                    empty_match.get_or_insert((sym, probe));
                     continue;
                 }
                 if best
                     .as_ref()
-                    .is_none_or(|(_, found)| lookahead.next_start > found.next_start)
+                    .is_none_or(|(_, found)| probe.next_start > found.next_start)
                 {
-                    best = Some((priority, lookahead));
+                    best = Some((sym, probe));
                 }
             }
         }
-        if let Some((_, lookahead)) = best {
+        if let Some((sym, probe)) = best {
+            let lookahead = tokenizer.token_match(sym, &probe);
             #[cfg(feature = "debug")]
             if self.parser_conf.debug {
                 println!("lookahead: {:?}", lookahead);
@@ -374,10 +381,11 @@ impl LrParser {
             unexpected_symbol()
         };
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
-        if let Some(lookahead) = empty_match
+        if let Some((sym, probe)) = empty_match
             && tokenizer.empty_matches() < max_empty
             && !self.action.contains_key(&(state, symbol.clone()))
         {
+            let lookahead = tokenizer.token_match(sym, &probe);
             tokenizer.commit_token_match(&lookahead);
             return Ok(lookahead);
         }

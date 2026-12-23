@@ -38,6 +38,19 @@ class TransformerTests(unittest.TestCase):
         self.assertEqual(tree.get_children(), ["A"])
         self.assertEqual(output.getvalue(), "")
 
+    def test_token_callbacks_convert_words(self) -> None:
+        class Pair(Transformer):
+            def start(self, children):
+                return children
+
+        tree = lambda: Swiftlet("start: INT WORD INT\n%import (INT, WORD)").parse("1ab2")
+        self.assertEqual(Pair()(tree()), [1, "ab", 2])
+        self.assertEqual(Pair({"WORD": str.upper, "INT": float})(tree()), [1.0, "AB", 2.0])
+
+        without = Pair()
+        without.token_callback = None
+        self.assertEqual(without(tree()), ["1", "ab", "2"])
+
     def test_visitor_visits_every_node(self) -> None:
         seen = []
 
