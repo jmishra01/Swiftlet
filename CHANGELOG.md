@@ -6,20 +6,21 @@ Changes in `v0.4.0..v0.5.0`
 
 This release makes parsing faster, most of all for long texts. Grammars, trees and error messages stay the same. Unless a line says otherwise, it applies to Rust, Python and npm.
 
-Times from Python for a JSON text, on one machine:
+Times from Python for a JSON text, on one Linux machine:
 
 | Task | 0.4.0 | 0.5.0 | Speedup |
 |---|---|---|---|
-| LALR, 63 KB | 18.5 ms | 9.1 ms | 2.0x |
-| LALR, 1 MB | 1067 ms | 161 ms | 6.6x |
-| Earley, 63 KB | 54.0 ms | 40.5 ms | 1.3x |
-| Earley, 1 MB | 1411 ms | 809 ms | 1.7x |
-| LALR parse and `Transformer`, 63 KB | 31.0 ms | 9.6 ms | 3.2x |
+| LALR, 63 KB | 10.5 ms | 6.1 ms | 1.7x |
+| LALR, 1 MB | 552 ms | 158 ms | 3.5x |
+| Earley, 63 KB | 54.5 ms | 9.9 ms | 5.5x |
+| Earley, 1 MB | 1170 ms | 272 ms | 4.3x |
+| LALR parse and `Transformer`, 63 KB | 17.9 ms | 6.8 ms | 2.6x |
+| Earley parse and `Transformer`, 63 KB | 62.7 ms | 9.9 ms | 6.3x |
 
-CLR gains as much as LALR. The last row uses the new `transformer` option.
+CLR gains as much as LALR. The last two rows use the new `transformer` option.
 
 ### Changed
-- Rust: `EarleyItem` and `Backpointer` in `parser::earley` are private. No public function used them.
+- Rust: `EarleyItem` and `Backpointer` in `parser::earley` are no longer public. No public function used them.
 - Rust and Python: with debug output on, CLR and LALR print `action:` instead of `lr_table:` for each step.
 - Python: a `Token` from a parse keeps the whole text in memory for as long as it exists. To keep a few tokens from many large texts, store `token.get_word()` instead.
 
@@ -31,7 +32,8 @@ CLR gains as much as LALR. The last row uses the new `transformer` option.
 - Python: a `Transformer` can handle trees of any depth. Deep ones used to raise `RecursionError`.
 
 ### Performance
-- CLR and LALR look up their tables by number instead of by name, and Earley allocates less memory.
+- CLR and LALR look up their tables by number instead of by name.
+- Earley no longer searches for the items that a completed rule belongs to, and needs less than a third of the memory.
 - Python: `Transformer` takes about half the time, and `iter_subtree`, `find_pred` and `find_data` are several times faster.
 
 ### Rust: v0.4.0 & Python: v0.4.0 & npm: v0.4.0 - 2026-12-23
