@@ -7,6 +7,15 @@ fn source_line(text: &str, line: usize) -> &str {
     line.unwrap_or(text).trim_end_matches('\r')
 }
 
+/// Describes what could have come next. Nothing can once the start rule is complete.
+fn expectation(expected: &[String]) -> String {
+    if expected.is_empty() {
+        "the end of the input.".to_string()
+    } else {
+        format!("one of: {expected:?}")
+    }
+}
+
 /// Errors produced while loading or transforming grammars.
 #[derive(Debug, Error)]
 pub enum GrammarError {
@@ -20,7 +29,8 @@ pub enum GrammarError {
 #[derive(Debug, Error)]
 pub enum LexerError {
     #[error(
-        "Tokenization failed at text {location} (line {line}, column {column}). Expected one of: {expected:?}\n{}\n{caret}",
+        "Tokenization failed at text {location} (line {line}, column {column}). Expected {}\n{}\n{caret}",
+        expectation(expected),
         source_line(text, *line)
     )]
     Tokenization {
@@ -47,7 +57,8 @@ pub enum ParseError {
     Transition(String),
     #[error(
         "Failed to parse at position {location} (line {line}, column {column}). \
-Expected one of: {expected:?}\n{}\n{caret}",
+Expected {}\n{}\n{caret}",
+        expectation(expected),
         source_line(text, *line)
     )]
     FailedToParse {
