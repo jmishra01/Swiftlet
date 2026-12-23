@@ -418,9 +418,17 @@ impl Tokenizer {
         f(cache.get_or_insert_with(|| self.skip_trajectory()))
     }
 
-    /// Returns a `^` marker padded to line up with the current column.
+    /// Returns where unexpected text starts: after any ignored text, unless nothing follows it.
+    fn error_start(&self) -> usize {
+        self.with_trajectory(|trajectory| match trajectory.last() {
+            Some((start, _)) if *start < self.len => *start,
+            _ => self.start,
+        })
+    }
+
+    /// Returns a `^` marker padded to line up with the column that errors are reported at.
     pub(crate) fn caret(&self) -> String {
-        let prefix = &self.text[..self.start];
+        let prefix = &self.text[..self.error_start()];
         let segment = prefix.rsplit('\n').next().unwrap_or_default();
         let mut caret: String = segment
             .chars()
@@ -434,14 +442,14 @@ impl Tokenizer {
         caret
     }
 
-    /// Returns the current cursor byte offset in the source text.
+    /// Returns the byte offset that errors are reported at.
     pub(crate) fn get_start(&self) -> usize {
-        self.start
+        self.error_start()
     }
 
-    /// Returns the `(line, column)` pair for the current cursor position.
+    /// Returns the `(line, column)` pair that errors are reported at.
     pub(crate) fn get_line_column(&self) -> (usize, usize) {
-        self.line_column(self.start)
+        self.line_column(self.error_start())
     }
 
     /// Looks up a terminal definition by symbol reference, returning `None` if not registered.
