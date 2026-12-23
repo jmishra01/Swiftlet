@@ -355,6 +355,25 @@ fn cyclic_grammars_have_finite_explicit_results() {
     }
 }
 
+#[test]
+fn explicit_mode_returns_every_tree_once() {
+    let parser = parser(
+        "start: e\ne: e \"+\" e | \"1\"",
+        Algorithm::Earley,
+        Ambiguity::Explicit,
+    );
+    // Catalan numbers.
+    for (terms, count) in [(1, 1), (2, 1), (3, 2), (4, 5), (5, 14), (9, 1430)] {
+        let ast = parser.parse(&vec!["1"; terms].join("+")).unwrap();
+        let trees: Vec<String> = match &ast {
+            Ast::Tree(name, trees) if name == "_ambiguity" => trees.iter().map(show).collect(),
+            tree => vec![show(tree)],
+        };
+        let unique: std::collections::HashSet<_> = trees.iter().collect();
+        assert_eq!((trees.len(), unique.len()), (count, count), "{terms} terms");
+    }
+}
+
 /// Lark #1640.
 #[test]
 fn empty_matches_do_not_loop() {
