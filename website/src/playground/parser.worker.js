@@ -10,7 +10,7 @@ self.onmessage = async ({ data }) => {
 	const { grammar, text, start, algorithm, ambiguity } = data;
 	try {
 		const began = performance.now();
-		const json = parse(grammar, text, start, algorithm === 'clr', ambiguity === 'explicit');
+		const json = parse(grammar, text, start, algorithm, ambiguity === 'explicit');
 		const ms = performance.now() - began;
 		postMessage({ outcome: { ...JSON.parse(json), ms } });
 	} catch (error) {

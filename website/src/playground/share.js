@@ -30,7 +30,7 @@ export function decode(code) {
 			grammar,
 			text,
 			start,
-			algorithm: algorithm === 'clr' ? 'clr' : 'earley',
+			algorithm: algorithm === 'clr' || algorithm === 'lalr' ? algorithm : 'earley',
 			ambiguity: ambiguity === 'explicit' ? 'explicit' : 'resolve'
 		};
 	} catch {

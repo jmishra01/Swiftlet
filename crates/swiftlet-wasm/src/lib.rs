@@ -82,30 +82,41 @@ pub fn last_panic() -> String {
     LAST_PANIC.with(|last| last.borrow().clone())
 }
 
-/// Parses `text` with `grammar` and returns the outcome as JSON.
+/// Parses `text` with `grammar` and returns the outcome as JSON. `algorithm` is `earley`, `clr` or
+/// `lalr`.
 #[wasm_bindgen]
-pub fn parse(grammar: &str, text: &str, start: &str, clr: bool, explicit: bool) -> String {
-    let outcome = match run(grammar, text, start, clr, explicit) {
+pub fn parse(grammar: &str, text: &str, start: &str, algorithm: &str, explicit: bool) -> String {
+    let result = parse_algorithm(algorithm)
+        .and_then(|algorithm| run(grammar, text, start, algorithm, explicit));
+    let outcome = match result {
         Ok(rows) => Outcome::Parsed { rows },
         Err(error) => Outcome::Failed { error },
     };
     serde_json::to_string(&outcome).expect("the outcome contains only strings and numbers")
 }
 
+fn parse_algorithm(name: &str) -> Result<Algorithm, Failure> {
+    match name {
+        "earley" => Ok(Algorithm::Earley),
+        "clr" => Ok(Algorithm::CLR),
+        "lalr" => Ok(Algorithm::LALR),
+        _ => Err(Failure {
+            source: Source::Engine,
+            ..grammar_failure(format!("There is no algorithm named \"{name}\""))
+        }),
+    }
+}
+
 fn run(
     grammar: &str,
     text: &str,
     start: &str,
-    clr: bool,
+    algorithm: Algorithm,
     explicit: bool,
 ) -> Result<Vec<Row>, Failure> {
     let config = ParserConfig {
         start: start.to_string(),
-        algorithm: if clr {
-            Algorithm::CLR
-        } else {
-            Algorithm::Earley
-        },
+        algorithm,
         ambiguity: if explicit {
             Ambiguity::Explicit
         } else {
@@ -243,8 +254,8 @@ mod tests {
 
     #[test]
     fn rows_are_in_reading_order() {
-        for clr in [false, true] {
-            let rows = run(GRAMMAR, "1 + 23", "start", clr, false).unwrap();
+        for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
+            let rows = run(GRAMMAR, "1 + 23", "start", algorithm.clone(), false).unwrap();
             let seen: Vec<_> = rows
                 .iter()
                 .map(|row| match row {
@@ -268,7 +279,14 @@ mod tests {
 
     #[test]
     fn offsets_count_utf16_units() {
-        let rows = run("start: /.+?(?=b)/ \"b\"", "é😀b", "start", false, false).unwrap();
+        let rows = run(
+            "start: /.+?(?=b)/ \"b\"",
+            "é😀b",
+            "start",
+            Algorithm::Earley,
+            false,
+        )
+        .unwrap();
         let Some(Row::Token { start, end, .. }) = rows.last() else {
             panic!("expected a token");
         };
@@ -277,13 +295,13 @@ mod tests {
 
     #[test]
     fn text_errors_point_into_the_text() {
-        for clr in [false, true] {
-            let error = run(GRAMMAR, "1 + x", "start", clr, false).unwrap_err();
+        for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
+            let error = run(GRAMMAR, "1 + x", "start", algorithm.clone(), false).unwrap_err();
             assert_eq!(error.source, Source::Text);
             assert_eq!(error.offset, Some(4));
             assert_eq!((error.line, error.column), (Some(1), Some(5)));
 
-            let unfinished = run(GRAMMAR, "1 + ", "start", clr, false).unwrap_err();
+            let unfinished = run(GRAMMAR, "1 + ", "start", algorithm.clone(), false).unwrap_err();
             assert!(unfinished.message.contains("ended before"));
         }
     }
@@ -292,17 +310,17 @@ mod tests {
     fn huge_trees_are_refused() {
         let grammar = "start: expr\nexpr: expr \"-\" expr | INT\n%import INT";
         let text = ["1"; 11].join("-");
-        let error = run(grammar, &text, "start", false, true).unwrap_err();
+        let error = run(grammar, &text, "start", Algorithm::Earley, true).unwrap_err();
         assert_eq!(error.source, Source::Engine);
     }
 
     #[test]
     fn grammar_errors_are_reported_as_such() {
-        let missing_rule = run(GRAMMAR, "1", "nope", false, false).unwrap_err();
+        let missing_rule = run(GRAMMAR, "1", "nope", Algorithm::Earley, false).unwrap_err();
         assert_eq!(missing_rule.source, Source::Grammar);
-        let undefined = run("start: missing", "1", "start", false, false).unwrap_err();
+        let undefined = run("start: missing", "1", "start", Algorithm::Earley, false).unwrap_err();
         assert_eq!(undefined.source, Source::Grammar);
-        let malformed = run("start: (", "1", "start", false, false).unwrap_err();
+        let malformed = run("start: (", "1", "start", Algorithm::Earley, false).unwrap_err();
         assert_eq!(malformed.source, Source::Grammar);
     }
 }
