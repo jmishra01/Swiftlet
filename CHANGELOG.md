@@ -30,6 +30,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
 
 ### Added
+- Python: wheels for Intel Macs, ARM Linux, Alpine and older Linux systems, and a source package for everything else.
 - Grammars can contain `//` comments, `\` line continuations and a byte order mark.
 
 ### Rust: v0.2.3 & Python: v0.2.2 - 2026-06-17
