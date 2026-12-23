@@ -62,8 +62,17 @@ test('a shared link restores the input', () => {
 });
 
 test('LALR builds the same trees as CLR', () => {
-	for (const example of examples.filter(({ algorithm }) => algorithm === 'clr')) {
+	for (const example of examples.filter(({ id, algorithm }) => algorithm === 'clr' && id !== 'clr-not-lalr')) {
 		assert.deepEqual(run({ ...example, algorithm: 'lalr' }), run(example));
+	}
+});
+
+test('LALR rejects the grammar that only CLR and Earley can parse', () => {
+	const example = examples.find(({ id }) => id === 'clr-not-lalr');
+	for (const text of ['(x)', '[x]', '(x]', '[x)']) {
+		assert.ok(run({ ...example, text }).rows);
+		assert.ok(run({ ...example, text, algorithm: 'earley' }).rows);
+		assert.match(run({ ...example, text, algorithm: 'lalr' }).error.message, /conflict.*name.*number/);
 	}
 });
 
