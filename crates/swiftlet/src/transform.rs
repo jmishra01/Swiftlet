@@ -1,4 +1,4 @@
-use crate::ast::Ast;
+use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{RegexFlag, Symbol, TerminalDef};
@@ -321,6 +321,8 @@ pub struct RuleCompiler {
     named: HashMap<String, String>,
     /// Rule names that are taken, by declared rules or by aliases.
     rule_names: HashSet<String>,
+    /// Names of the alias rules created for the rule being compiled.
+    aliases: Vec<String>,
     count: usize,
     helpers: HashMap<(&'static str, Vec<Alternative>), Arc<Symbol>>,
     rules: HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
@@ -337,6 +339,7 @@ impl RuleCompiler {
                 .map(|terminal| (terminal.name.get_value(), terminal.value.clone()))
                 .collect(),
             rule_names: HashSet::new(),
+            aliases: Vec::new(),
             count: 0,
             helpers: HashMap::new(),
             rules: HashMap::new(),
@@ -377,16 +380,12 @@ impl RuleCompiler {
     fn rule(&mut self, node: &Ast) -> Result<()> {
         let name = leaf_text(node);
         let body = children(node).last().unwrap_or(node);
-        let aliases = body
-            .iter_trees("alias")
-            .filter_map(|alias| alias.last_child())
-            .map(|alias| leaf_text(alias).to_string())
-            .collect();
         let Ok(priority) = usize::try_from(parse_priority(node)?) else {
             return grammar_error(format!("Rule '{name}' cannot have a negative priority."));
         };
 
         let alternatives = self.alternatives(body)?;
+        let aliases = std::mem::take(&mut self.aliases);
         let clean_name = name.trim_start_matches('?');
         let meta = RuleMeta::new(clean_name != name, priority, Some(aliases));
         self.insert_rules(clean_name, alternatives, meta);
@@ -544,15 +543,19 @@ impl RuleCompiler {
         let alternatives = self.sequence(body)?;
 
         // The same alias may be used many times, or match a rule's name, so the rule behind
-        // each use gets a name of its own.
+        // each use gets a name of its own. `Ast::strip_alias_suffixes` restores it in the tree.
         let mut name = alias.to_string();
         let mut suffix = 2;
         while !self.rule_names.insert(name.clone()) {
-            name = format!("{alias}@{suffix}");
+            name = format!("{alias}{ALIAS_SEPARATOR}{suffix}");
             suffix += 1;
         }
-        let meta = RuleMeta::new(false, 1, None).with_tree_name(alias);
-        Ok(vec![vec![self.insert_rules(&name, alternatives, meta)]])
+        self.aliases.push(name.clone());
+        Ok(vec![vec![self.insert_rules(
+            &name,
+            alternatives,
+            RuleMeta::new(false, 1, None),
+        )]])
     }
 
     /// Returns the terminal for a literal, regex or range written outside a terminal definition.

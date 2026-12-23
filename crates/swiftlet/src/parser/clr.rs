@@ -521,7 +521,7 @@ impl ClrParser {
             stack_symbols.push(children.pop().unwrap());
         } else {
             children.reverse();
-            stack_symbols.push(Ast::Tree(rule.tree_name().to_string(), children));
+            stack_symbols.push(Ast::Tree(rule.origin.get_value(), children));
         }
 
         if let Some(index) = stack_states.last()

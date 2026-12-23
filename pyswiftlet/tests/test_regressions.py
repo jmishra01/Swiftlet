@@ -32,6 +32,15 @@ class RegressionTests(unittest.TestCase):
     def test_rules_can_match_nothing(self) -> None:
         self.check('start: b "c"\nb: "a"?', {"c": ["c"], "ac": ["a", "c"]})
 
+    def test_alias_named_like_a_rule(self) -> None:
+        for grammar, text, name in (
+            ('start: a\na: b | "x" -> b\nb: "y"', "y", "a"),
+        ):
+            for algorithm in ALGORITHMS:
+                with self.subTest(grammar=grammar, algorithm=algorithm):
+                    tree = Swiftlet(grammar, algorithm=algorithm).parse(text)
+                    self.assertEqual(tree.get_children()[0].get_name(), name)
+
     def test_group_alternatives_stay_separate(self) -> None:
         self.check(
             'start: "x" ["b" | "c" "d"]',
