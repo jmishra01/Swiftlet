@@ -1,6 +1,7 @@
 use crate::error::{GrammarError, SwiftletError};
 use fancy_regex::{Regex, RegexBuilder};
 use re_parser;
+use regex_syntax::hir::{Class, Hir, HirKind};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
@@ -112,6 +113,85 @@ impl Default for RegexFlag {
     }
 }
 
+/// The bytes that a match of a terminal can start with, as a bit set.
+///
+/// It may contain bytes that no match starts with, but never lacks one that does.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct FirstBytes([u64; 4]);
+
+impl FirstBytes {
+    /// Returns the first byte of a literal, or `None` if it is empty.
+    fn of_literal(text: &str) -> Option<Self> {
+        let mut first = Self::default();
+        let byte = *text.as_bytes().first()?;
+        first.insert(byte, byte);
+        Some(first)
+    }
+
+    /// Returns the first bytes of a regex, or `None` if it can match nothing at all or uses
+    /// syntax that only `fancy_regex` knows, such as look-around.
+    fn of_regex(pattern: &str, flag: &RegexFlag) -> Option<Self> {
+        let hir = regex_syntax::ParserBuilder::new()
+            .case_insensitive(flag.i)
+            .multi_line(flag.m)
+            .dot_matches_new_line(flag.s)
+            .unicode(flag.u)
+            .ignore_whitespace(flag.x)
+            .build()
+            .parse(pattern)
+            .ok()?;
+        let mut first = Self::default();
+        let can_be_empty = first.add(&hir);
+        (!can_be_empty).then_some(first)
+    }
+
+    /// Adds what `hir` can start with, and returns whether it can match nothing.
+    fn add(&mut self, hir: &Hir) -> bool {
+        match hir.kind() {
+            HirKind::Empty | HirKind::Look(_) => true,
+            HirKind::Literal(literal) => {
+                self.insert(literal.0[0], literal.0[0]);
+                false
+            }
+            HirKind::Class(Class::Unicode(class)) => {
+                // The first byte of a character never decreases as the code points go up.
+                let lead = |ch: char| ch.encode_utf8(&mut [0; 4]).as_bytes()[0];
+                for range in class.iter() {
+                    self.insert(lead(range.start()), lead(range.end()));
+                }
+                false
+            }
+            HirKind::Class(Class::Bytes(class)) => {
+                for range in class.iter() {
+                    self.insert(range.start(), range.end());
+                }
+                false
+            }
+            HirKind::Repetition(repetition) => self.add(&repetition.sub) || repetition.min == 0,
+            HirKind::Capture(capture) => self.add(&capture.sub),
+            HirKind::Concat(parts) => parts.iter().all(|part| self.add(part)),
+            HirKind::Alternation(choices) => {
+                // Every choice counts, so this must not stop at one that can be empty.
+                let mut can_be_empty = false;
+                for choice in choices {
+                    can_be_empty |= self.add(choice);
+                }
+                can_be_empty
+            }
+        }
+    }
+
+    fn insert(&mut self, from: u8, to: u8) {
+        for byte in from..=to {
+            self.0[usize::from(byte / 64)] |= 1 << (byte % 64);
+        }
+    }
+
+    fn contains(&self, byte: u8) -> bool {
+        self.0[usize::from(byte / 64)] & (1 << (byte % 64)) != 0
+    }
+}
+
 /// Defines a terminal token and its matching pattern.
 #[derive(Debug, Clone)]
 pub struct TerminalDef {
@@ -128,6 +208,9 @@ pub struct TerminalDef {
     pub(crate) is_in_rule: bool,
     /// Position among the grammar's terminals; the last tie-breaker between equal matches.
     pub(crate) order: usize,
+    /// What a match can start with, to skip the pattern where it cannot match. `None` if
+    /// that is unknown or the match may be empty.
+    first_bytes: Option<FirstBytes>,
 }
 
 impl TerminalDef {
@@ -151,6 +234,7 @@ impl TerminalDef {
             is_literal: true,
             is_in_rule: false,
             order: 0,
+            first_bytes: FirstBytes::of_literal(value),
         }
     }
 
@@ -173,11 +257,12 @@ impl TerminalDef {
         priority: isize,
     ) -> Result<Self, SwiftletError> {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
-        let (pattern, min_width, max_width) = {
+        let (pattern, first_bytes, min_width, max_width) = {
             // The group anchors every alternative of `a|b`, not just the first. The newline ends
             // a trailing `# comment` in a verbose pattern.
             let end = if regex_flag.x { "\n" } else { "" };
-            let rb = RegexBuilder::new(&format!("^(?:{value}{end})"))
+            let anchored = format!("^(?:{value}{end})");
+            let rb = RegexBuilder::new(&anchored)
                 .case_insensitive(regex_flag.i)
                 .multi_line(regex_flag.m)
                 .dot_matches_new_line(regex_flag.s)
@@ -188,6 +273,7 @@ impl TerminalDef {
                     GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
                 })?;
             let pr = Pattern::PatternRegex(rb);
+            let first_bytes = FirstBytes::of_regex(&anchored, &regex_flag);
 
             let (min, max) = match re_parser::parse(value) {
                 Ok(re_ast) => (re_ast.min_width(), re_ast.max_width().unwrap_or(usize::MAX)),
@@ -199,7 +285,7 @@ impl TerminalDef {
                     }
                 }
             };
-            (pr, min, max)
+            (pr, first_bytes, min, max)
         };
 
         Ok(Self {
@@ -212,6 +298,7 @@ impl TerminalDef {
             is_literal: false,
             is_in_rule: false,
             order: 0,
+            first_bytes,
         })
     }
 
@@ -222,6 +309,14 @@ impl TerminalDef {
 
     /// Attempts to match this terminal at the beginning of `text`.
     fn capture(&self, text: &str) -> Option<(usize, usize)> {
+        if let Some(first_bytes) = &self.first_bytes
+            && !text
+                .as_bytes()
+                .first()
+                .is_some_and(|byte| first_bytes.contains(*byte))
+        {
+            return None;
+        }
         self.pattern.capture(text)
     }
 }
@@ -389,7 +484,9 @@ pub struct Tokenizer {
     /// which terminal is being peeked -- so it is shared across all peeks at the current
     /// position and rebuild only when `commit_token_match` advances the cursor. This avoids
     /// re-running the whitespace/ignores regexes once per expected terminal in every column.
-    skip_cache: RefCell<Option<Vec<(usize, usize)>>>,
+    ///
+    /// Empty until computed. Clearing it keeps the buffer, so tokens do not allocate one each.
+    skip_cache: RefCell<Vec<(usize, usize)>>,
     /// Number of consecutive commits that did not move the cursor.
     empty_matches: usize,
 }
@@ -405,7 +502,7 @@ impl Tokenizer {
             line: 0usize,
             len,
             ignore_terminals,
-            skip_cache: RefCell::new(None),
+            skip_cache: RefCell::new(Vec::new()),
             empty_matches: 0,
         }
     }
@@ -432,7 +529,10 @@ impl Tokenizer {
     /// Runs `f` on the skip trajectory of the current position, computing it if needed.
     fn with_trajectory<T>(&self, f: impl FnOnce(&[(usize, usize)]) -> T) -> T {
         let mut cache = self.skip_cache.borrow_mut();
-        f(cache.get_or_insert_with(|| self.skip_trajectory()))
+        if cache.is_empty() {
+            self.skip_trajectory(&mut cache);
+        }
+        f(&cache)
     }
 
     /// Returns where unexpected text starts: after any ignored text, unless nothing follows it.
@@ -489,7 +589,7 @@ impl Tokenizer {
         self.start = next_start;
         self.line = next_line;
         // Cursor moved -- the cached skip trajectory no longer applies.
-        *self.skip_cache.get_mut() = None;
+        self.skip_cache.get_mut().clear();
     }
 
     /// Builds an owned token over the shared source buffer (cheap `Arc` refcount bumps only).
@@ -511,9 +611,8 @@ impl Tokenizer {
 
     /// Builds the probe trajectory from `self.start`: every `(offset, line)` at which a
     /// terminal is attempted, walking forward past leading ignored terminals. Mirrors the
-    /// original per-call skip loop exactly, but is computed once and cached.
-    fn skip_trajectory(&self) -> Vec<(usize, usize)> {
-        let mut trajectory = vec![];
+    /// original per-call skip loop exactly, but is computed once and cached in `trajectory`.
+    fn skip_trajectory(&self, trajectory: &mut Vec<(usize, usize)>) {
         let mut start = self.start;
         let mut line = self.line;
 
@@ -534,7 +633,6 @@ impl Tokenizer {
             line += count_newlines(&rest[..skipped]);
             start += skipped;
         }
-        trajectory
     }
 
     fn line_column(&self, location: usize) -> (usize, usize) {
@@ -650,6 +748,81 @@ mod tests {
         assert_eq!(st.get_name().as_ref().as_str(), "PLUS");
         assert_eq!(st.capture("+1").unwrap().0, 1);
         assert_eq!(rg.capture("123abc").unwrap().0, 3);
+    }
+
+    #[test]
+    fn first_bytes_never_rule_out_a_match() {
+        let flags = |text: &str| RegexFlag {
+            i: text.contains('i'),
+            m: text.contains('m'),
+            s: text.contains('s'),
+            u: !text.contains('a'),
+            x: text.contains('x'),
+        };
+        let patterns = [
+            (r"\d+", ""),
+            (r"\d+", "a"),
+            (r"\w+", ""),
+            (r"\w+", "a"),
+            (r"[^a-z]", ""),
+            (r"[^\x00-\x7F]+", ""),
+            (r".", ""),
+            (r".", "s"),
+            (r"k|ß|straße", "i"),
+            (r"select\b", "i"),
+            (r"a*b?", ""),
+            (r"a*b?c", ""),
+            (r"(a|)(b|c)", ""),
+            (r"(?:-|\+)?\d{1,3}", ""),
+            (r"^$\n?x", "m"),
+            (r"\bfoo|\Bé", ""),
+            (r"(?!if)[a-z]+", ""),
+            (r"(?=[a-c])\w", ""),
+            (r"(?<!x)y", ""),
+            (r"(a)\1", ""),
+            (r"(?>a+)b", ""),
+            (r"a++b", ""),
+            (r"\h+", ""),
+            (r"(?i)k(?-i)x", ""),
+            (r" a b # comment", "x"),
+            (r"\p{Greek}+|[東-龥]", ""),
+        ];
+        // Every ASCII character and a few others, alone and in front of text that lets the
+        // longer patterns match.
+        let starts = (0..128u8)
+            .map(char::from)
+            .chain("éßſKΩ٣東龥\u{85}\u{2028}😀\u{10FFFF}".chars());
+        let texts: Vec<String> = starts
+            .flat_map(|ch| {
+                ["", "a", "b", "c", "x", "1", "\nx", "oo", "elect", "traße"]
+                    .map(|rest| format!("{ch}{rest}"))
+            })
+            .chain([String::new()])
+            .collect();
+
+        for (pattern, flag) in patterns {
+            let terminal = TerminalDef::with_regex("T", pattern, flags(flag), 0);
+            for text in &texts {
+                assert_eq!(
+                    terminal.capture(text),
+                    terminal.pattern.capture(text),
+                    "/{pattern}/{flag} on {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn first_bytes_are_known_only_for_patterns_that_need_text() {
+        let first = |pattern: &str| FirstBytes::of_regex(pattern, &RegexFlag::default());
+
+        let number = first(r"^(?:-?\d+)").unwrap();
+        assert!(number.contains(b'-') && number.contains(b'7'));
+        assert!(!number.contains(b'"') && !number.contains(b' '));
+
+        assert!(first(r"^(?:a*)").is_none());
+        assert!(first(r"^(?:(?!if)[a-z]+)").is_none());
+        assert!(FirstBytes::of_literal("").is_none());
     }
 
     #[test]
