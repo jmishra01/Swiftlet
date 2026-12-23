@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub enum Algorithm {
     Earley,
     CLR,
+    LALR,
 }
 
 impl Display for Algorithm {
@@ -16,6 +17,7 @@ impl Display for Algorithm {
         match self {
             Algorithm::Earley => write!(f, "Earley"),
             Algorithm::CLR => write!(f, "CLR"),
+            Algorithm::LALR => write!(f, "LALR"),
         }
     }
 }
@@ -26,6 +28,7 @@ pub(crate) struct RuleMeta {
     priority: usize,
     alias_rule: Option<Vec<String>>,
     is_alias: bool,
+    is_helper: bool,
 }
 
 impl RuleMeta {
@@ -36,6 +39,7 @@ impl RuleMeta {
             priority,
             alias_rule,
             is_alias: false,
+            is_helper: false,
         }
     }
 
@@ -46,6 +50,19 @@ impl RuleMeta {
             is_alias: true,
             ..Default::default()
         }
+    }
+
+    /// Creates metadata for a rule that stands for part of an expression, such as `(a | b)`.
+    pub(crate) fn helper() -> Self {
+        Self {
+            is_helper: true,
+            ..Default::default()
+        }
+    }
+
+    /// Returns whether the rule was generated and its name means nothing to the user.
+    pub(crate) fn is_helper(&self) -> bool {
+        self.is_helper
     }
 
     /// Returns the priority the grammar gives this rule; an alias has none of its own.
@@ -224,9 +241,10 @@ mod tests {
     }
 
     #[test]
-    fn algorithm_display_works_for_both_variants() {
+    fn algorithm_display_works_for_all_variants() {
         assert_eq!(format!("{}", Algorithm::Earley), "Earley");
         assert_eq!(format!("{}", Algorithm::CLR), "CLR");
+        assert_eq!(format!("{}", Algorithm::LALR), "LALR");
     }
 
     #[test]

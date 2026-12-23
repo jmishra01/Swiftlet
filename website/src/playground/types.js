@@ -15,7 +15,7 @@
  * @property {string} grammar
  * @property {string} text
  * @property {string} start
- * @property {'earley' | 'clr'} algorithm
+ * @property {'earley' | 'clr' | 'lalr'} algorithm
  * @property {'resolve' | 'explicit'} ambiguity
  *
  * @typedef {{ rows: Row[], error?: undefined, ms: number } | { rows?: undefined, error: Failure, ms?: number }} Outcome

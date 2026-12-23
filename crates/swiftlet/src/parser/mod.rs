@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 pub mod clr;
 pub mod earley;
+pub mod lalr;
+mod lr;
 mod utils;
 
 /// Common interface implemented by concrete parser backends.

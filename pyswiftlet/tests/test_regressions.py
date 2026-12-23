@@ -141,13 +141,13 @@ def run(algorithm):
     done.append(algorithm)
 
 done = []
-for algorithm in ("earley", "clr"):
+for algorithm in ("earley", "clr", "lalr"):
     run(algorithm)
     # Threads have a smaller stack.
     thread = threading.Thread(target=run, args=(algorithm,))
     thread.start()
     thread.join()
-assert len(done) == 4
+assert len(done) == 6
 """
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)

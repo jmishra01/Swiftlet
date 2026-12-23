@@ -140,11 +140,12 @@
 		<select id="algorithm" bind:value={input.algorithm}>
 			<option value="earley">Earley</option>
 			<option value="clr">CLR</option>
+			<option value="lalr">LALR</option>
 		</select>
 	</label>
 	<label>
 		If ambiguous
-		<select id="ambiguity" bind:value={input.ambiguity} disabled={input.algorithm === 'clr'}>
+		<select id="ambiguity" bind:value={input.ambiguity} disabled={input.algorithm !== 'earley'}>
 			<option value="resolve">Pick one</option>
 			<option value="explicit">Show all</option>
 		</select>

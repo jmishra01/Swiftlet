@@ -4,7 +4,7 @@ from typing import Iterable
 from swiftlet import Swiftlet
 
 
-ALGORITHMS = ("clr", "earley")
+ALGORITHMS = ("clr", "lalr", "earley")
 
 
 def normalize_inputs(texts: str | Iterable[str]) -> tuple[str, ...]:

@@ -90,6 +90,22 @@ fn bench_func(c: &mut Criterion) {
             })
         });
 
+        // ------- LALR -------- //
+        let lalr_bench_name = format!("Grammar {} | LALR Parser", i);
+        let conf = Arc::new(ParserConfig {
+            algorithm: Algorithm::LALR,
+            ..Default::default()
+        });
+        c.bench_function(lalr_bench_name.as_str(), move |b| {
+            b.iter(|| {
+                if let Ok(lalr_parser) =
+                    Swiftlet::from_str(grammar).map(|grammar| grammar.parser(conf.clone()))
+                {
+                    let _ = lalr_parser.parse(text);
+                }
+            })
+        });
+
         // ------- EARLEY -------- //
         let earley_bench_name = format!("Grammar {} | EARLEY Parser", i);
         let conf = Arc::new(ParserConfig::default());
