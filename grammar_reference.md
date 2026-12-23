@@ -318,28 +318,7 @@ Or
 
 This allows grammar reuse and modular design.
 
-**List of Common Terminals**
-
-| Terminal Name | Description                  |
-|---------------|------------------------------|
-| CNAME         | Match an identifier          |
-| CR            | Match a carriage return      |
-| DECIMAL       | Match decimal number         |
-| DIGIT         | Match single digit number    |
-| HEXDIGIT      | Match hex-digit number       |
-| INT           | Match number                 |
-| LCASE_LETTER  | Match lower-case characters  |
-| LF            | Match a line feed            |
-| NEWLINE       | Match new line               |
-| N_INT         | Match negative number        |
-| QUOTE         | Match word wrapped with `'`  |
-| SH_COMMENT    | Match a `#` comment          |
-| SIGNED_INT    | Match Signed number          |
-| STRING        | Match word wrapped with `"`  |
-| UCASE_LETTER  | Match upper-case characters  |
-| WORD          | Match characters             |
-| WS            | Match white space            |
-| WS_INLINE     | Match spaces and tabs        |
+See [Common Terminals](#13-common-terminals) for the names you can import.
 
 Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
 
@@ -355,7 +334,38 @@ the definition on the next one.
 
 ------------------------------------------------------------------------
 
-# 13. Parse Tree Construction
+# 13. Common Terminals
+
+These terminals are built in. Import the ones you need with `%import`:
+
+    start: CNAME "=" INT
+    %import (CNAME, INT, WS)
+    %ignore WS
+
+| Terminal | Pattern | Matches |
+|---|---|---|
+| `CNAME` | `[_a-zA-Z][_a-zA-Z0-9]*` | An identifier, such as `my_var1` |
+| `WORD` | `[a-zA-Z]+` | One or more letters |
+| `LCASE_LETTER` | `[a-z]` | One lowercase letter |
+| `UCASE_LETTER` | `[A-Z]` | One uppercase letter |
+| `DIGIT` | `\d` | One digit |
+| `HEXDIGIT` | `[a-fA-F0-9]+` | One or more hexadecimal digits |
+| `INT` | `\d+` | An integer without a sign |
+| `SIGNED_INT` | `(-\|\+)\d+` | An integer with a required `+` or `-` |
+| `N_INT` | `-\s*\d+` | A negative integer; spaces may follow the `-` |
+| `DECIMAL` | `\d+\.\d+` | A decimal number, such as `3.14` |
+| `STRING` | `"(?:[^"\\\n]\|\\.)*"` | Text in double quotes, with `\` escapes |
+| `QUOTE` | `'(?:[^'\\\n]\|\\.)*'` | Text in single quotes, with `\` escapes |
+| `WS` | `[ \t\f\r\n]+` | Whitespace, including line breaks |
+| `WS_INLINE` | `[ \t]+` | Spaces and tabs |
+| `NEWLINE` | `(\r?\n)+` | One or more line breaks |
+| `CR` | `\r` | A carriage return |
+| `LF` | `\n` | A line feed |
+| `SH_COMMENT` | `#[^\n]*` | A `#` comment, up to the end of the line |
+
+------------------------------------------------------------------------
+
+# 14. Parse Tree Construction
 
 The parser builds a **parse tree** according to the rule hierarchy.
 
@@ -384,7 +394,7 @@ Each rule becomes a **node in the parse tree**.
 
 ------------------------------------------------------------------------
 
-# 14. Operator Precedence Example
+# 15. Operator Precedence Example
 
 Example grammar supporting operator precedence:
 
@@ -415,7 +425,7 @@ precedence than addition.
 
 ------------------------------------------------------------------------
 
-# 15. Best Practices
+# 16. Best Practices
 
 To write maintainable grammars:
 
@@ -427,7 +437,7 @@ To write maintainable grammars:
 
 ------------------------------------------------------------------------
 
-# 16. Complete Example Grammar
+# 17. Complete Example Grammar
 
     start: statement+
 
@@ -468,7 +478,7 @@ This grammar supports:
 
 ------------------------------------------------------------------------
 
-# 17. Summary
+# 18. Summary
 
 A grammar describes how text input is structured and parsed.
 

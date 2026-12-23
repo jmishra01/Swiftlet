@@ -1,5 +1,13 @@
 # swiftlet-wasm
 
+**[Website](https://jmishra01.github.io/Swiftlet/)** |
+**[Playground](https://jmishra01.github.io/Swiftlet/playground/)** |
+**[GitHub](https://github.com/jmishra01/Swiftlet)** |
+**[crates.io](https://crates.io/crates/swiftlet)** |
+**[PyPI](https://pypi.org/project/swiftlet/)** |
+**[npm](https://www.npmjs.com/package/swiftlet-wasm)** |
+**[API docs](https://docs.rs/swiftlet)**
+
 Parse text with an EBNF grammar and get its syntax tree, in the browser or Node.js. This is
 [Swiftlet](https://github.com/jmishra01/Swiftlet), a parsing library written in Rust and inspired
 by Python's Lark, compiled to WebAssembly.

@@ -2,6 +2,14 @@
 [![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
 [![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
 
+**[Website](https://jmishra01.github.io/Swiftlet/)** |
+**[Playground](https://jmishra01.github.io/Swiftlet/playground/)** |
+**[GitHub](https://github.com/jmishra01/Swiftlet)** |
+**[crates.io](https://crates.io/crates/swiftlet)** |
+**[PyPI](https://pypi.org/project/swiftlet/)** |
+**[npm](https://www.npmjs.com/package/swiftlet-wasm)** |
+**[API docs](https://docs.rs/swiftlet)**
+
 Swiftlet is a high-performance text-parsing library for Rust, inspired by Python’s [Lark](https://lark-parser.readthedocs.io/en/stable/index.html).
 
 It accepts a context-free grammar (CFG) as input and generates an efficient parser capable 
