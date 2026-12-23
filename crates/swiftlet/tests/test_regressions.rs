@@ -399,3 +399,106 @@ fn caret_lines_up_after_wide_characters() {
         assert!(message.ends_with("古古b\n    ^"), "{message}");
     }
 }
+
+#[test]
+fn longest_token_wins_then_the_literal_then_the_first_defined() {
+    for (grammar, text, terminal) in [
+        ("start: A | B\nA: /a+/\nB: /[ab]{2}/", "ab", "B"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]{2}/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"i", "If", "IF"),
+        ("start: IF | N\nN: /[a-z]+/\nIF: \"if\"", "iffy", "N"),
+        ("start: N | M\nM: /[a-z]+/\nN: /[a-y]+/", "if", "M"),
+        ("start: N | IF\nN.1: /[a-z]+/\nIF: \"if\"", "if", "N"),
+    ] {
+        for parser in backends(grammar) {
+            let ast = parser.parse(text).unwrap();
+            let token = ast.tokens().next().unwrap();
+            assert_eq!(token.terminal(), terminal, "{text:?}\n{grammar}");
+        }
+    }
+}
+
+#[test]
+fn other_tokens_are_tried_when_the_preferred_one_fails() {
+    accepts(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &[("abd", "start(a bd)"), ("abc", "start(ab c)")],
+    );
+    // The first token is only known to be wrong at the end of the text.
+    accepts(
+        "start: A B+ \"!\" | C B+ \"?\"\nA: \"xb\"\nB: \"b\"\nC: \"x\"",
+        &[("xbbb?", "start(x b b b ?)"), ("xbbb!", "start(xb b b !)")],
+    );
+    rejects(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &["ab", "abe", "abcd"],
+    );
+    // Each terminal is only tried with its own longest match.
+    rejects("start: A \"b\"\nA: \"a\" \"b\"?", &["ab"]);
+}
+
+#[test]
+fn trying_other_tokens_works_in_explicit_mode() {
+    let grammar = "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"";
+    let ast = parser(grammar, Algorithm::Earley, Ambiguity::Explicit)
+        .parse("abd")
+        .unwrap();
+    assert_eq!(show(&ast), "start(a bd)");
+}
+
+#[test]
+fn alias_does_not_affect_a_rule_with_the_same_name() {
+    accepts(
+        "start: a\na: b | \"x\" -> b\nb: \"y\"",
+        &[("x", "start(b(x))"), ("y", "start(a(b(y)))")],
+    );
+    accepts(
+        "start: \"a\" -> v | \"b\" -> v",
+        &[("a", "v(a)"), ("b", "v(b)")],
+    );
+}
+
+#[test]
+fn rule_priority_resolves_ambiguity() {
+    accepts(
+        "start: x | y\nx: \"a\"\ny.5: \"a\"",
+        &[("a", "start(y(a))")],
+    );
+    accepts(
+        "start: x | y\nx.5: \"a\"\ny.2: \"a\"",
+        &[("a", "start(x(a))")],
+    );
+    // The preferred rule can be further down.
+    let ast = parser(
+        "start: x | y\nx: n\ny: m\nn: \"a\"\nm.3: \"a\"",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    )
+    .parse("a")
+    .unwrap();
+    assert_eq!(show(&ast), "start(y(m(a)))");
+}
+
+#[test]
+fn rule_priority_works_in_cyclic_grammars() {
+    let parser = parser(
+        "start: x\nx.2: x x | y | \"a\"\ny.3: x | \"a\"?",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    for text in ["", "a", "aaaaaa"] {
+        parser.parse(text).unwrap();
+    }
+}
+
+/// A priority can hide the conflict that lets an empty rule be reduced forever.
+#[test]
+fn clr_stops_reducing_empty_rules() {
+    let grammar = "start: A x+ | B x\nx.2: D+ y+ | D D y?\ny.5: C A? A | C? | C A?\n\
+                   A: /[ab]+/\nB: /a+/\nC: \"a\"\nD: /b+a?/";
+    let parser = parser(grammar, Algorithm::CLR, Ambiguity::Resolve);
+    for text in ["ab", "abab", "bbb"] {
+        let _ = parser.parse(text);
+    }
+}

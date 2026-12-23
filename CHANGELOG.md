@@ -24,6 +24,11 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
 - Python: a panic in the Rust core raises an exception instead of ending the process.
 - Cyclic grammars no longer overflow the stack in explicit mode, and terminals that match nothing no longer loop forever.
+- CLR follows the documented token order: longest match, then literals, then definition order. Earley now settles equally long matches the same way.
+- When the preferred token leads nowhere, the other matching tokens are tried.
+- Earley takes rule priorities into account.
+- An alias with the same name as a rule no longer removes that rule's parent from the tree.
+- CLR no longer loops forever when a priority hides a conflict between rules that match nothing.
 - Building the tree for deeply nested input no longer overflows the stack.
 - Loading time no longer doubles with every optional in a rule.
 - Token line numbers count every line break, and the error caret lines up after full-width characters.

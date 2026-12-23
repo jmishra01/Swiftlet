@@ -259,6 +259,20 @@ order:
 
 This ensures deterministic token selection.
 
+If the text does not parse with the preferred tokens, the other matching tokens are
+tried. Each terminal is only tried with its own longest match. CLR limits how long it
+searches; Earley tries them all.
+
+## Rule priority
+
+A rule can have a priority too. When a text can be parsed in several ways, Earley picks
+the tree whose rules have the highest total priority, and CLR uses priorities to settle
+reduce-reduce conflicts:
+
+    start: x | y
+    x: "a"
+    y.5: "a"
+
 ------------------------------------------------------------------------
 
 # 12. Grammar Directives

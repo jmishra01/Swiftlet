@@ -149,6 +149,7 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
 
     let common_terminals = get_common_terminals();
     let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
+    let mut imported = Vec::new();
     for import in tree.iter_trees("import") {
         for name in fetch_terminals(import) {
             let Some(terminal) = common_terminals.get(&name) else {
@@ -157,13 +158,15 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
                 ))
                 .into());
             };
-            known_terminals.insert(name, terminal.clone());
+            if known_terminals.insert(name, terminal.clone()).is_none() {
+                imported.push(terminal.clone());
+            }
         }
     }
 
     let terms = tree.iter_trees("term").collect();
-    let mut terminals = TerminalCompiler::new(terms, known_terminals.clone()).compile()?;
-    terminals.extend(known_terminals.into_values());
+    let mut terminals = TerminalCompiler::new(terms, known_terminals).compile()?;
+    terminals.extend(imported);
 
     // Built-in terminals may be ignored without importing them first.
     for ignored in tree
@@ -205,6 +208,9 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
 
     let rules = compiler.get_grammar()?;
     terminals.extend(compiler.get_terminal());
+    for (order, terminal) in terminals.iter_mut().enumerate() {
+        Arc::make_mut(terminal).order = order;
+    }
 
     let defined: HashSet<&Arc<Symbol>> = terminals.iter().map(|def| def.get_name()).collect();
     for symbol in rules.values().flatten().flat_map(|rule| &rule.expansion) {
