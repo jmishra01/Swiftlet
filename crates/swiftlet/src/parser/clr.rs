@@ -478,21 +478,6 @@ impl ClrParser {
     }
 
     #[inline]
-    /// Executes shift action and fetches next lookahead token.
-    fn shift_action(
-        &self,
-        pos: usize,
-        stack_states: &mut Vec<usize>,
-        stack_symbols: &mut Vec<Ast>,
-        lookahead: &TokenMatch,
-        tokenizer: &mut Tokenizer,
-    ) -> Result<TokenMatch, SwiftletError> {
-        stack_states.push(pos);
-        stack_symbols.push(Ast::Token(lookahead.token.clone()));
-
-        self.get_lookahead(tokenizer, pos)
-    }
-
     /// Executes reduce action and performs goto transition.
     fn reduce_action(
         &self,
@@ -598,7 +583,7 @@ impl ClrParser {
             return Ok(lookahead);
         }
 
-        let sentinel = if tokenizer.at_end() {
+        let symbol = if tokenizer.at_end() {
             get_last_symbol()
         } else {
             unexpected_symbol()
@@ -606,23 +591,15 @@ impl ClrParser {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
         if let Some(lookahead) = empty_match
             && tokenizer.empty_matches() < max_empty
-            && !self.action.contains_key(&(state, sentinel.clone()))
+            && !self.action.contains_key(&(state, symbol.clone()))
         {
             tokenizer.commit_token_match(&lookahead);
             return Ok(lookahead);
         }
 
-        Ok(TokenMatch {
-            token: Arc::new(Token::new("", 0, 0, 0, sentinel)),
-            next_start: 0,
-            next_line: 0,
-        })
+        Ok(sentinel(symbol))
     }
 }
-
-/// How often rules may be reduced in a row, besides once per rule for every stack entry. Rules
-/// that match nothing can otherwise be reduced forever if a priority hides their conflict.
-const MAX_REDUCTIONS: usize = 10_000;
 
 impl ParserBackend for ClrParser {
     /// Returns a reference to the parser frontend (no Arc clone).
@@ -635,10 +612,235 @@ impl ParserBackend for ClrParser {
     /// Processes tokens one at a time using the precomputed ACTION and GOTO tables.
     /// Returns an error if a shift-reduce conflict can't be resolved by priority, if a
     /// required GOTO entry is missing, or if the input does not conform to the grammar.
+    ///
+    /// The preferred token is used at every position. Only if the text does not parse that way
+    /// are the other matching tokens tried.
     fn parse(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        let result = self.run(tokenizer, |tokenizer, state| {
+            self.get_lookahead(tokenizer, state)
+        });
+        if matches!(
+            result,
+            Err(SwiftletError::Parse(ParseError::FailedToParse { .. }))
+        ) && let Some(tokens) = self.find_tokens(tokenizer)
+        {
+            let mut tokens = tokens.into_iter();
+            return self.run(tokenizer, |_, _| {
+                Ok(tokens.next().unwrap_or_else(|| sentinel(get_last_symbol())))
+            });
+        }
+        result
+    }
+}
+
+/// Outcome of offering a terminal to a parser stack.
+enum Advance {
+    Accepted,
+    /// The terminal was shifted, giving this stack.
+    Shifted(usize),
+    Failed,
+}
+
+/// Limits the search for another way to split a text into tokens, whose cost could otherwise
+/// grow exponentially: this many steps, plus as many again per 100 bytes of text.
+const TOKEN_SEARCH_STEPS: usize = 10_000;
+
+/// How often rules may be reduced in a row, besides once per rule for every stack entry. Rules
+/// that match nothing can otherwise be reduced forever if a priority hides their conflict.
+const MAX_REDUCTIONS: usize = 10_000;
+
+/// Creates a token that stands for the end of the input or for unexpected text.
+fn sentinel(symbol: Arc<Symbol>) -> TokenMatch {
+    TokenMatch {
+        token: Arc::new(Token::new("", 0, 0, 0, symbol)),
+        next_start: 0,
+        next_line: 0,
+    }
+}
+
+/// A parser stack stored as links to the stack below, so that stacks can share their entries
+/// and be compared by index.
+struct SharedStacks {
+    /// `(stack below, state)`; the entry at 0 is the initial stack.
+    entries: IndexSet<(usize, usize)>,
+}
+
+impl SharedStacks {
+    fn new() -> Self {
+        Self {
+            entries: IndexSet::from_iter([(0, 0)]),
+        }
+    }
+
+    fn state(&self, stack: usize) -> usize {
+        self.entries[stack].1
+    }
+
+    fn push(&mut self, stack: usize, state: usize) -> usize {
+        self.entries.insert_full((stack, state)).0
+    }
+
+    fn pop(&self, stack: usize, count: usize) -> usize {
+        (0..count).fold(stack, |stack, _| self.entries[stack].0)
+    }
+}
+
+/// A point the token search can continue from.
+struct SearchState {
+    stack: usize,
+    start: usize,
+    line: usize,
+    /// How many tokens in a row matched nothing.
+    empty: usize,
+    /// Index of the last token shifted.
+    last_token: Option<usize>,
+}
+
+impl ClrParser {
+    /// Searches for a sequence of tokens that parses, preferred tokens first.
+    ///
+    /// Only parser states are tracked; the caller builds the tree from the result.
+    fn find_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<TokenMatch>> {
+        let (end_start, end_line) = tokenizer.position();
+        tokenizer.commit_position(0, 0);
+        let found = self.search_tokens(tokenizer);
+        tokenizer.commit_position(end_start, end_line);
+        found
+    }
+
+    fn search_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<TokenMatch>> {
+        let max_empty = self.parser_frontend.get_parser().max_empty_matches();
+        let max_steps = TOKEN_SEARCH_STEPS * (1 + tokenizer.get_text().len() / 100);
+        let mut stacks = SharedStacks::new();
+        // Shifted tokens, each linked to the one before it.
+        let mut tokens: Vec<(Option<usize>, TokenMatch)> = Vec::new();
+        let mut visited: FxHashSet<(usize, usize)> = FxHashSet::from_iter([(0, 0)]);
+        let mut pending = vec![SearchState {
+            stack: 0,
+            start: 0,
+            line: 0,
+            empty: 0,
+            last_token: None,
+        }];
+        let mut steps = 0;
+
+        while let Some(current) = pending.pop() {
+            tokenizer.commit_position(current.start, current.line);
+            let mut next = Vec::new();
+            for lookahead in self.matching_tokens(tokenizer, stacks.state(current.stack)) {
+                if steps > max_steps {
+                    return None;
+                }
+                let is_empty = lookahead.token.start() == lookahead.token.end();
+                let terminal = &lookahead.token.terminal;
+                match self.advance(&mut stacks, current.stack, terminal, max_steps, &mut steps) {
+                    Advance::Accepted => {
+                        let mut found = Vec::new();
+                        let mut link = current.last_token;
+                        while let Some(index) = link {
+                            let (previous, token) = &tokens[index];
+                            found.push(token.clone());
+                            link = *previous;
+                        }
+                        found.reverse();
+                        return Some(found);
+                    }
+                    Advance::Shifted(stack) => {
+                        let empty = if is_empty { current.empty + 1 } else { 0 };
+                        if empty <= max_empty && visited.insert((stack, lookahead.next_start)) {
+                            next.push(SearchState {
+                                stack,
+                                start: lookahead.next_start,
+                                line: lookahead.next_line,
+                                empty,
+                                last_token: Some(tokens.len()),
+                            });
+                            tokens.push((current.last_token, lookahead));
+                        }
+                    }
+                    Advance::Failed => {}
+                }
+            }
+            // The last one pushed is tried first.
+            pending.extend(next.into_iter().rev());
+        }
+        None
+    }
+
+    /// Returns every token that matches in `state`, in order of preference. The end of the input
+    /// comes after tokens with text and before tokens without any.
+    fn matching_tokens(&self, tokenizer: &Tokenizer, state: usize) -> Vec<TokenMatch> {
+        let mut matches: Vec<(bool, isize, TokenMatch)> = Vec::new();
+        for symbol in self.state_terminals.get(&state).into_iter().flatten() {
+            if let Some(probe) = tokenizer.peek_probe(symbol) {
+                let token = TokenMatch {
+                    token: tokenizer.build_token(probe.start, probe.next_start, probe.line, symbol),
+                    next_start: probe.next_start,
+                    next_line: probe.next_line,
+                };
+                matches.push((probe.is_empty(), probe.priority, token));
+            }
+        }
+        // Stable, so that equal matches keep the order of `state_terminals`.
+        matches.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(b.1.cmp(&a.1))
+                .then(b.2.next_start.cmp(&a.2.next_start))
+        });
+        let first_empty = matches.partition_point(|(is_empty, ..)| !is_empty);
+        let mut tokens: Vec<TokenMatch> = matches.into_iter().map(|(.., token)| token).collect();
+        if tokenizer.at_end() {
+            tokens.insert(first_empty, sentinel(get_last_symbol()));
+        }
+        tokens
+    }
+
+    /// Applies reductions until `terminal` is shifted, accepted or rejected, or `max_steps` is
+    /// reached.
+    fn advance(
+        &self,
+        stacks: &mut SharedStacks,
+        mut stack: usize,
+        terminal: &Arc<Symbol>,
+        max_steps: usize,
+        steps: &mut usize,
+    ) -> Advance {
+        while *steps <= max_steps {
+            *steps += 1;
+            let state = stacks.state(stack);
+            let Some(Ok(action)) = self
+                .action
+                .get(&(state, terminal.clone()))
+                .map(|actions| self.get_next_action(actions))
+            else {
+                return Advance::Failed;
+            };
+            match action {
+                ParseAction::Accepted => return Advance::Accepted,
+                ParseAction::Shift(state) => return Advance::Shifted(stacks.push(stack, *state)),
+                ParseAction::Reduce(rule) => {
+                    let rule = &self.rules[*rule];
+                    let below = stacks.pop(stack, rule.expansion.len());
+                    let Some(state) = self.goto.get(&(stacks.state(below), rule.origin.clone()))
+                    else {
+                        return Advance::Failed;
+                    };
+                    stack = stacks.push(below, *state);
+                }
+            }
+        }
+        Advance::Failed
+    }
+
+    /// Runs the shift/reduce loop on the tokens that `next_token` returns for each state.
+    fn run(
+        &self,
+        tokenizer: &mut Tokenizer,
+        mut next_token: impl FnMut(&mut Tokenizer, usize) -> Result<TokenMatch, SwiftletError>,
+    ) -> Result<Ast, SwiftletError> {
         let mut stack_states = vec![0usize];
         let mut stack_symbols = Vec::new();
-        let mut lookahead = self.get_lookahead(tokenizer, 0)?;
+        let mut lookahead = next_token(tokenizer, 0)?;
         let mut reductions = 0;
         let mut max_reductions = MAX_REDUCTIONS;
 
@@ -657,15 +859,11 @@ impl ParserBackend for ClrParser {
                     Ok(action) => match action {
                         ParseAction::Accepted => break,
                         ParseAction::Shift(pos) => {
-                            lookahead = self.shift_action(
-                                *pos,
-                                &mut stack_states,
-                                &mut stack_symbols,
-                                &lookahead,
-                                tokenizer,
-                            )?;
+                            stack_states.push(*pos);
+                            stack_symbols.push(Ast::Token(lookahead.token.clone()));
                             reductions = 0;
                             max_reductions = MAX_REDUCTIONS + stack_states.len() * self.rules.len();
+                            lookahead = next_token(tokenizer, *pos)?;
                         }
                         ParseAction::Reduce(pos) => {
                             reductions += 1;

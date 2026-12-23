@@ -27,6 +27,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - An alias with the same name as a rule no longer removes that rule's parent from the tree.
 - CLR follows the documented token order: longest match, then literals, then definition order. Earley now settles equally long matches the same way.
 - CLR no longer loops forever when a priority hides a conflict between rules that match nothing.
+- When the preferred token leads nowhere, the other matching tokens are tried.
 - Building the tree for deeply nested input no longer overflows the stack.
 - Loading time no longer doubles with every optional in a rule.
 - Token line numbers count every line break, and the error caret lines up after full-width characters.
