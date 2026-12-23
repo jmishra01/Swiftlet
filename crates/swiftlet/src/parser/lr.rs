@@ -277,16 +277,15 @@ impl LrParser {
     /// Among matches of equal priority the longest wins; the order of the list breaks ties.
     /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
-    /// The terminal list is pre-sorted at construction time so no allocation occurs here.
+    /// The terminal list is pre-sorted at construction time so no allocation occurs here. Only
+    /// terminals that can start with the next character are probed.
     fn get_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
-        let terminals = self.table.expected(state);
-
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
             println!();
             println!("state: {}", state);
             println!("terminal_def: ");
-            for (_, def) in terminals {
+            for (_, def) in self.table.expected(state) {
                 println!("\t{:?}", def);
             }
         }
@@ -294,7 +293,7 @@ impl LrParser {
         // Only the winner becomes a token.
         let mut empty_match = None;
         let mut best: Option<(usize, TokenProbe)> = None;
-        for (terminal, def) in terminals {
+        for (terminal, def) in self.table.expected_next(state, tokenizer) {
             if best
                 .as_ref()
                 .is_some_and(|(_, found)| found.priority > def.priority)

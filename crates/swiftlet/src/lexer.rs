@@ -1,4 +1,5 @@
 use crate::error::{GrammarError, SwiftletError};
+use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
 use re_parser;
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -113,6 +114,20 @@ impl Default for RegexFlag {
     }
 }
 
+/// Parses a regex, or returns `None` if it uses syntax that only `fancy_regex` knows, such as
+/// look-around.
+fn parse_regex(pattern: &str, flag: &RegexFlag) -> Option<Hir> {
+    regex_syntax::ParserBuilder::new()
+        .case_insensitive(flag.i)
+        .multi_line(flag.m)
+        .dot_matches_new_line(flag.s)
+        .unicode(flag.u)
+        .ignore_whitespace(flag.x)
+        .build()
+        .parse(pattern)
+        .ok()
+}
+
 /// The bytes that a match of a terminal can start with, as a bit set.
 ///
 /// It may contain bytes that no match starts with, but never lacks one that does.
@@ -128,20 +143,10 @@ impl FirstBytes {
         Some(first)
     }
 
-    /// Returns the first bytes of a regex, or `None` if it can match nothing at all or uses
-    /// syntax that only `fancy_regex` knows, such as look-around.
-    fn of_regex(pattern: &str, flag: &RegexFlag) -> Option<Self> {
-        let hir = regex_syntax::ParserBuilder::new()
-            .case_insensitive(flag.i)
-            .multi_line(flag.m)
-            .dot_matches_new_line(flag.s)
-            .unicode(flag.u)
-            .ignore_whitespace(flag.x)
-            .build()
-            .parse(pattern)
-            .ok()?;
+    /// Returns the first bytes of a regex, or `None` if it can match nothing at all.
+    fn of_regex(hir: &Hir) -> Option<Self> {
         let mut first = Self::default();
-        let can_be_empty = first.add(&hir);
+        let can_be_empty = first.add(hir);
         (!can_be_empty).then_some(first)
     }
 
@@ -209,6 +214,8 @@ pub struct TerminalDef {
     /// What a match can start with, to skip the pattern where it cannot match. `None` if
     /// that is unknown or the match may be empty.
     first_bytes: Option<FirstBytes>,
+    /// A faster way to match the regex, if it is simple enough.
+    scanner: Option<Scanner>,
 }
 
 impl TerminalDef {
@@ -232,6 +239,7 @@ impl TerminalDef {
             is_literal: true,
             order: 0,
             first_bytes: FirstBytes::of_literal(value),
+            scanner: None,
         }
     }
 
@@ -254,7 +262,7 @@ impl TerminalDef {
         priority: isize,
     ) -> Result<Self, SwiftletError> {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
-        let (pattern, first_bytes, min_width, max_width) = {
+        let (pattern, hir, min_width, max_width) = {
             // The group anchors every alternative of `a|b`, not just the first. The newline ends
             // a trailing `# comment` in a verbose pattern.
             let end = if regex_flag.x { "\n" } else { "" };
@@ -270,7 +278,7 @@ impl TerminalDef {
                     GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
                 })?;
             let pr = Pattern::PatternRegex(rb);
-            let first_bytes = FirstBytes::of_regex(&anchored, &regex_flag);
+            let hir = parse_regex(&anchored, &regex_flag);
 
             let (min, max) = match re_parser::parse(value) {
                 Ok(re_ast) => (re_ast.min_width(), re_ast.max_width().unwrap_or(usize::MAX)),
@@ -282,7 +290,7 @@ impl TerminalDef {
                     }
                 }
             };
-            (pr, first_bytes, min, max)
+            (pr, hir, min, max)
         };
 
         Ok(Self {
@@ -294,7 +302,8 @@ impl TerminalDef {
             priority,
             is_literal: false,
             order: 0,
-            first_bytes,
+            first_bytes: hir.as_ref().and_then(FirstBytes::of_regex),
+            scanner: hir.as_ref().and_then(Scanner::new),
         })
     }
 
@@ -303,17 +312,24 @@ impl TerminalDef {
         &self.name
     }
 
+    /// Returns whether a match may start with `byte`, or at the end of the text if it is `None`.
+    pub(crate) fn can_start_with(&self, byte: Option<u8>) -> bool {
+        match &self.first_bytes {
+            Some(first_bytes) => byte.is_some_and(|byte| first_bytes.contains(byte)),
+            None => true,
+        }
+    }
+
     /// Attempts to match this terminal at the beginning of `text`.
     fn capture(&self, text: &str) -> Option<(usize, usize)> {
-        if let Some(first_bytes) = &self.first_bytes
-            && !text
-                .as_bytes()
-                .first()
-                .is_some_and(|byte| first_bytes.contains(*byte))
-        {
+        if !self.can_start_with(text.as_bytes().first().copied()) {
             return None;
         }
-        self.pattern.capture(text)
+        match self.scanner.as_ref().map(|scanner| scanner.scan(text)) {
+            Some(Scan::Match(length)) => Some((length, length)),
+            Some(Scan::NoMatch) => None,
+            Some(Scan::Unknown) | None => self.pattern.capture(text),
+        }
     }
 }
 
@@ -663,6 +679,16 @@ impl Tokenizer {
         })
     }
 
+    /// Combines, with `|`, what `f` returns for each byte that a token can start with here: one for
+    /// each position that `probe` tries, `None` at the end of the text.
+    pub(crate) fn union_next_bytes(&self, f: impl Fn(Option<u8>) -> u64) -> u64 {
+        self.with_trajectory(|trajectory| {
+            trajectory.iter().fold(0, |bits, (start, _)| {
+                bits | f(self.text.as_bytes().get(*start).copied())
+            })
+        })
+    }
+
     /// Builds the token that `probe` found for `terminal`, with the cursor position after it.
     pub(crate) fn token_match(&self, terminal: &Arc<Symbol>, probe: &TokenProbe) -> TokenMatch {
         TokenMatch {
@@ -810,7 +836,8 @@ mod tests {
 
     #[test]
     fn first_bytes_are_known_only_for_patterns_that_need_text() {
-        let first = |pattern: &str| FirstBytes::of_regex(pattern, &RegexFlag::default());
+        let first =
+            |pattern: &str| FirstBytes::of_regex(&parse_regex(pattern, &RegexFlag::default())?);
 
         let number = first(r"^(?:-?\d+)").unwrap();
         assert!(number.contains(b'-') && number.contains(b'7'));

@@ -1,0 +1,387 @@
+//! Matches simple patterns, such as `\d+` or `"[^"]*"`, with loops over bytes. Tokens tend to be
+//! short, so that starting a regex search often costs more than the search itself.
+
+use regex_syntax::hir::{Class, Hir, HirKind, Look};
+
+/// Outcome of looking for a pattern at the start of a text.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Scan {
+    /// The pattern matches this many bytes.
+    Match(usize),
+    NoMatch,
+    /// Only the regex can tell.
+    Unknown,
+}
+
+/// What a byte means for a [`CharClass`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Member {
+    No,
+    Yes,
+    /// The byte starts a character outside ASCII, and only some of those belong to the class.
+    Unknown,
+}
+
+/// A set of characters, looked up by their first byte.
+#[derive(Clone, Debug)]
+struct CharClass(Box<[Member; 256]>);
+
+impl CharClass {
+    fn new(ranges: impl Iterator<Item = (u32, u32)>) -> Self {
+        let mut members = Box::new([Member::No; 256]);
+        let mut others = Member::No;
+        for (start, end) in ranges {
+            for code in start..=end.min(0x7F) {
+                members[code as usize] = Member::Yes;
+            }
+            if end > 0x7F {
+                let has_all = start <= 0x80 && end == u32::from(char::MAX);
+                others = if has_all {
+                    Member::Yes
+                } else {
+                    Member::Unknown
+                };
+            }
+        }
+        members[0x80..].fill(others);
+        Self(members)
+    }
+
+    fn of_byte(byte: u8) -> Option<Self> {
+        let code = u32::from(byte);
+        byte.is_ascii()
+            .then(|| Self::new(std::iter::once((code, code))))
+    }
+
+    fn of_class(class: &Class) -> Option<Self> {
+        match class {
+            Class::Unicode(class) => {
+                Some(Self::new(class.iter().map(|range| {
+                    (u32::from(range.start()), u32::from(range.end()))
+                })))
+            }
+            Class::Bytes(class) if class.is_ascii() => {
+                Some(Self::new(class.iter().map(|range| {
+                    (u32::from(range.start()), u32::from(range.end()))
+                })))
+            }
+            Class::Bytes(_) => None,
+        }
+    }
+
+    fn get(&self, byte: u8) -> Member {
+        self.0[usize::from(byte)]
+    }
+
+    /// Returns whether no character can belong to both classes.
+    fn is_disjoint(&self, other: &Self) -> bool {
+        self.0
+            .iter()
+            .zip(other.0.iter())
+            .all(|(a, b)| *a == Member::No || *b == Member::No)
+    }
+}
+
+/// Returns the length of the character that starts with `byte`.
+fn char_len(byte: u8) -> usize {
+    match byte {
+        0..0xC0 => 1,
+        0xC0..0xE0 => 2,
+        0xE0..0xF0 => 3,
+        _ => 4,
+    }
+}
+
+/// A part of a pattern: a choice between sequences of characters, repeated greedily.
+#[derive(Clone, Debug)]
+struct Part {
+    /// No two choices can start with the same character, and none is empty.
+    choices: Vec<Vec<CharClass>>,
+    min: u32,
+    max: u32,
+}
+
+impl Part {
+    fn once(choices: Vec<Vec<CharClass>>) -> Self {
+        Self {
+            choices,
+            min: 1,
+            max: 1,
+        }
+    }
+
+    /// Returns the class to repeat if every run of its characters is a match.
+    fn as_run(&self) -> Option<&CharClass> {
+        match self.choices.as_slice() {
+            [choice] if choice.len() == 1 && self.min <= 1 && self.max == u32::MAX => {
+                choice.first()
+            }
+            _ => None,
+        }
+    }
+
+    fn starts_apart_from(&self, other: &Self) -> bool {
+        self.choices
+            .iter()
+            .all(|a| other.choices.iter().all(|b| a[0].is_disjoint(&b[0])))
+    }
+
+    /// Matches as often as possible from `at` on. A `Match` holds the end offset.
+    fn scan(&self, text: &[u8], mut at: usize) -> Scan {
+        if let Some(class) = self.as_run() {
+            let start = at;
+            while let Some(byte) = text.get(at) {
+                match class.get(*byte) {
+                    Member::Yes => at += 1,
+                    Member::No => break,
+                    Member::Unknown => return Scan::Unknown,
+                }
+            }
+            return if at == start && self.min > 0 {
+                Scan::NoMatch
+            } else {
+                Scan::Match(at)
+            };
+        }
+
+        let mut count = 0;
+        'repeat: while count < self.max
+            && let Some(first) = text.get(at)
+        {
+            for choice in &self.choices {
+                match choice[0].get(*first) {
+                    Member::No => continue,
+                    Member::Unknown => return Scan::Unknown,
+                    Member::Yes => {}
+                }
+                at += char_len(*first);
+                for class in &choice[1..] {
+                    match text.get(at).map_or(Member::No, |byte| class.get(*byte)) {
+                        Member::Yes => at += char_len(text[at]),
+                        Member::No if count < self.min => return Scan::NoMatch,
+                        // The match may end before this repetition.
+                        _ => return Scan::Unknown,
+                    }
+                }
+                count += 1;
+                continue 'repeat;
+            }
+            break;
+        }
+        if count < self.min {
+            Scan::NoMatch
+        } else {
+            Scan::Match(at)
+        }
+    }
+}
+
+/// A pattern made of [`Part`]s that follow each other.
+///
+/// Every part takes as much as it can. A regex tries that first too, so if it leads to a match,
+/// the regex finds the same one.
+#[derive(Clone, Debug)]
+pub(crate) struct Scanner {
+    parts: Vec<Part>,
+    /// Whether no match exists if taking as much as possible does not lead to one.
+    is_exact: bool,
+}
+
+impl Scanner {
+    /// Creates a scanner, or returns `None` if the pattern is not simple enough. The pattern may
+    /// start with `^`.
+    pub(crate) fn new(hir: &Hir) -> Option<Self> {
+        let mut parts = Vec::new();
+        match hir.kind() {
+            HirKind::Concat(hirs) => {
+                let is_anchor =
+                    |hir: &Hir| matches!(hir.kind(), HirKind::Look(Look::Start | Look::StartLF));
+                let anchors = usize::from(hirs.first().is_some_and(is_anchor));
+                for hir in &hirs[anchors..] {
+                    Self::add(hir, &mut parts)?;
+                }
+            }
+            _ => Self::add(hir, &mut parts)?,
+        }
+        let is_exact = parts.iter().enumerate().all(|(index, part)| {
+            part.min == part.max || {
+                // What can come next: parts that may be left out, and the first that may not.
+                let rest = &parts[index + 1..];
+                let optional = rest.iter().take_while(|next| next.min == 0).count();
+                rest.iter()
+                    .take(optional + 1)
+                    .all(|next| part.starts_apart_from(next))
+            }
+        });
+        Some(Self { parts, is_exact })
+    }
+
+    fn add(hir: &Hir, parts: &mut Vec<Part>) -> Option<()> {
+        match hir.kind() {
+            HirKind::Capture(capture) => Self::add(&capture.sub, parts)?,
+            HirKind::Concat(hirs) => {
+                for hir in hirs {
+                    Self::add(hir, parts)?;
+                }
+            }
+            HirKind::Repetition(repetition) if repetition.greedy => parts.push(Part {
+                choices: Self::choices(&repetition.sub)?,
+                min: repetition.min,
+                max: repetition.max.unwrap_or(u32::MAX),
+            }),
+            _ => parts.push(Part::once(Self::choices(hir)?)),
+        }
+        Some(())
+    }
+
+    fn choices(hir: &Hir) -> Option<Vec<Vec<CharClass>>> {
+        let choices = match hir.kind() {
+            HirKind::Capture(capture) => return Self::choices(&capture.sub),
+            HirKind::Alternation(hirs) => hirs
+                .iter()
+                .map(Self::sequence)
+                .collect::<Option<Vec<_>>>()?,
+            _ => vec![Self::sequence(hir)?],
+        };
+        let are_apart = choices.iter().enumerate().all(|(index, choice)| {
+            !choice.is_empty()
+                && choices[..index]
+                    .iter()
+                    .all(|other| choice[0].is_disjoint(&other[0]))
+        });
+        are_apart.then_some(choices)
+    }
+
+    fn sequence(hir: &Hir) -> Option<Vec<CharClass>> {
+        match hir.kind() {
+            HirKind::Capture(capture) => Self::sequence(&capture.sub),
+            HirKind::Literal(literal) => literal.0.iter().map(|b| CharClass::of_byte(*b)).collect(),
+            HirKind::Class(class) => Some(vec![CharClass::of_class(class)?]),
+            HirKind::Concat(hirs) => {
+                let sequences: Option<Vec<_>> = hirs.iter().map(Self::sequence).collect();
+                Some(sequences?.into_iter().flatten().collect())
+            }
+            _ => None,
+        }
+    }
+
+    /// Looks for the pattern at the start of `text`.
+    pub(crate) fn scan(&self, text: &str) -> Scan {
+        let mut at = 0;
+        for part in &self.parts {
+            match part.scan(text.as_bytes(), at) {
+                Scan::Match(end) => at = end,
+                Scan::NoMatch if self.is_exact => return Scan::NoMatch,
+                _ => return Scan::Unknown,
+            }
+        }
+        Scan::Match(at)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scanner(pattern: &str) -> Option<Scanner> {
+        Scanner::new(&regex_syntax::parse(pattern).unwrap())
+    }
+
+    #[test]
+    fn common_patterns_do_not_need_the_regex() {
+        for (pattern, text, expected) in [
+            (r"^(?:[ \t\r\n]+)", " \n x", Scan::Match(3)),
+            (r"\d+", "123a", Scan::Match(3)),
+            (r"\d+\.\d+", "1.25,", Scan::Match(4)),
+            (r"\d+\.\d+", "125,", Scan::NoMatch),
+            ("[_a-zA-Z][_a-zA-Z0-9]*", "a_1-", Scan::Match(3)),
+            (r#""[^"]*""#, "\"é😀\"é", Scan::Match(8)),
+            (r#""(?:[^"\\\n]|\\.)*""#, r#""a\"\é" "b""#, Scan::Match(8)),
+            (r"(-|\+)?\d{1,3}", "-12345", Scan::Match(4)),
+            ("(?i)null", "NuLl", Scan::Match(4)),
+        ] {
+            assert_eq!(scanner(pattern).unwrap().scan(text), expected, "{pattern}");
+        }
+    }
+
+    #[test]
+    fn scanner_agrees_with_the_regex() {
+        let patterns = [
+            r"\d+",
+            r"\w+",
+            r"[^a]*",
+            r"[^a]+b",
+            r"a+",
+            r"a*b",
+            r"a*ab",
+            r"a?a",
+            r"a?b?1",
+            r"a{2,3}",
+            r"a{2,3}a",
+            r"a{2}b*",
+            r".{2}",
+            r".{1,2}b",
+            r"(ab|1)+",
+            r"(ab|1)*a",
+            r"(ab|1){2}",
+            r"(ab|1a){1,2}b?",
+            r"a(b1)*",
+            r"a(b1)?b",
+            r"ab1",
+            r"[a1](\.1)?",
+            r"1+\.1+",
+            r"1*\.?1*b",
+            r#""(?:[^"\\]|\\.)*""#,
+            r#""[^"]*""#,
+            r#""+[^a]*""#,
+            r"[é-ü]+a",
+            r"(?i)ab",
+            r"(?i)[ak]+",
+            r"(?s).+",
+        ];
+        let mut texts = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..5 {
+            let to = texts.len();
+            for index in from..to {
+                for ch in ['a', 'b', '1', '.', '"', '\\', 'é'] {
+                    texts.push(format!("{}{ch}", texts[index]));
+                }
+            }
+            from = to;
+        }
+
+        for pattern in patterns {
+            let anchored = format!("^(?:{pattern})");
+            let scanner = scanner(&anchored).unwrap_or_else(|| panic!("/{pattern}/"));
+            let regex = fancy_regex::Regex::new(&anchored).unwrap();
+            for text in &texts {
+                let expected = regex.find(text).unwrap().map(|found| found.end());
+                match scanner.scan(text) {
+                    Scan::Match(end) => assert_eq!(Some(end), expected, "/{pattern}/ {text:?}"),
+                    Scan::NoMatch => assert_eq!(None, expected, "/{pattern}/ {text:?}"),
+                    Scan::Unknown => {}
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unclear_cases_are_left_to_the_regex() {
+        for (pattern, text) in [
+            (r"\d+", "1٣"),
+            // The regex matches by taking less than possible.
+            ("[a-z]*z", "abz"),
+            ("a(bc)*", "abcb"),
+        ] {
+            assert_eq!(
+                scanner(pattern).unwrap().scan(text),
+                Scan::Unknown,
+                "{pattern}"
+            );
+        }
+        for pattern in [r"a\b", "a*?", "(a|ab)c", "(a*b)*", "é", "a|", "$"] {
+            assert!(scanner(pattern).is_none(), "{pattern}");
+        }
+    }
+}

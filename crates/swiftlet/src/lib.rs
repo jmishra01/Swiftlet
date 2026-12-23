@@ -57,6 +57,7 @@ mod macros;
 pub mod parser;
 pub mod parser_frontends;
 pub mod preclude;
+mod scanner;
 mod transform;
 
 use crate::ast::Ast;

@@ -2,7 +2,7 @@
 //! looking up an entry is indexing into an array.
 
 use crate::grammar::Rule;
-use crate::lexer::{LexerConf, Symbol, TerminalDef};
+use crate::lexer::{LexerConf, Symbol, TerminalDef, Tokenizer};
 use crate::parser::lr::{Action, GoTo, ParseAction, get_last_symbol, unexpected_symbol};
 use indexmap::IndexSet;
 use rustc_hash::FxHashMap;
@@ -30,6 +30,56 @@ pub(crate) enum Cell {
     Conflict,
 }
 
+/// The terminals to look for in a state, in matching order.
+struct Expected {
+    terminals: Vec<(usize, Arc<TerminalDef>)>,
+    /// One row for each byte that the text can continue with, and one for the end of the text.
+    /// The bits of a row tell which terminals can match there.
+    rows: Vec<u64>,
+}
+
+impl Expected {
+    const ROWS: usize = 257;
+
+    fn new(terminals: Vec<(usize, Arc<TerminalDef>)>) -> Self {
+        let words = terminals.len().div_ceil(64);
+        let mut rows = vec![0; Self::ROWS * words];
+        for (index, (_, def)) in terminals.iter().enumerate() {
+            for row in 0..Self::ROWS {
+                if def.can_start_with(u8::try_from(row).ok()) {
+                    rows[row * words + index / 64] |= 1 << (index % 64);
+                }
+            }
+        }
+        Self { terminals, rows }
+    }
+
+    /// Returns the terminals that may match at the current position of `tokenizer`.
+    fn matching(&self, tokenizer: &Tokenizer) -> impl Iterator<Item = &(usize, Arc<TerminalDef>)> {
+        let words = self.terminals.len().div_ceil(64);
+        let bits_of = move |word: usize| {
+            tokenizer.union_next_bytes(|byte| {
+                let row = byte.map_or(Self::ROWS - 1, usize::from);
+                self.rows[row * words + word]
+            })
+        };
+        let mut word = 0;
+        let mut bits = if words > 0 { bits_of(0) } else { 0 };
+        std::iter::from_fn(move || {
+            while bits == 0 {
+                word += 1;
+                if word >= words {
+                    return None;
+                }
+                bits = bits_of(word);
+            }
+            let index = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(&self.terminals[index])
+        })
+    }
+}
+
 pub(crate) struct LrTable {
     /// Terminals by number.
     terminals: Vec<Arc<Symbol>>,
@@ -43,9 +93,11 @@ pub(crate) struct LrTable {
     non_terminals: usize,
     /// Number of the non-terminal that each rule defines.
     origins: Vec<usize>,
-    /// Terminals expected in each state, sorted by priority, then literals before patterns, then
-    /// definition order.
-    expected: Vec<Vec<(usize, Arc<TerminalDef>)>>,
+    /// The different sets of expected terminals, sorted by priority, then literals before
+    /// patterns, then definition order.
+    expected: Vec<Expected>,
+    /// Index into `expected` for each state.
+    expected_in: Vec<usize>,
 }
 
 impl LrTable {
@@ -101,12 +153,21 @@ impl LrTable {
                 conflicts.insert((state, terminal), choices);
             }
         }
-        for terminals in &mut expected {
+        // Many states expect the same terminals.
+        let mut expected_ids: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
+        let mut expected_in = Vec::with_capacity(states);
+        let mut expected_sets = Vec::new();
+        for mut terminals in expected {
             terminals.sort_by(|(_, a): &(usize, Arc<TerminalDef>), (_, b)| {
                 b.priority
                     .cmp(&a.priority)
                     .then_with(|| a.tie_break().cmp(&b.tie_break()))
             });
+            let ids = terminals.iter().map(|(id, _)| *id).collect();
+            expected_in.push(*expected_ids.entry(ids).or_insert_with(|| {
+                expected_sets.push(Expected::new(terminals));
+                expected_sets.len() - 1
+            }));
         }
 
         Self {
@@ -116,7 +177,8 @@ impl LrTable {
             gotos,
             non_terminals,
             origins,
-            expected,
+            expected: expected_sets,
+            expected_in,
         }
     }
 
@@ -133,7 +195,16 @@ impl LrTable {
     /// Returns the terminals to look for in `state`, in matching order. There are none if the
     /// state only waits for a rule that can never be completed.
     pub(crate) fn expected(&self, state: usize) -> &[(usize, Arc<TerminalDef>)] {
-        &self.expected[state]
+        &self.expected[self.expected_in[state]].terminals
+    }
+
+    /// Like `expected`, but leaves out terminals that cannot match what comes next.
+    pub(crate) fn expected_next(
+        &self,
+        state: usize,
+        tokenizer: &Tokenizer,
+    ) -> impl Iterator<Item = &(usize, Arc<TerminalDef>)> {
+        self.expected[self.expected_in[state]].matching(tokenizer)
     }
 
     pub(crate) fn symbol(&self, terminal: usize) -> &Arc<Symbol> {

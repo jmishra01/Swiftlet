@@ -715,3 +715,20 @@ fn earley_handles_columns_of_any_size() {
         }
     }
 }
+
+/// LR parsers keep the terminals that can match in groups of 64.
+#[test]
+fn many_terminals_can_be_expected_at_once() {
+    let words: Vec<String> = (0..150).map(|i| format!("k{i}")).collect();
+    let grammar = format!(
+        "start: (WORD | {})*\nWORD: /[a-z]+/\n%import WS\n%ignore WS",
+        words
+            .iter()
+            .map(|word| format!("{word:?}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    let text = format!("{} abc", words.join(" "));
+    accepts(&grammar, &[(&text, &format!("start({text})"))]);
+    rejects(&grammar, &["k150 k", "-"]);
+}
