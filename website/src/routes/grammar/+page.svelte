@@ -80,6 +80,9 @@
 		border-bottom: 1px solid var(--line);
 		text-align: left;
 	}
+	article :global(td code) {
+		white-space: nowrap;
+	}
 	@media (max-width: 820px) {
 		.columns {
 			grid-template-columns: minmax(0, 1fr);
