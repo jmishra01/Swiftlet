@@ -469,3 +469,36 @@ fn trying_other_tokens_works_in_explicit_mode() {
         .unwrap();
     assert_eq!(show(&ast), "start(a bd)");
 }
+
+#[test]
+fn rule_priority_resolves_ambiguity() {
+    accepts(
+        "start: x | y\nx: \"a\"\ny.5: \"a\"",
+        &[("a", "start(y(a))")],
+    );
+    accepts(
+        "start: x | y\nx.5: \"a\"\ny.2: \"a\"",
+        &[("a", "start(x(a))")],
+    );
+    // The preferred rule can be further down.
+    let ast = parser(
+        "start: x | y\nx: n\ny: m\nn: \"a\"\nm.3: \"a\"",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    )
+    .parse("a")
+    .unwrap();
+    assert_eq!(show(&ast), "start(y(m(a)))");
+}
+
+#[test]
+fn rule_priority_works_in_cyclic_grammars() {
+    let parser = parser(
+        "start: x\nx.2: x x | y | \"a\"\ny.3: x | \"a\"?",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    for text in ["", "a", "aaaaaa"] {
+        parser.parse(text).unwrap();
+    }
+}

@@ -262,6 +262,9 @@ pub struct EarleyParser {
     parser_config: Arc<ParserConfig>,
     /// Cached augmented start rule (`$root -> <start>`); avoids allocation on each `parse()` call.
     start_rule: Arc<Rule>,
+    /// Whether any rule declares a priority. Choosing by priority needs every derivation, so
+    /// grammars without one skip that work.
+    uses_priorities: bool,
 }
 
 impl EarleyParser {
@@ -272,10 +275,16 @@ impl EarleyParser {
             Arc::new(RuleMeta::default()),
             0,
         ));
+        let uses_priorities = parser_frontend
+            .get_parser()
+            .get_all_expansion()
+            .iter()
+            .any(|rule| rule.rule_option.declared_priority() > 0);
         Self {
             parser_frontend,
             parser_config,
             start_rule,
+            uses_priorities,
         }
     }
 
@@ -909,7 +918,7 @@ impl EarleyParser {
         }
 
         if tokenizer.at_end()
-            && let Some(ast) = self.accept(&chart, i - 1)
+            && let Some(ast) = self.accept(&mut chart, i - 1)
         {
             return Ok(ast);
         }
@@ -959,7 +968,7 @@ impl EarleyParser {
             }
 
             if tokenizer.at_end()
-                && let Some(ast) = self.accept(&chart, i)
+                && let Some(ast) = self.accept(&mut chart, i)
             {
                 return Ok(ast);
             }
@@ -969,7 +978,7 @@ impl EarleyParser {
 
     /// Returns whether one derivation per item is enough to build the result.
     fn keeps_one_derivation(&self) -> bool {
-        matches!(self.parser_config.ambiguity, Ambiguity::Resolve)
+        matches!(self.parser_config.ambiguity, Ambiguity::Resolve) && !self.uses_priorities
     }
 
     /// Returns the index of the completed start item in `column`.
@@ -981,10 +990,15 @@ impl EarleyParser {
     }
 
     /// Builds the tree if the start rule is complete in column `col`.
-    fn accept(&self, chart: &[ChartColumn], col: usize) -> Option<Ast> {
+    fn accept(&self, chart: &mut [ChartColumn], col: usize) -> Option<Ast> {
         let item = Self::accepted_item(&chart[col])?;
         match self.parser_config.ambiguity {
-            Ambiguity::Resolve => Some(self.root(self.build_sequence(chart, col, item))),
+            Ambiguity::Resolve => {
+                if self.uses_priorities {
+                    Self::prefer_priorities(chart, col, item);
+                }
+                Some(self.root(self.build_sequence(chart, col, item)))
+            }
             Ambiguity::Explicit => {
                 let mut trees: Vec<Ast> = self
                     .build_all_sequence(chart, col, item)
@@ -995,6 +1009,94 @@ impl EarleyParser {
                     0 => None,
                     1 => trees.pop(),
                     _ => Some(Ast::Tree("_ambiguity".to_string(), trees)),
+                }
+            }
+        }
+    }
+
+    /// Moves the best derivation of every item below `root` to the front, where
+    /// `build_sequence` looks for it.
+    ///
+    /// The best derivation has the highest sum of rule priorities; on a tie the first one found
+    /// stays. Derivations that contain themselves are skipped.
+    fn prefer_priorities(chart: &mut [ChartColumn], col: usize, root: usize) {
+        /// An item being evaluated: the derivation to look at next, and the best one so far.
+        struct Frame {
+            item: (usize, usize),
+            next: usize,
+            best: Option<(usize, usize)>,
+        }
+        let frame = |item| Frame {
+            item,
+            next: 0,
+            best: None,
+        };
+
+        let mut scores: FxHashMap<(usize, usize), usize> = FxHashMap::default();
+        let mut active: FxHashSet<(usize, usize)> = FxHashSet::from_iter([(col, root)]);
+        let mut stack = vec![frame((col, root))];
+
+        while let Some(top) = stack.last_mut() {
+            let (col, index) = top.item;
+            let Some(backpointer) = chart[col].items[index].backpointers.get(top.next) else {
+                // Without a result the item only led back to one being evaluated. It gets no
+                // score, so that it is tried again when reached some other way.
+                if let Some((score, best)) = top.best {
+                    chart[col].items[index].backpointers.swap(0, best);
+                    scores.insert((col, index), score);
+                }
+                active.remove(&(col, index));
+                let failed = top.best.is_none();
+                stack.pop();
+                if failed && let Some(parent) = stack.last_mut() {
+                    parent.next += 1;
+                }
+                continue;
+            };
+
+            let mut score = 0_usize;
+            let mut parts = [None, None];
+            match backpointer {
+                // Leo items only exist when a single derivation is kept.
+                Backpointer::Init | Backpointer::Leo { .. } => {}
+                Backpointer::Scan {
+                    parent_col,
+                    parent_item,
+                    ..
+                } => parts[0] = Some((*parent_col, *parent_item)),
+                Backpointer::Complete {
+                    parent_col,
+                    parent_item,
+                    completer_col,
+                    completer_item,
+                } => {
+                    let rule = &chart[*completer_col].items[*completer_item].rule;
+                    score = rule.rule_option.declared_priority();
+                    parts = [
+                        Some((*parent_col, *parent_item)),
+                        Some((*completer_col, *completer_item)),
+                    ];
+                }
+            }
+
+            let mut missing = None;
+            for part in parts.into_iter().flatten() {
+                match scores.get(&part) {
+                    Some(part_score) => score = score.saturating_add(*part_score),
+                    None => {
+                        missing = Some(part);
+                        break;
+                    }
+                }
+            }
+            match missing {
+                Some(part) if active.insert(part) => stack.push(frame(part)),
+                Some(_) => top.next += 1,
+                None => {
+                    if top.best.is_none_or(|(best, _)| score > best) {
+                        top.best = Some((score, top.next));
+                    }
+                    top.next += 1;
                 }
             }
         }

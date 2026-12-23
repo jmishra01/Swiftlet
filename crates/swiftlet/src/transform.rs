@@ -563,7 +563,7 @@ impl RuleCompiler {
         Ok(vec![vec![self.insert_rules(
             &name,
             alternatives,
-            RuleMeta::new(false, 1, None),
+            RuleMeta::alias(),
         )]])
     }
 
