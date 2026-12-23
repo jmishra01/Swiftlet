@@ -2,7 +2,7 @@
 name = "re-parser"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+rust-version = "1.88"
 description = "A regex pattern parser that builds a typed AST from regex syntax"
 license = "MIT"
 repository = "https://github.com/jmishra01/swiftlet"
