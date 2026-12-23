@@ -103,13 +103,11 @@ class Transformer(ABC):
     def _transform_tree(self, ast):
         """Transform one tree node by visiting and rewriting its children first."""
         children = list(self._transform_children(ast.get_children()))
-        try:
-            f = getattr(self, ast.get_name())
-            return f(children)
-        except AttributeError as e:
-            print("AttributeError: ", e)
+        method = getattr(self, ast.get_name(), None)
+        if method is None:
             ast.set_children(children)
             return ast
+        return method(children)
 
     def _transform_children(self, children):
         """Yield transformed child values for a tree node."""
@@ -139,11 +137,9 @@ class Visitor(ABC):
         """Recursively visit a node and all of its children."""
         if not isinstance(tree, Tree):
             return
-        try:
-            _user_func = tree.get_name()
-            getattr(self, _user_func)(tree)
-        except AttributeError as e:
-            pass
+        method = getattr(self, tree.get_name(), None)
+        if method is not None:
+            method(tree)
         for child in tree.get_children():
             self._visit_tree(child)
 

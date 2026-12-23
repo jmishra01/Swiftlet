@@ -23,6 +23,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Ranges can be used in rules, and their endpoints are literal.
 - Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
 - Python: a panic in the Rust core raises an exception instead of ending the process.
+- Python: an `AttributeError` raised inside a `Transformer` or `Visitor` method is no longer hidden, and rules without a method no longer print a message.
 - Cyclic grammars no longer overflow the stack in explicit mode, and terminals that match nothing no longer loop forever.
 - Building the tree for deeply nested input no longer overflows the stack.
 - Loading time no longer doubles with every optional in a rule.
