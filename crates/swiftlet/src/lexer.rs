@@ -122,9 +122,19 @@ pub struct TerminalDef {
     pub(crate) min_width: usize,
     pub(crate) max_width: usize,
     pub(crate) priority: isize,
+    /// Whether the grammar spells the terminal out as text rather than as a pattern.
+    pub(crate) is_literal: bool,
+    /// Position among the grammar's terminals; the last tie-breaker between equal matches.
+    pub(crate) order: usize,
 }
 
 impl TerminalDef {
+    /// Ranks equally long matches of equal priority, smallest first: literals first, then
+    /// the order of definition.
+    pub(crate) fn tie_break(&self) -> (bool, usize) {
+        (!self.is_literal, self.order)
+    }
+
     /// Creates a literal-string terminal definition.
     pub(crate) fn with_string(name: &str, value: &str, priority: isize) -> Self {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
@@ -136,6 +146,8 @@ impl TerminalDef {
             min_width: value.len(),
             max_width: value.len(),
             priority,
+            is_literal: true,
+            order: 0,
         }
     }
 
@@ -194,6 +206,8 @@ impl TerminalDef {
             min_width,
             max_width,
             priority,
+            is_literal: false,
+            order: 0,
         })
     }
 

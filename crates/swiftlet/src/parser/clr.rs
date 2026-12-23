@@ -185,7 +185,8 @@ pub struct ClrParser {
     goto: GoTo,
     #[allow(dead_code)]
     state_symbol: StateSymbol,
-    /// Terminals expected per state, sorted by priority desc then max_width desc.
+    /// Terminals expected per state, sorted by priority, then literals before
+    /// patterns, then definition order.
     /// Precomputed at construction so `get_lookahead` never re-sorts at parse time.
     state_terminals: FxHashMap<usize, Vec<Arc<Symbol>>>,
 }
@@ -323,7 +324,7 @@ impl ClrParser {
 
     #[inline]
     /// Builds ACTION and GOTO tables from canonical items and transitions.
-    /// Also precomputes per-state terminal lists sorted by priority/max_width so
+    /// Also precomputes per-state terminal lists in matching order so
     /// `get_lookahead` never needs to sort or allocate at parse time.
     fn build_action_and_goto_table(
         &self,
@@ -395,7 +396,7 @@ impl ClrParser {
                 let db = lexer.get_terminal_def(b).unwrap();
                 db.priority
                     .cmp(&da.priority)
-                    .then(db.max_width.cmp(&da.max_width))
+                    .then(da.tie_break().cmp(&db.tie_break()))
             });
             state_terminals.insert(*idx, sorted);
         }
@@ -538,6 +539,7 @@ impl ClrParser {
     /// returning the highest-priority match. When nothing matches, returns the `$END` sentinel if
     /// the input is used up, and otherwise a sentinel that has no action and so fails the parse.
     ///
+    /// Among matches of equal priority the longest wins; the order of the list breaks ties.
     /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
     /// The terminal list is pre-sorted at construction time so no allocation occurs here.
@@ -566,19 +568,34 @@ impl ClrParser {
         }
 
         let mut empty_match = None;
+        let mut best: Option<(isize, TokenMatch)> = None;
         for sym in terminals {
+            let priority = tokenizer
+                .get_terminal_def(sym)
+                .map_or(0, |terminal| terminal.priority);
+            if best.as_ref().is_some_and(|(found, _)| *found > priority) {
+                break;
+            }
             if let Some(lookahead) = tokenizer.peek_token_with_next_symbol(sym)? {
                 if lookahead.token.start() == lookahead.token.end() {
                     empty_match.get_or_insert(lookahead);
                     continue;
                 }
-                #[cfg(feature = "debug")]
-                if self.parser_conf.debug {
-                    println!("lookahead: {:?}", lookahead);
+                if best
+                    .as_ref()
+                    .is_none_or(|(_, found)| lookahead.next_start > found.next_start)
+                {
+                    best = Some((priority, lookahead));
                 }
-                tokenizer.commit_token_match(&lookahead);
-                return Ok(lookahead);
             }
+        }
+        if let Some((_, lookahead)) = best {
+            #[cfg(feature = "debug")]
+            if self.parser_conf.debug {
+                println!("lookahead: {:?}", lookahead);
+            }
+            tokenizer.commit_token_match(&lookahead);
+            return Ok(lookahead);
         }
 
         let sentinel = if tokenizer.at_end() {

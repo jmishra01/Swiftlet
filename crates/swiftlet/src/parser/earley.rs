@@ -895,6 +895,14 @@ impl ParserBackend for EarleyParser {
                         .cmp(&is_empty(b))
                         .then_with(|| b.priority.cmp(&a.priority))
                         .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
+                        .then_with(|| {
+                            let rank = |c: &SymbolTokenState| {
+                                token_iter
+                                    .get_terminal_def(&c.symbol)
+                                    .map(|def| def.tie_break())
+                            };
+                            rank(a).cmp(&rank(b))
+                        })
                 });
             }
 

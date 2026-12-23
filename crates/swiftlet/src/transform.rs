@@ -185,12 +185,14 @@ impl<'a> TerminalCompiler<'a> {
         let mut compiled = Vec::with_capacity(self.terminals.len());
         for (name, term) in self.terminals.clone() {
             let pattern = self.resolve(name)?;
-            compiled.push(Arc::new(TerminalDef::try_with_regex(
+            let mut terminal = TerminalDef::try_with_regex(
                 name,
                 &pattern,
                 RegexFlag::default(),
                 parse_priority(term)?,
-            )?));
+            )?;
+            terminal.is_literal = is_literal(children(term).last().unwrap_or(term));
+            compiled.push(Arc::new(terminal));
         }
         Ok(compiled)
     }
@@ -277,6 +279,13 @@ impl<'a> TerminalCompiler<'a> {
             other => grammar_error(format!("'{other}' cannot be used inside a terminal.")),
         }
     }
+}
+
+/// Returns whether a terminal's definition consists of string literals only.
+fn is_literal(definition: &Ast) -> bool {
+    ["regex", "range", "terminal", "maybe", "op_expansion"]
+        .iter()
+        .all(|kind| definition.iter_trees(kind).next().is_none())
 }
 
 /// Wraps a pattern whose alternation or inline flags would leak into its neighbours.
@@ -580,7 +589,10 @@ impl RuleCompiler {
                             i: true,
                             ..Default::default()
                         };
-                        TerminalDef::try_with_regex(name, &fancy_regex::escape(value), flags, 1)
+                        let pattern = fancy_regex::escape(value);
+                        let mut terminal = TerminalDef::try_with_regex(name, &pattern, flags, 1)?;
+                        terminal.is_literal = true;
+                        Ok(terminal)
                     } else {
                         Ok(TerminalDef::with_string(name, value, 1))
                     }
