@@ -662,3 +662,34 @@ fn long_repetitions_take_linear_time() {
         assert_eq!(words, text);
     }
 }
+
+/// Earley columns are searched while they are small and indexed once they grow.
+#[test]
+fn earley_handles_columns_of_any_size() {
+    for count in 1..=20 {
+        let names: Vec<String> = (0..count)
+            .map(|i| format!("r{}", "x".repeat(i + 1)))
+            .collect();
+        let mut grammar = format!("start: item+\nitem: {}\n", names.join(" | "));
+        for (i, name) in names.iter().enumerate() {
+            // Every rule is reachable twice, and starts with something that can be empty.
+            let next = &names[(i + 1) % count];
+            grammar += &format!("{name}: gap \"<{i}>\" | gap \"(\" {next} \")\"\n");
+        }
+        grammar += "gap: \"-\"?\n";
+        let parser = parser(&grammar, Algorithm::Earley, Ambiguity::Resolve);
+        for (i, name) in names.iter().enumerate() {
+            let next = &names[(i + 1) % count];
+            let ast = parser
+                .parse(&format!("<{i}>-(-<{}>)", (i + 1) % count))
+                .unwrap();
+            assert_eq!(
+                show(&ast),
+                format!(
+                    "start(item({name}(gap() <{i}>)) item({name}(gap(-) ( {next}(gap(-) <{}>) ))))",
+                    (i + 1) % count
+                )
+            );
+        }
+    }
+}
