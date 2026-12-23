@@ -331,7 +331,10 @@ fn check_reports_grammar_problems() {
     let message = build(ambiguous, "start", Algorithm::CLR)
         .unwrap_err()
         .to_string();
-    assert!(message.contains("-> e + e` or shift before"), "{message}");
+    assert!(
+        message.contains("reduce by `e -> e \"+\" e` or shift before \"+\""),
+        "{message}"
+    );
     assert!(build(ambiguous, "start", Algorithm::Earley).is_ok());
 
     // A priority settles this one.

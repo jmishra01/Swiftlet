@@ -5,9 +5,9 @@ use crate::error::{ParseError, SwiftletError};
 use crate::lexer::TokenMatch;
 use crate::{
     ParserConfig,
-    ast::{Ast, drop_all},
+    ast::{ALIAS_SEPARATOR, Ast, drop_all},
     grammar::{Rule, RuleMeta},
-    lexer::{Symbol, Token, Tokenizer},
+    lexer::{Pattern, Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
@@ -29,17 +29,6 @@ pub(crate) enum ParseAction {
     Shift(usize),
     Reduce(usize),
     Accepted,
-}
-
-impl ParseAction {
-    /// Returns action kind label.
-    fn name(&self) -> &'static str {
-        match self {
-            ParseAction::Shift(_) => "Shift",
-            ParseAction::Reduce(_) => "Reduce",
-            ParseAction::Accepted => "Accepted",
-        }
-    }
 }
 
 /// Returns special end-of-input terminal symbol.
@@ -135,77 +124,142 @@ impl LrParser {
         }
     }
 
-    /// Resolves a parser action from a possible conflict set using priorities.
-    fn get_next_action<'a>(
-        &self,
-        lr_table: &'a IndexSet<ParseAction>,
-    ) -> Result<&'a ParseAction, SwiftletError> {
-        if lr_table.len() == 1 {
-            return Ok(lr_table.first().unwrap());
+    /// Picks the action to take, or `None` for a conflict: priorities only settle a choice between
+    /// reductions, and only if they all differ.
+    fn get_next_action<'a>(&self, actions: &'a IndexSet<ParseAction>) -> Option<&'a ParseAction> {
+        if actions.len() == 1 {
+            return actions.first();
         }
-        let conflict_label = || {
-            lr_table
-                .iter()
-                .map(|x| x.name())
-                .collect::<Vec<_>>()
-                .join("-")
-        };
-        let mut best_action = None;
-        let mut best_priority = 0usize;
-
-        for action in lr_table.iter() {
-            let priority = match action {
-                ParseAction::Reduce(n) => {
-                    self.rules.get(*n).map(|rule| rule.rule_option.priority())
-                }
-                ParseAction::Accepted => self.rules.first().map(|rule| rule.rule_option.priority()),
-                ParseAction::Shift(_) => None,
+        let mut choices = Vec::with_capacity(actions.len());
+        for action in actions {
+            let rule = match action {
+                ParseAction::Reduce(rule) => *rule,
+                ParseAction::Accepted => 0,
+                ParseAction::Shift(_) => return None,
             };
-
-            let Some(priority) = priority else {
-                return Err(ParseError::Conflict {
-                    description: format!("Shift-Reduce conflict [{}]", conflict_label()),
-                }
-                .into());
-            };
-
-            for other in lr_table.iter() {
-                if std::ptr::eq(action, other) {
-                    continue;
-                }
-
-                let other_priority = match other {
-                    ParseAction::Reduce(n) => {
-                        self.rules.get(*n).map(|rule| rule.rule_option.priority())
-                    }
-                    ParseAction::Accepted => {
-                        self.rules.first().map(|rule| rule.rule_option.priority())
-                    }
-                    ParseAction::Shift(_) => None,
-                };
-
-                if other_priority == Some(priority) {
-                    return Err(ParseError::Conflict {
-                        description: format!("Shift-Reduce conflict [{}]", conflict_label()),
-                    }
-                    .into());
-                }
-            }
-
-            if best_action.is_none() || priority > best_priority {
-                best_action = Some(action);
-                best_priority = priority;
-            }
+            choices.push((self.rules[rule].rule_option.priority(), action));
         }
+        choices.sort_by_key(|(priority, _)| *priority);
+        if choices.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
+        choices.pop().map(|(_, action)| action)
+    }
 
-        if let Some(best_action) = best_action {
-            Ok(best_action)
+    /// Describes the conflict between `actions` when `terminal` comes next.
+    fn conflict(&self, terminal: &Arc<Symbol>, actions: &IndexSet<ParseAction>) -> SwiftletError {
+        let mut choices: Vec<String> = actions
+            .iter()
+            .map(|action| match action {
+                ParseAction::Reduce(rule) => format!("reduce by {}", self.rule_text(*rule)),
+                ParseAction::Shift(_) => "shift".to_string(),
+                ParseAction::Accepted => "accept".to_string(),
+            })
+            .collect();
+        choices.sort();
+        let place = if *terminal == get_last_symbol() {
+            "at the end of the text".to_string()
         } else {
-            Err(ParseError::Conflict {
-                description: format!("unresolved conflict [{}]", conflict_label()),
-            }
-            .into())
+            format!("before {}", self.symbol_text(terminal))
+        };
+        ParseError::Conflict {
+            description: format!("{} {place}", choices.join(" or ")),
         }
+        .into()
+    }
+
+    /// Writes a rule the way the grammar does. A generated rule is named by where it is used.
+    fn rule_text(&self, index: usize) -> String {
+        let rule = &self.rules[index];
+        let expansion = self.expansion_text(&rule.expansion);
+        let mut origin = &rule.origin;
+        let mut is_whole_rule = true;
+        while self.is_helper(origin) {
+            let Some(user) = self
+                .rules
+                .iter()
+                .find(|rule| rule.origin != *origin && rule.expansion.contains(origin))
+            else {
+                break;
+            };
+            is_whole_rule &= user.expansion.len() == 1 && !self.is_repetition(origin);
+            origin = &user.origin;
+        }
+        let origin = self.symbol_text(origin);
+        if is_whole_rule {
+            format!("`{origin} -> {expansion}`")
+        } else {
+            format!("`{expansion}` in `{origin}`")
+        }
+    }
+
+    fn expansion_text(&self, expansion: &[Arc<Symbol>]) -> String {
+        if expansion.is_empty() {
+            return "(nothing)".to_string();
+        }
+        let symbols: Vec<String> = expansion.iter().map(|sym| self.symbol_text(sym)).collect();
+        symbols.join(" ")
+    }
+
+    /// Writes a symbol the way the grammar does, instead of by a generated name.
+    fn symbol_text(&self, symbol: &Arc<Symbol>) -> String {
+        /// Longer choices would bury the rest of the message.
+        const MAX_CHOICES: usize = 4;
+
+        if symbol.is_terminal() {
+            let terminal = self.parser_frontend.get_lexer().get_terminal_def(symbol);
+            return match terminal.map(Arc::as_ref) {
+                Some(TerminalDef {
+                    pattern: Pattern::PatternStr(text),
+                    ..
+                }) => format!("{text:?}"),
+                Some(terminal) if symbol.as_str().starts_with("__PATTERN__") => {
+                    format!("/{}/", terminal.value)
+                }
+                _ => symbol.as_str().to_string(),
+            };
+        }
+        if !self.is_helper(symbol) {
+            let name = symbol.as_str();
+            return name
+                .split(ALIAS_SEPARATOR)
+                .next()
+                .unwrap_or(name)
+                .to_string();
+        }
+        let choices: Vec<&Arc<Rule>> = self
+            .rules
+            .iter()
+            .filter(|rule| rule.origin == *symbol)
+            .filter(|rule| rule.expansion.first().is_none_or(|first| first != symbol))
+            .collect();
+        let repeat = if self.is_repetition(symbol) { "+" } else { "" };
+        match choices.as_slice() {
+            [rule] if rule.len() == 1 => {
+                format!("{}{repeat}", self.symbol_text(&rule.expansion[0]))
+            }
+            choices if choices.len() > MAX_CHOICES => format!("(…){repeat}"),
+            choices => {
+                let choices: Vec<String> = choices
+                    .iter()
+                    .map(|rule| self.expansion_text(&rule.expansion))
+                    .collect();
+                format!("({}){repeat}", choices.join(" | "))
+            }
+        }
+    }
+
+    fn is_helper(&self, symbol: &Arc<Symbol>) -> bool {
+        self.rules
+            .iter()
+            .any(|rule| rule.origin == *symbol && rule.rule_option.is_helper())
+    }
+
+    /// Returns whether a helper stands for `x+`, which refers to itself.
+    fn is_repetition(&self, symbol: &Arc<Symbol>) -> bool {
+        self.rules.iter().any(|rule| {
+            rule.origin == *symbol && rule.expansion.first().is_some_and(|sym| sym == symbol)
+        })
     }
 
     #[inline]
@@ -343,24 +397,12 @@ impl ParserBackend for LrParser {
         let conflict = self
             .action
             .iter()
-            .filter(|(_, actions)| self.get_next_action(actions).is_err())
+            .filter(|(_, actions)| self.get_next_action(actions).is_none())
             .min_by_key(|((state, terminal), _)| (*state, terminal.as_str()));
-        let Some(((_, terminal), actions)) = conflict else {
-            return Ok(());
-        };
-        let mut choices: Vec<String> = actions
-            .iter()
-            .map(|action| match action {
-                ParseAction::Reduce(rule) => format!("reduce by `{}`", self.rules[*rule]),
-                ParseAction::Shift(_) => "shift".to_string(),
-                ParseAction::Accepted => "accept".to_string(),
-            })
-            .collect();
-        choices.sort();
-        Err(ParseError::Conflict {
-            description: format!("{} before {}", choices.join(" or "), terminal.as_str()),
+        match conflict {
+            Some(((_, terminal), actions)) => Err(self.conflict(terminal, actions)),
+            None => Ok(()),
         }
-        .into())
     }
 
     /// Drives the shift/reduce loop to completion, returning the root [`Ast`] node.
@@ -564,10 +606,10 @@ impl LrParser {
         while *steps <= max_steps {
             *steps += 1;
             let state = stacks.state(stack);
-            let Some(Ok(action)) = self
+            let Some(action) = self
                 .action
                 .get(&(state, terminal.clone()))
-                .map(|actions| self.get_next_action(actions))
+                .and_then(|actions| self.get_next_action(actions))
             else {
                 return Advance::Failed;
             };
@@ -612,7 +654,7 @@ impl LrParser {
                 }
                 // Check SR & RR conflict
                 match self.get_next_action(lr_table) {
-                    Ok(action) => match action {
+                    Some(action) => match action {
                         ParseAction::Accepted => break,
                         ParseAction::Shift(pos) => {
                             stack_states.push(*pos);
@@ -626,9 +668,7 @@ impl LrParser {
                             self.reduce_action(*pos, &mut stack_states, &mut stack_symbols)?;
                         }
                     },
-                    Err(message) => {
-                        return Err(message);
-                    }
+                    None => return Err(self.conflict(&lookahead.token.terminal, lr_table)),
                 }
             } else {
                 let (line, column) = tokenizer.get_line_column();

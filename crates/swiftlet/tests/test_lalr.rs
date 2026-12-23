@@ -26,7 +26,7 @@ fn merged_states_can_conflict() {
     let lalr = parser(NOT_LALR, Algorithm::LALR);
     let message = lalr.check().unwrap_err().to_string();
     assert!(
-        message.contains("reduce by `x -> C` or reduce by `y -> C`"),
+        message.contains("reduce by `x -> \"c\"` or reduce by `y -> \"c\"`"),
         "{message}"
     );
     assert!(matches!(
@@ -58,5 +58,52 @@ fn ambiguous_grammars_conflict() {
     assert!(lalr.check().is_err());
     // Text that avoids the conflict still parses.
     assert!(lalr.parse("1+1").is_ok());
-    assert!(lalr.parse("1+1+1").is_err());
+    let message = lalr.parse("1+1+1").unwrap_err().to_string();
+    assert!(
+        message.contains("reduce by `e -> e \"+\" e` or shift before \"+\""),
+        "{message}"
+    );
+}
+
+#[test]
+fn conflicts_at_the_end_of_the_text_say_so() {
+    let lalr = parser("start: x | y\nx: \"a\"\ny: \"a\"", Algorithm::LALR);
+    let message = lalr.parse("a").unwrap_err().to_string();
+    assert!(message.contains("at the end of the text"), "{message}");
+}
+
+/// Rules and terminals that Swiftlet generates have names that the grammar does not contain.
+#[test]
+fn conflicts_are_written_like_the_grammar() {
+    for (grammar, expected) in [
+        (
+            "start: x+ x+\nx: \"_a\"",
+            "Parser conflict: reduce by `x+ x` in `start` or reduce by `x` in `start` before \"_a\"",
+        ),
+        (
+            "start: (x | y) \"b\"\nx: /a/\ny: /a/",
+            "reduce by `x -> /a/` or reduce by `y -> /a/` before \"b\"",
+        ),
+        (
+            "start: \"c\" (e | \"b\") \"d\"\ne: e (\"+\" | \"-\") e -> op | \"1\"",
+            "reduce by `op -> e (\"+\" | \"-\") e` or shift before",
+        ),
+        (
+            "start: \"a\"+ \"b\"? x \"c\"\nx: \"b\"?",
+            "reduce by `x -> \"b\"` or reduce by `x -> (nothing)` before \"c\"",
+        ),
+        (
+            "start: \"c\"? (start \"+\" start | \"1\")",
+            "reduce by `start -> \"c\" (start \"+\" start | \"1\")` or reduce by",
+        ),
+    ] {
+        let message = match parser(grammar, Algorithm::LALR).check() {
+            Ok(()) => panic!("no conflict:\n{grammar}"),
+            Err(error) => error.to_string(),
+        };
+        assert!(message.contains(expected), "{message}\n{grammar}");
+        for generated in ["_expr", "__", "@"] {
+            assert!(!message.contains(generated), "{message}\n{grammar}");
+        }
+    }
 }

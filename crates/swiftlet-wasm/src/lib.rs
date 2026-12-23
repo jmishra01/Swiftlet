@@ -230,9 +230,9 @@ fn failure(error: SwiftletError, text: &str, offsets: &[usize]) -> Failure {
             }
         }
         // Conflicts and missing rules only show up here, but the grammar is what needs fixing.
-        SwiftletError::Parse(ParseError::Conflict { description }) => {
-            grammar_failure(format!("Parser conflict: {description}"))
-        }
+        SwiftletError::Parse(ParseError::Conflict { description }) => grammar_failure(format!(
+            "The grammar has a conflict: {description}. Earley can parse this grammar as it is."
+        )),
         SwiftletError::Parse(ParseError::RuleNotFound(rule)) => {
             grammar_failure(format!("The grammar has no rule named \"{rule}\""))
         }
@@ -303,6 +303,20 @@ mod tests {
 
             let unfinished = run(GRAMMAR, "1 + ", "start", algorithm.clone(), false).unwrap_err();
             assert!(unfinished.message.contains("ended before"));
+        }
+    }
+
+    #[test]
+    fn conflicts_name_the_rule_and_the_token() {
+        let grammar = "start: expr\nexpr: expr \"-\" expr | INT\n%import INT";
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let error = run(grammar, "1-2-3", "start", algorithm, false).unwrap_err();
+            assert_eq!(error.source, Source::Grammar);
+            assert_eq!(
+                error.message,
+                "The grammar has a conflict: reduce by `expr -> expr \"-\" expr` or shift before \"-\". \
+                 Earley can parse this grammar as it is."
+            );
         }
     }
 
