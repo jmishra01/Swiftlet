@@ -99,7 +99,6 @@ impl GrammarRuntime {
     }
 
     /// Returns a reference to the lexer configuration (avoids Arc clone at call site).
-    #[allow(dead_code)]
     pub(crate) fn get_lexer(&self) -> &Arc<LexerConf> {
         &self.lexer
     }

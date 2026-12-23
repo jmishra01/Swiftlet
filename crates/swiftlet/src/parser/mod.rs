@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 pub mod clr;
 pub mod earley;
+mod earley_chart;
 pub mod lalr;
 mod lr;
 mod lr_table;

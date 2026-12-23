@@ -1,0 +1,656 @@
+//! The chart of the Earley parser. Symbols and rules are numbered, and items refer to each other
+//! by position, so that completing an item needs no search.
+
+use crate::grammar::Rule;
+use crate::lexer::{LexerConf, Symbol, TerminalDef, Token};
+#[cfg(any(feature = "debug", test))]
+use crate::parser::utils::dot_state;
+use rustc_hash::FxHashMap;
+use std::ops::{Index, IndexMut};
+use std::sync::Arc;
+
+/// Marks a missing item or entry.
+const NONE: u32 = u32::MAX;
+
+/// Most columns are so small that searching them is faster than filling a hash table.
+const SMALL: usize = 8;
+
+/// What comes after the dot of an item.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    /// Nothing, the rule is complete.
+    Complete,
+    NonTerminal(u32),
+    Terminal(u32),
+}
+
+/// The rules of a grammar, with a number for every place that a dot can be in.
+///
+/// The places in one rule have consecutive numbers, so moving the dot is adding one.
+pub(crate) struct DottedRules {
+    steps: Vec<Step>,
+    /// Index in `rules` of the rule that each place belongs to.
+    rule_of: Vec<u32>,
+    rules: Vec<Arc<Rule>>,
+    /// Places at the start of the rules of each non-terminal.
+    starts: Vec<Vec<u32>>,
+    /// Terminals with their definition, if they have one.
+    terminals: Vec<(Arc<Symbol>, Option<Arc<TerminalDef>>)>,
+}
+
+impl DottedRules {
+    /// Numbers `rules`, where `root` comes first.
+    pub(crate) fn new<'r>(
+        root: &'r Arc<Rule>,
+        rules: impl IntoIterator<Item = &'r Arc<Rule>>,
+        lexer: &LexerConf,
+    ) -> Self {
+        let mut dotted = Self {
+            steps: Vec::new(),
+            rule_of: Vec::new(),
+            rules: Vec::new(),
+            starts: Vec::new(),
+            terminals: Vec::new(),
+        };
+        let mut ids: FxHashMap<&'r Arc<Symbol>, Step> = FxHashMap::default();
+        for rule in std::iter::once(root).chain(rules) {
+            let Step::NonTerminal(origin) = dotted.number(&mut ids, &rule.origin, lexer) else {
+                continue;
+            };
+            // Listing a rule twice does not make a text ambiguous.
+            let known = &dotted.starts[origin as usize];
+            if known.iter().any(|&at| Arc::ptr_eq(dotted.rule(at), rule)) {
+                continue;
+            }
+            dotted.starts[origin as usize].push(to_id(dotted.steps.len()));
+            for symbol in &rule.expansion {
+                let step = dotted.number(&mut ids, symbol, lexer);
+                dotted.steps.push(step);
+            }
+            dotted.steps.push(Step::Complete);
+            let id = to_id(dotted.rules.len());
+            dotted.rule_of.resize(dotted.steps.len(), id);
+            dotted.rules.push(rule.clone());
+        }
+        dotted
+    }
+
+    fn number<'r>(
+        &mut self,
+        ids: &mut FxHashMap<&'r Arc<Symbol>, Step>,
+        symbol: &'r Arc<Symbol>,
+        lexer: &LexerConf,
+    ) -> Step {
+        *ids.entry(symbol).or_insert_with(|| {
+            if symbol.is_terminal() {
+                let def = lexer.get_terminal_def(symbol).cloned();
+                self.terminals.push((symbol.clone(), def));
+                Step::Terminal(to_id(self.terminals.len() - 1))
+            } else {
+                self.starts.push(Vec::new());
+                Step::NonTerminal(to_id(self.starts.len() - 1))
+            }
+        })
+    }
+
+    pub(crate) fn step(&self, place: u32) -> Step {
+        self.steps[place as usize]
+    }
+
+    /// Returns the rule that `place` belongs to.
+    pub(crate) fn rule(&self, place: u32) -> &Arc<Rule> {
+        &self.rules[self.rule_of[place as usize] as usize]
+    }
+
+    pub(crate) fn terminal(&self, id: u32) -> &(Arc<Symbol>, Option<Arc<TerminalDef>>) {
+        &self.terminals[id as usize]
+    }
+
+    /// Describes `place` as its rule with a dot.
+    #[cfg(any(feature = "debug", test))]
+    pub(crate) fn describe(&self, place: u32) -> String {
+        let dot = self.steps[..place as usize]
+            .iter()
+            .rev()
+            .take_while(|step| **step != Step::Complete)
+            .count();
+        let (rule, before_dot, after_dot) = dot_state(self.rule(place), dot);
+        format!("{rule} -> {before_dot} ● {after_dot}")
+    }
+}
+
+fn to_id(index: usize) -> u32 {
+    u32::try_from(index)
+        .ok()
+        .filter(|id| *id != NONE)
+        .expect("too many Earley items")
+}
+
+/// A growing list in blocks of a fixed size.
+///
+/// A `Vec` would have to move everything each time it runs full. It would also be one large
+/// allocation, and macOS holds on to many of those after they are freed.
+pub(crate) struct Blocks<T> {
+    /// All blocks but the last one are full.
+    blocks: Vec<Vec<T>>,
+}
+
+impl<T> Blocks<T> {
+    const SIZE: usize = 1024;
+
+    fn new() -> Self {
+        Self {
+            blocks: vec![Vec::new()],
+        }
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        let last = self.blocks.len() - 1;
+        last * Self::SIZE + self.blocks[last].len()
+    }
+
+    fn push(&mut self, value: T) {
+        let last = self.blocks.len() - 1;
+        if self.blocks[last].len() < Self::SIZE {
+            self.blocks[last].push(value);
+        } else {
+            let mut block = Vec::with_capacity(Self::SIZE);
+            block.push(value);
+            self.blocks.push(block);
+        }
+    }
+}
+
+impl<T> Index<u32> for Blocks<T> {
+    type Output = T;
+
+    fn index(&self, index: u32) -> &T {
+        let index = index as usize;
+        &self.blocks[index / Self::SIZE][index % Self::SIZE]
+    }
+}
+
+impl<T> IndexMut<u32> for Blocks<T> {
+    fn index_mut(&mut self, index: u32) -> &mut T {
+        let index = index as usize;
+        &mut self.blocks[index / Self::SIZE][index % Self::SIZE]
+    }
+}
+
+/// Records how an item is derived; used to build the tree after parsing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum Backpointer {
+    /// Start or prediction item (dot = 0).
+    Init,
+    /// Produced by scanning a terminal in the item `parent`.
+    Scan { parent: u32, token: Arc<Token> },
+    /// Produced by completing the non-terminal that `parent` waits for with the item `completer`.
+    Complete { parent: u32, completer: u32 },
+    /// Produced by a Leo transition: a deterministic right-recursive completion chain was
+    /// collapsed into a single step. The skipped items are found again while building the tree,
+    /// starting from the transition of `entry`. `completer` is at the bottom of the chain.
+    Leo { entry: u32, completer: u32 },
+}
+
+/// A rule with a dot that marks how much of it has been matched.
+#[derive(Clone, Debug)]
+pub(crate) struct Item {
+    /// The rule and its dot; see `DottedRules`.
+    pub(crate) place: u32,
+    /// Entry for the rule's origin in the column where the item starts. This stands for that
+    /// column, and leads to the items that wait for this one.
+    pub(crate) entry: u32,
+    /// Next item in the `List` that this item is in.
+    next: u32,
+    /// The first derivation. Any others are in `Chart::more`.
+    pub(crate) backpointer: Backpointer,
+}
+
+impl Item {
+    /// Returns the item with the dot moved over one symbol.
+    fn advance(&self, backpointer: Backpointer) -> Self {
+        Self {
+            place: self.place + 1,
+            entry: self.entry,
+            next: NONE,
+            backpointer,
+        }
+    }
+}
+
+/// Items linked through `Item::next`. An item is in at most one list: it either waits for a
+/// non-terminal or is complete.
+#[derive(Clone, Copy)]
+struct List {
+    first: u32,
+    last: u32,
+}
+
+impl List {
+    const EMPTY: Self = Self {
+        first: NONE,
+        last: NONE,
+    };
+
+    fn push(&mut self, items: &mut Blocks<Item>, item: u32) {
+        if self.first == NONE {
+            self.first = item;
+        } else {
+            items[self.last].next = item;
+        }
+        self.last = item;
+    }
+
+    /// Returns the item after `item`, up to the end that the list had when it was copied.
+    fn after(&self, items: &Blocks<Item>, item: u32) -> u32 {
+        if item == self.last {
+            NONE
+        } else {
+            items[item].next
+        }
+    }
+}
+
+/// What a column knows about one non-terminal.
+struct Entry {
+    non_terminal: u32,
+    /// Items waiting for the non-terminal.
+    waiting: List,
+    /// Completed items that matched nothing in this column. Items that start waiting for one
+    /// later still have to be advanced over it.
+    empty: List,
+    /// Whether its rules were added already, which is only needed once per column.
+    predicted: bool,
+    leo: Leo,
+}
+
+/// A memoized Leo transition.
+#[derive(Clone, Copy)]
+enum Leo {
+    /// Not looked up yet, or there is none.
+    Unknown,
+    /// Part of the chain that is being followed.
+    Visiting,
+    Known(LeoItem),
+}
+
+/// `top_*` identifies the single item added to the chart when a completion uses the transition
+/// (the topmost item of the collapsed right-recursive chain). `penult` is this level's item
+/// `[B -> β.A, k]`, which is needed to rebuild the skipped derivation. Every transition in one
+/// chain shares the same `top_*`.
+#[derive(Clone, Copy)]
+struct LeoItem {
+    top_place: u32,
+    top_entry: u32,
+    penult: u32,
+}
+
+/// All items found so far. Columns are filled one after the other, so each one is a range of
+/// `items` and of `entries`, and only the last one can grow.
+pub(crate) struct Chart<'g> {
+    rules: &'g DottedRules,
+    /// Keep only the first derivation of each item.
+    resolve: bool,
+    pub(crate) items: Blocks<Item>,
+    entries: Blocks<Entry>,
+    /// Further derivations of the items that have several.
+    more: FxHashMap<u32, Vec<Backpointer>>,
+    /// Where the last column starts in `items` and in `entries`.
+    first_item: u32,
+    first_entry: u32,
+    /// The latest entry of each non-terminal, which may be in an earlier column.
+    latest: Vec<u32>,
+    /// Items of the last column by place and entry, without the predicted ones. Those cannot be
+    /// found twice, since the rules of a non-terminal are only added once per column.
+    advanced: Vec<((u32, u32), u32)>,
+    /// The same as `advanced`, if that has more than `SMALL` items.
+    index: FxHashMap<(u32, u32), u32>,
+}
+
+impl<'g> Chart<'g> {
+    /// Creates a chart with the start item in its first column.
+    pub(crate) fn new(rules: &'g DottedRules, resolve: bool) -> Self {
+        let mut chart = Self {
+            rules,
+            resolve,
+            items: Blocks::new(),
+            entries: Blocks::new(),
+            more: FxHashMap::default(),
+            first_item: 0,
+            first_entry: 0,
+            latest: vec![NONE; rules.starts.len()],
+            advanced: Vec::new(),
+            index: FxHashMap::default(),
+        };
+        let entry = chart.entry(0);
+        chart.predict(entry);
+        chart
+    }
+
+    /// Ends the last column and starts a new one.
+    pub(crate) fn start_column(&mut self) {
+        self.first_item = to_id(self.items.len());
+        self.first_entry = to_id(self.entries.len());
+        // Clearing takes time for the whole capacity, which one large column can blow up.
+        if self.index.capacity() > 16 * self.index.len().max(SMALL) {
+            self.index = FxHashMap::default();
+        } else {
+            self.index.clear();
+        }
+        self.advanced.clear();
+    }
+
+    /// Returns the first item of the last column.
+    pub(crate) fn column_start(&self) -> u32 {
+        self.first_item
+    }
+
+    /// Returns the number of items, which is also the number that the next one gets.
+    pub(crate) fn end(&self) -> u32 {
+        to_id(self.items.len())
+    }
+
+    /// Returns the items of the last column.
+    pub(crate) fn column(&self) -> impl Iterator<Item = u32> + use<> {
+        self.first_item..self.end()
+    }
+
+    /// Returns the entry for `non_terminal` in the last column, adding it if there is none.
+    pub(crate) fn entry(&mut self, non_terminal: u32) -> u32 {
+        let latest = self.latest[non_terminal as usize];
+        if latest != NONE && latest >= self.first_entry {
+            return latest;
+        }
+        let entry = to_id(self.entries.len());
+        self.entries.push(Entry {
+            non_terminal,
+            waiting: List::EMPTY,
+            empty: List::EMPTY,
+            predicted: false,
+            leo: Leo::Unknown,
+        });
+        self.latest[non_terminal as usize] = entry;
+        entry
+    }
+
+    /// Prediction: adds the rules of the non-terminal of `entry` to the last column, once.
+    pub(crate) fn predict(&mut self, entry: u32) {
+        let known = &mut self.entries[entry];
+        if std::mem::replace(&mut known.predicted, true) {
+            return;
+        }
+        let rules = self.rules;
+        for &place in &rules.starts[known.non_terminal as usize] {
+            self.push(Item {
+                place,
+                entry,
+                next: NONE,
+                backpointer: Backpointer::Init,
+            });
+        }
+    }
+
+    /// Adds a new item to the last column.
+    fn push(&mut self, item: Item) -> u32 {
+        let id = to_id(self.items.len());
+        let step = self.rules.step(item.place);
+        self.items.push(item);
+        if let Step::NonTerminal(symbol) = step {
+            let entry = self.entry(symbol);
+            self.entries[entry].waiting.push(&mut self.items, id);
+        }
+        id
+    }
+
+    /// Adds `item`, whose dot is not at the start, to the last column.
+    ///
+    /// If it is there already, the first derivation wins in resolve mode. Otherwise the new one
+    /// is kept as well.
+    pub(crate) fn insert(&mut self, item: Item) {
+        let key = (item.place, item.entry);
+        let existing = if self.advanced.len() > SMALL {
+            self.index.get(&key).copied()
+        } else {
+            let known = self.advanced.iter().find(|(other, _)| *other == key);
+            known.map(|(_, id)| *id)
+        };
+        if let Some(existing) = existing {
+            if !self.resolve {
+                self.add_derivation(existing, item.backpointer);
+            }
+            return;
+        }
+
+        let id = self.push(item);
+        self.advanced.push((key, id));
+        if self.advanced.len() == SMALL + 1 {
+            self.index.extend(self.advanced.iter().copied());
+        } else if self.advanced.len() > SMALL {
+            self.index.insert(key, id);
+        }
+    }
+
+    fn add_derivation(&mut self, item: u32, backpointer: Backpointer) {
+        // Only an empty completion can be found twice: see `Entry::empty`.
+        let is_empty = matches!(
+            backpointer,
+            Backpointer::Complete { completer, .. } if self.starts_here(completer)
+        );
+        if !is_empty || !self.derivations(item).any(|other| *other == backpointer) {
+            self.more.entry(item).or_default().push(backpointer);
+        }
+    }
+
+    /// Returns whether `item` starts in the last column.
+    fn starts_here(&self, item: u32) -> bool {
+        self.items[item].entry >= self.first_entry
+    }
+
+    /// Returns all derivations of `item`.
+    pub(crate) fn derivations(
+        &self,
+        item: u32,
+    ) -> impl DoubleEndedIterator<Item = &Backpointer> + '_ {
+        let more = self.more.get(&item).map_or(&[][..], Vec::as_slice);
+        std::iter::once(&self.items[item].backpointer).chain(more)
+    }
+
+    pub(crate) fn derivation(&self, item: u32, index: usize) -> Option<&Backpointer> {
+        match index {
+            0 => Some(&self.items[item].backpointer),
+            _ => self.more.get(&item)?.get(index - 1),
+        }
+    }
+
+    /// Makes the derivation at `index` the first one.
+    pub(crate) fn prefer(&mut self, item: u32, index: usize) {
+        if index > 0
+            && let Some(more) = self.more.get_mut(&item)
+        {
+            let first = &mut self.items[item].backpointer;
+            std::mem::swap(first, &mut more[index - 1]);
+        }
+    }
+
+    /// Completion: advances all items that wait for the non-terminal completed by `completer`,
+    /// an item of the last column.
+    pub(crate) fn complete(&mut self, completer: u32, use_leo: bool) {
+        let entry = self.items[completer].entry;
+        let is_empty = self.starts_here(completer);
+
+        // When a deterministic right-recursive chain exists, jump straight to its topmost item
+        // instead of walking through all completions. This would lose derivations in explicit
+        // mode, and needs the columns of the chain to be finished.
+        if use_leo
+            && self.resolve
+            && !is_empty
+            && let Some(leo) = self.find_leo(entry)
+        {
+            self.insert(Item {
+                place: leo.top_place,
+                entry: leo.top_entry,
+                next: NONE,
+                backpointer: Backpointer::Leo { entry, completer },
+            });
+            return;
+        }
+
+        if is_empty {
+            let known = &mut self.entries[entry];
+            known.empty.push(&mut self.items, completer);
+        }
+        // This is a copy, so it does not include items that are added on the way.
+        let waiting = self.entries[entry].waiting;
+        let mut parent = waiting.first;
+        while parent != NONE {
+            let backpointer = Backpointer::Complete { parent, completer };
+            self.insert(self.items[parent].advance(backpointer));
+            parent = waiting.after(&self.items, parent);
+        }
+    }
+
+    /// Advances `parent`, which waits for the non-terminal of `entry`, over completions that
+    /// matched nothing and were processed before the item was added.
+    pub(crate) fn skip_empty(&mut self, parent: u32, entry: u32) {
+        let empty = self.entries[entry].empty;
+        let mut completer = empty.first;
+        while completer != NONE {
+            let backpointer = Backpointer::Complete { parent, completer };
+            self.insert(self.items[parent].advance(backpointer));
+            completer = empty.after(&self.items, completer);
+        }
+    }
+
+    /// Returns `parent` advanced over `token`.
+    pub(crate) fn scan(&self, parent: u32, token: Arc<Token>) -> Item {
+        self.items[parent].advance(Backpointer::Scan { parent, token })
+    }
+
+    /// Finds the Leo transition for `entry`. One exists only for a *deterministic right
+    /// recursion*: at each level there must be exactly one item waiting on the non-terminal, and
+    /// that must be the last symbol of its rule, so that advancing completes it.
+    ///
+    /// Every level walked shares the same topmost item, so the whole chain is memoized in one
+    /// pass, which takes linear time in total.
+    fn find_leo(&mut self, entry: u32) -> Option<LeoItem> {
+        let mut path: Vec<(u32, u32)> = Vec::new();
+        let mut current = entry;
+        let inherited = loop {
+            let known = &mut self.entries[current];
+            match known.leo {
+                Leo::Known(leo) if path.is_empty() => return Some(leo),
+                Leo::Known(leo) => break Some((leo.top_place, leo.top_entry)),
+                // The rules lead back here without matching anything, so the chain ends.
+                Leo::Visiting => break None,
+                Leo::Unknown => {}
+            }
+            let penult = known.waiting.first;
+            if penult == NONE || penult != known.waiting.last {
+                break None;
+            }
+            let item = &self.items[penult];
+            if self.rules.step(item.place + 1) != Step::Complete {
+                break None;
+            }
+            known.leo = Leo::Visiting;
+            path.push((current, penult));
+            current = item.entry;
+        };
+
+        let &(_, last) = path.last()?;
+        let (top_place, top_entry) = inherited.unwrap_or_else(|| {
+            let item = &self.items[last];
+            (item.place + 1, item.entry)
+        });
+        for &(entry, penult) in &path {
+            self.entries[entry].leo = Leo::Known(LeoItem {
+                top_place,
+                top_entry,
+                penult,
+            });
+        }
+        Some(LeoItem {
+            top_place,
+            top_entry,
+            penult: path[0].1,
+        })
+    }
+
+    /// Collects the items that the Leo transition of `entry` skipped, from the bottom up.
+    pub(crate) fn leo_chain(&self, entry: u32) -> Vec<u32> {
+        let mut chain = Vec::new();
+        let mut next = entry;
+        while let Leo::Known(leo) = self.entries[next].leo {
+            chain.push(leo.penult);
+            next = self.items[leo.penult].entry;
+        }
+        chain
+    }
+
+    /// Returns the rule of `item`.
+    pub(crate) fn rule(&self, item: u32) -> &'g Rule {
+        self.rules.rule(self.items[item].place)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::grammar::RuleMeta;
+    use crate::lexer::get_symbol;
+
+    fn rule(origin: &str, expansion: &[&str]) -> Arc<Rule> {
+        Arc::new(Rule::new(
+            Arc::new(Symbol::NonTerminal(origin.to_string())),
+            expansion.iter().map(|name| get_symbol(name)).collect(),
+            Arc::new(RuleMeta::default()),
+            0,
+        ))
+    }
+
+    #[test]
+    fn places_are_numbered_rule_by_rule() {
+        let root = rule("$root", &["expr"]);
+        let expr = rule("expr", &["expr", "INT"]);
+        let empty = rule("expr", &[]);
+        let rules = DottedRules::new(&root, [&expr, &empty, &expr], &LexerConf::new(vec![]));
+
+        let steps: Vec<Step> = (0..6).map(|place| rules.step(place)).collect();
+        assert_eq!(
+            steps,
+            [
+                Step::NonTerminal(1),
+                Step::Complete,
+                Step::NonTerminal(1),
+                Step::Terminal(0),
+                Step::Complete,
+                Step::Complete,
+            ]
+        );
+        assert_eq!(rules.starts, [vec![0], vec![2, 5]]);
+        assert_eq!(rules.rule(4).as_ref(), expr.as_ref());
+        assert_eq!(rules.describe(2), "expr ->  ●  expr INT");
+        assert_eq!(rules.describe(3), "expr ->  expr ●  INT");
+        assert_eq!(rules.describe(4), "expr ->  expr INT ● ");
+        assert_eq!(rules.describe(5), "expr ->  ● ");
+    }
+
+    #[test]
+    fn blocks_keep_the_order() {
+        let count = 3 * Blocks::<u32>::SIZE as u32 + 1;
+        let mut list = Blocks::new();
+        for value in 0..count {
+            assert_eq!(list.len(), value as usize);
+            list.push(value);
+        }
+        list[Blocks::<u32>::SIZE as u32] += 1;
+        let changed = (0..count).filter(|&index| list[index] != index);
+        assert_eq!(changed.collect::<Vec<_>>(), [Blocks::<u32>::SIZE as u32]);
+        assert_eq!(list.blocks.len(), 4);
+    }
+
+    #[test]
+    fn chart_items_stay_small() {
+        assert!(size_of::<Item>() <= 32);
+    }
+}

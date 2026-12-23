@@ -377,7 +377,6 @@ pub struct Tokenizer {
     start: usize,
     line: usize,
     len: usize,
-    sym_terminal_def: Arc<FxHashMap<Arc<Symbol>, Arc<TerminalDef>>>,
     ignore_terminals: Arc<[Arc<TerminalDef>]>,
     /// Memoized list of `(offset, line)` positions at which a terminal should be probed,
     /// starting from `self.start` and after greedily skipping leading ignored terminals.
@@ -392,12 +391,8 @@ pub struct Tokenizer {
 }
 
 impl Tokenizer {
-    /// Creates a tokenizer from input text, terminal definitions, and ignored terminal symbols.
-    pub(crate) fn new(
-        text: Arc<str>,
-        sym_terminal_def: Arc<FxHashMap<Arc<Symbol>, Arc<TerminalDef>>>,
-        ignore_terminals: Arc<[Arc<TerminalDef>]>,
-    ) -> Self {
+    /// Creates a tokenizer from input text and ignored terminals.
+    pub(crate) fn new(text: Arc<str>, ignore_terminals: Arc<[Arc<TerminalDef>]>) -> Self {
         let len = text.len();
 
         Self {
@@ -405,7 +400,6 @@ impl Tokenizer {
             start: 0usize,
             line: 0usize,
             len,
-            sym_terminal_def,
             ignore_terminals,
             skip_cache: RefCell::new(None),
             empty_matches: 0,
@@ -469,11 +463,6 @@ impl Tokenizer {
     /// Returns the `(line, column)` pair that errors are reported at.
     pub(crate) fn get_line_column(&self) -> (usize, usize) {
         self.line_column(self.error_start())
-    }
-
-    /// Looks up a terminal definition by symbol reference, returning `None` if not registered.
-    pub(crate) fn get_terminal_def(&self, name: &Arc<Symbol>) -> Option<&Arc<TerminalDef>> {
-        self.sym_terminal_def.get(name)
     }
 
     /// Returns the original tokenizer input text.
@@ -560,11 +549,6 @@ impl Tokenizer {
     /// Returns the match offsets and metadata, or `None` if the terminal does not match.
     /// The skip trajectory (post-ignore probe positions) is computed once per cursor position
     /// and shared all terminals peeked there.
-    pub(crate) fn peek_probe(&self, next_symbols: &Arc<Symbol>) -> Option<TokenProbe> {
-        self.probe(self.sym_terminal_def.get(next_symbols)?)
-    }
-
-    /// Like [`peek_probe`](Self::peek_probe), for a terminal that was already looked up.
     pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
         self.with_trajectory(|trajectory| {
             trajectory.iter().find_map(|&(start, line)| {
@@ -617,11 +601,7 @@ impl LexerConf {
 
     /// Creates a tokenizer over `text` with a provided ignore-symbol set.
     pub fn tokenize(&self, text: &str, ignore_terminals: Arc<[Arc<TerminalDef>]>) -> Tokenizer {
-        Tokenizer::new(
-            Arc::<str>::from(text),
-            self.sym_terminal_def.clone(),
-            ignore_terminals,
-        )
+        Tokenizer::new(Arc::<str>::from(text), ignore_terminals)
     }
 }
 
