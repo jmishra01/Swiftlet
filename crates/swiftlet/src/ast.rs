@@ -7,6 +7,11 @@ use std::sync::Arc;
 /// contain it.
 pub(crate) const ALIAS_SEPARATOR: char = '@';
 
+/// Returns whether nodes with this name are left out of the tree: `_name`, but not `__name`.
+pub(crate) fn is_hidden_name(name: &str) -> bool {
+    name.starts_with('_') && !name.starts_with("__")
+}
+
 /// Represents either a token leaf or a named tree node in the parse result.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Ast {
@@ -57,7 +62,7 @@ impl Ast {
     pub fn is_suppressed(&self) -> bool {
         match self {
             Ast::Token(token) => token.terminal_is_hidden,
-            Ast::Tree(name, _) => name.starts_with('_') && !name.starts_with("__"),
+            Ast::Tree(name, _) => is_hidden_name(name),
         }
     }
 
