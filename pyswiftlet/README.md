@@ -1,5 +1,12 @@
 # Swiftlet [![PyPI Downloads](https://static.pepy.tech/personalized-badge/swiftlet?period=total&units=INTERNATIONAL_SYSTEM&left_color=BLACK&right_color=GREEN&left_text=downloads)](https://pepy.tech/projects/swiftlet)
 
+**[Website](https://jmishra01.github.io/Swiftlet/)** |
+**[Playground](https://jmishra01.github.io/Swiftlet/playground/)** |
+**[GitHub](https://github.com/jmishra01/Swiftlet)** |
+**[crates.io](https://crates.io/crates/swiftlet)** |
+**[PyPI](https://pypi.org/project/swiftlet/)** |
+**[npm](https://www.npmjs.com/package/swiftlet-wasm)** |
+**[API docs](https://docs.rs/swiftlet)**
 
 `Swiftlet` provides Python bindings for Swiftlet, a high-performance parsing library built in Rust.
 It accepts an EBNF-style grammar and parses input text into a tree of `Tree` and `Token` nodes.
