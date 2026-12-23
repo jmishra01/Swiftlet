@@ -380,6 +380,30 @@ fn deep_nesting_does_not_overflow_the_stack() {
     }
 }
 
+#[test]
+fn very_deep_trees_can_be_used_and_dropped() {
+    let depth = 200_000;
+    let text = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+    let nested = parser(
+        "start: \"(\" start \")\" | \"x\"",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    let ast = nested.parse(&text).unwrap();
+    assert!(ast.inline_text().len() > depth);
+    assert!(!ast.contains_tree("missing"));
+    assert_eq!(ast.trees_named("start").unwrap().len(), depth + 1);
+    ast.drop_deep();
+
+    // CLR has built most of the tree when it finds the error.
+    let list = parser(
+        "start: e\ne: e \"x\" | \"x\"",
+        Algorithm::CLR,
+        Ambiguity::Resolve,
+    );
+    assert!(list.parse(&format!("{}!", "x".repeat(depth))).is_err());
+}
+
 /// Lark #472, #1646.
 #[test]
 fn tokens_report_their_line() {

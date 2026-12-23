@@ -2,7 +2,7 @@ use crate::error::{ParseError, SwiftletError};
 use crate::lexer::TokenMatch;
 use crate::{
     ParserConfig,
-    ast::Ast,
+    ast::{Ast, drop_all},
     grammar::{Rule, RuleMeta},
     lexer::{Symbol, Token, Tokenizer},
     non_terms,
@@ -663,6 +663,8 @@ impl ParserBackend for ClrParser {
                     .unwrap_or_default();
                 let text = tokenizer.get_text().to_string();
                 let caret = tokenizer.caret();
+                // The nodes built so far may be deeply nested.
+                drop_all(std::mem::take(&mut stack_symbols));
                 return Err(ParseError::FailedToParse {
                     location,
                     line,

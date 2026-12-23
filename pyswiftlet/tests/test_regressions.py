@@ -1,5 +1,7 @@
 """Regression tests for bugs that reached Python through the Rust core."""
 
+import subprocess
+import sys
 import unittest
 
 from swiftlet import Swiftlet, Token
@@ -82,6 +84,35 @@ class RegressionTests(unittest.TestCase):
                 with self.subTest(grammar=grammar, algorithm=algorithm):
                     with self.assertRaises(ValueError):
                         Swiftlet(grammar, algorithm=algorithm)
+
+    def test_deep_trees_do_not_crash(self) -> None:
+        # In a process of its own, since a failure ends the process.
+        code = """
+import threading
+from swiftlet import Swiftlet
+
+def run(algorithm):
+    depth = 100_000
+    parser = Swiftlet('start: "(" start ")" | X\\nX: "x"', algorithm=algorithm)
+    tree = parser.parse("(" * depth + "x" + ")" * depth)
+    assert (tree.get_start(), tree.get_end()) == (0, 2 * depth + 1)
+    assert not tree.contains_tree("missing")
+    assert len(str(tree)) > depth and len(repr(tree)) > depth
+    assert [token.get_start() for token in tree.find_token("X")] == [depth]
+    del tree
+    done.append(algorithm)
+
+done = []
+for algorithm in ("earley", "clr"):
+    run(algorithm)
+    # Threads have a smaller stack.
+    thread = threading.Thread(target=run, args=(algorithm,))
+    thread.start()
+    thread.join()
+assert len(done) == 4
+"""
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:

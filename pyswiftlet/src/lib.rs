@@ -196,66 +196,27 @@ impl Tree {
     }
 
     /// Returns `True` if any descendant tree node has the given name.
-    fn contains_tree(&self, py: Python<'_>, tree_name: &str) -> bool {
-        if self.name == tree_name {
-            return true;
-        }
-        self.children.iter().any(|child| {
-            if let Ok(subtree) = child.bind(py).cast::<Tree>() {
-                subtree.borrow().contains_tree(py, tree_name)
-            } else {
-                false
-            }
-        })
+    fn contains_tree(slf: PyRef<'_, Self>, tree_name: &str) -> bool {
+        Self::descend(slf, |tree| (tree.name == tree_name).then_some(())).is_some()
     }
 
     /// Returns the first descendant tree with the given name (depth-first).
-    fn find_tree(&self, py: Python<'_>, tree_name: &str) -> PyResult<Option<Py<PyAny>>> {
-        if self.name == tree_name {
-            let children = self.children.iter().map(|c| c.clone_ref(py)).collect();
-            return Ok(Some(
-                Py::new(
-                    py,
-                    Tree {
-                        name: self.name.clone(),
-                        children,
-                    },
-                )?
-                .into_any(),
-            ));
-        }
-        for child in &self.children {
-            if let Ok(subtree) = child.bind(py).cast::<Tree>()
-                && let Some(found) = subtree.borrow().find_tree(py, tree_name)?
-            {
-                return Ok(Some(found));
-            }
-        }
-        Ok(None)
+    fn find_tree(slf: PyRef<'_, Self>, tree_name: &str) -> PyResult<Option<Py<PyAny>>> {
+        let py = slf.py();
+        Self::descend(slf, |tree| (tree.name == tree_name).then(|| tree.copy(py))).transpose()
     }
 
     /// Returns all descendant trees with the given name (depth-first).
-    fn find_all_trees(&self, py: Python<'_>, tree_name: &str) -> PyResult<Vec<Py<PyAny>>> {
-        let mut results: Vec<Py<PyAny>> = Vec::new();
-        if self.name == tree_name {
-            let children = self.children.iter().map(|c| c.clone_ref(py)).collect();
-            results.push(
-                Py::new(
-                    py,
-                    Tree {
-                        name: self.name.clone(),
-                        children,
-                    },
-                )?
-                .into_any(),
-            );
-        }
-        for child in &self.children {
-            if let Ok(subtree) = child.bind(py).cast::<Tree>() {
-                results.extend(subtree.borrow().find_all_trees(py, tree_name)?);
+    fn find_all_trees(slf: PyRef<'_, Self>, tree_name: &str) -> PyResult<Vec<Py<PyAny>>> {
+        let py = slf.py();
+        let mut results = Vec::new();
+        Self::descend(slf, |tree| {
+            if tree.name == tree_name {
+                results.push(tree.copy(py));
             }
-        }
-        Ok(results)
+            None::<()>
+        });
+        results.into_iter().collect()
     }
 
     /// Returns the last child node, or `None` if the tree is empty.
@@ -265,35 +226,14 @@ impl Tree {
 
     /// Returns the start offset, in characters, of the first descendant token.
     fn get_start(&self, py: Python<'_>) -> PyResult<usize> {
-        let first = self
-            .children
-            .first()
-            .ok_or_else(|| PyRuntimeError::new_err("Tree has no children"))?
-            .bind(py);
-        if let Ok(subtree) = first.cast::<Tree>() {
-            subtree.borrow().get_start(py)
-        } else if let Ok(tok) = first.cast::<Token>() {
-            // `Token` is frozen → `.get()` skips the GIL-based borrow lock.
-            Ok(tok.get().get_start())
-        } else {
-            Err(PyRuntimeError::new_err("expected Tree or Token child"))
-        }
+        self.edge_token(py, |children| children.first())
+            .map(|token| token.get().start)
     }
 
     /// Returns the end offset, in characters, of the last descendant token.
     fn get_end(&self, py: Python<'_>) -> PyResult<usize> {
-        let last = self
-            .children
-            .last()
-            .ok_or_else(|| PyRuntimeError::new_err("Tree has no children"))?
-            .bind(py);
-        if let Ok(subtree) = last.cast::<Tree>() {
-            subtree.borrow().get_end(py)
-        } else if let Ok(tok) = last.cast::<Token>() {
-            Ok(tok.get().get_end())
-        } else {
-            Err(PyRuntimeError::new_err("expected Tree or Token child"))
-        }
+        self.edge_token(py, |children| children.last())
+            .map(|token| token.get().end)
     }
 
     fn __len__(&self) -> usize {
@@ -315,29 +255,119 @@ impl Tree {
         Ok(self.children[idx as usize].clone_ref(py))
     }
 
-    fn __str__(&self) -> String {
-        let child = self
-            .children
-            .iter()
-            .map(|c| c.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        format!("Tree({}, [{}])", self.name, child)
+    fn __str__(&self, py: Python<'_>) -> PyResult<String> {
+        self.text(py, |node| Ok(node.str()?.to_string()))
     }
 
-    fn __repr__(&self) -> PyResult<String> {
-        let child = Python::attach(|py| {
-            self.children
-                .iter()
-                .map(|c| {
-                    c.call_method0(py, "__repr__")
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|_| "?".to_string())
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        self.text(py, |node| Ok(node.repr()?.to_string()))
+    }
+}
+
+// Trees can be nested deeper than the stack allows recursion for, so none of this recurses.
+impl Tree {
+    /// Returns a new tree with the same name and children.
+    fn copy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let tree = Tree {
+            name: self.name.clone(),
+            children: self.children.iter().map(|c| c.clone_ref(py)).collect(),
+        };
+        Ok(Py::new(py, tree)?.into_any())
+    }
+
+    /// Calls `visit` on `root` and the trees below it, depth-first, until it returns a value.
+    fn descend<T>(root: PyRef<'_, Self>, mut visit: impl FnMut(&Tree) -> Option<T>) -> Option<T> {
+        let py = root.py();
+        let mut pending = vec![root];
+        while let Some(tree) = pending.pop() {
+            if let Some(found) = visit(&tree) {
+                return Some(found);
+            }
+            for child in tree.children.iter().rev() {
+                if let Ok(child) = child.bind(py).cast::<Tree>() {
+                    pending.push(child.borrow());
+                }
+            }
+        }
+        None
+    }
+
+    /// Follows the child that `pick` chooses at every level down to a token.
+    fn edge_token<'py>(
+        &self,
+        py: Python<'py>,
+        pick: impl Fn(&[Py<PyAny>]) -> Option<&Py<PyAny>>,
+    ) -> PyResult<Bound<'py, Token>> {
+        let choose = |tree: &Tree| match pick(&tree.children) {
+            Some(child) => Ok(child.clone_ref(py).into_bound(py)),
+            None => Err(PyRuntimeError::new_err("Tree has no children")),
+        };
+        let mut node = choose(self)?;
+        while let Ok(tree) = node.cast::<Tree>() {
+            let next = choose(&tree.borrow())?;
+            node = next;
+        }
+        node.cast_into::<Token>()
+            .map_err(|_| PyRuntimeError::new_err("expected Tree or Token child"))
+    }
+
+    /// Formats the tree, using `leaf` for everything in it that is not a tree.
+    fn text(
+        &self,
+        py: Python<'_>,
+        leaf: impl Fn(&Bound<'_, PyAny>) -> PyResult<String>,
+    ) -> PyResult<String> {
+        enum Part {
+            Node(Py<PyAny>),
+            Text(&'static str),
+        }
+
+        fn open(tree: &Tree, py: Python<'_>, text: &mut String, pending: &mut Vec<Part>) {
+            text.push_str("Tree(");
+            text.push_str(&tree.name);
+            text.push_str(", [");
+            pending.push(Part::Text("])"));
+            for (i, child) in tree.children.iter().enumerate().rev() {
+                pending.push(Part::Node(child.clone_ref(py)));
+                if i > 0 {
+                    pending.push(Part::Text(", "));
+                }
+            }
+        }
+
+        let mut text = String::new();
+        let mut pending = Vec::new();
+        open(self, py, &mut text, &mut pending);
+        while let Some(part) = pending.pop() {
+            match part {
+                Part::Text(part) => text.push_str(part),
+                Part::Node(node) => match node.bind(py).cast::<Tree>() {
+                    Ok(tree) => open(&tree.borrow(), py, &mut text, &mut pending),
+                    Err(_) => text.push_str(&leaf(node.bind(py))?),
+                },
+            }
+        }
+        Ok(text)
+    }
+}
+
+impl Drop for Tree {
+    /// Takes trees that are only used here apart, so that they are not freed recursively.
+    fn drop(&mut self) {
+        if self.children.is_empty() {
+            return;
+        }
+        Python::attach(|py| {
+            let mut pending = std::mem::take(&mut self.children);
+            while let Some(child) = pending.pop() {
+                if child.get_refcnt(py) == 1
+                    && let Ok(tree) = child.bind(py).cast::<Tree>()
+                    && let Ok(mut tree) = tree.try_borrow_mut()
+                {
+                    pending.append(&mut tree.children);
+                }
+            }
         });
-        Ok(format!("Tree({}, [{}])", self.name, child))
     }
 }
 
@@ -370,31 +400,40 @@ impl CharOffsets {
 }
 
 fn convert_to_py(py: Python<'_>, ast: &Ast, offsets: &CharOffsets) -> PyResult<Py<PyAny>> {
-    match ast {
-        Ast::Token(token) => {
-            let py_token = Token {
-                word: token.word().to_string(),
-                start: offsets.get(token.start()),
-                end: offsets.get(token.end()),
-                line: token.line(),
-                terminal: token.terminal.get_value(),
-            };
-            Ok(py_token.into_pyobject(py)?.into_any().unbind())
-        }
-        Ast::Tree(name, children) => {
-            let child = children
-                .iter()
-                .map(|c| convert_to_py(py, c, offsets))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(Tree {
-                name: name.to_string(),
-                children: child,
+    enum Task<'a> {
+        Visit(&'a Ast),
+        /// Build a tree from the last `usize` nodes.
+        Build(&'a str, usize),
+    }
+
+    let mut tasks = vec![Task::Visit(ast)];
+    let mut nodes: Vec<Py<PyAny>> = Vec::new();
+    while let Some(task) = tasks.pop() {
+        match task {
+            Task::Visit(Ast::Token(token)) => {
+                let token = Token {
+                    word: token.word().to_string(),
+                    start: offsets.get(token.start()),
+                    end: offsets.get(token.end()),
+                    line: token.line(),
+                    terminal: token.terminal.get_value(),
+                };
+                nodes.push(Py::new(py, token)?.into_any());
             }
-            .into_pyobject(py)?
-            .into_any()
-            .unbind())
+            Task::Visit(Ast::Tree(name, children)) => {
+                tasks.push(Task::Build(name, children.len()));
+                tasks.extend(children.iter().rev().map(Task::Visit));
+            }
+            Task::Build(name, count) => {
+                let children = nodes.split_off(nodes.len() - count);
+                let name = name.to_string();
+                nodes.push(Py::new(py, Tree { name, children })?.into_any());
+            }
         }
     }
+    nodes
+        .pop()
+        .ok_or_else(|| PyRuntimeError::new_err("empty parse result"))
 }
 
 // ---------------------------------------------------------------------------
@@ -490,7 +529,9 @@ impl Swiftlet {
             ParseErr::Parse(s) => PyValueError::new_err(s),
         })?;
 
-        convert_to_py(py, &ast, &CharOffsets::new(text))
+        let tree = convert_to_py(py, &ast, &CharOffsets::new(text));
+        ast.drop_deep();
+        tree
     }
 }
 
