@@ -1,9 +1,20 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.4.0 & Python: v0.4.0 - 2026-12-23
 
-- New LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, but a few grammars that work with CLR have a conflict with LALR. In Rust, a `match` on `Algorithm` without a wildcard needs a new arm.
-- When parsing runs into a conflict, the error names the rules and the token involved instead of just saying "Shift-Reduce conflict".
+Changes in `v0.3.0..v0.4.0`
+
+This release adds a third parsing algorithm, LALR(1). Unless a line says otherwise, it applies to both Rust and Python.
+
+### Changed
+- Conflict messages have a new wording, also in `Parser::check` and the Python warning. Code that compares the exact text needs an update.
+- Rust: `Algorithm` has a new variant, so a `match` on it without a wildcard needs a new arm.
+
+### Added
+- LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, so the parser is quicker to create, most of all for larger grammars. A few grammars that work with CLR have a conflict with LALR.
+
+### Fixed
+- When parsing runs into a conflict, the error names the rules and the token involved instead of just saying "Shift-Reduce conflict". Rules and tokens are written as in the grammar, without generated names.
 
 ### Rust: v0.3.0 & Python: v0.3.0 - 2026-12-23
 
