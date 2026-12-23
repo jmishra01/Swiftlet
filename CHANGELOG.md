@@ -44,6 +44,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 ### Added
 - Python: wheels for Intel Macs, ARM Linux, Alpine and older Linux systems, and a source package for everything else.
 - Grammars can contain `//` comments, `\` line continuations and a byte order mark.
+- Rust: `Parser::check` reports a missing start rule or a CLR conflict without parsing anything. When a Python parser is created, a missing start rule raises an error and a conflict gives a warning.
 
 ### Rust: v0.2.3 & Python: v0.2.2 - 2026-06-17
 

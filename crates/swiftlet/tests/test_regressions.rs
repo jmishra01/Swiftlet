@@ -305,6 +305,37 @@ fn missing_start_rule_is_a_parse_error() {
 }
 
 #[test]
+fn check_reports_grammar_problems() {
+    let build = |grammar: &str, start: &str, algorithm| {
+        Swiftlet::from_str(grammar)
+            .unwrap()
+            .parser(ParserConfig {
+                start: start.to_string(),
+                algorithm,
+                ..Default::default()
+            })
+            .check()
+    };
+    let ambiguous = "start: e\ne: e \"+\" e | \"1\"";
+    let message = build(ambiguous, "start", Algorithm::CLR)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("-> e + e` or shift before"), "{message}");
+    assert!(build(ambiguous, "start", Algorithm::Earley).is_ok());
+
+    // A priority settles this one.
+    let settled = "start: x | y\nx: \"a\"\ny.5: \"a\"";
+    assert!(build(settled, "start", Algorithm::CLR).is_ok());
+
+    for algorithm in [Algorithm::Earley, Algorithm::CLR] {
+        assert!(matches!(
+            build("start: \"a\"", "nope", algorithm),
+            Err(SwiftletError::Parse(ParseError::RuleNotFound(_)))
+        ));
+    }
+}
+
+#[test]
 fn rules_that_never_finish_are_rejected_without_a_panic() {
     rejects("start: \"b\" x\nx: y\ny: x", &["b", "bb"]);
 }
