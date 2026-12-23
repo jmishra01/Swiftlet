@@ -396,12 +396,14 @@ impl EarleyParser {
             item += 1;
         }
 
-        // A token that consumes nothing is the last resort.
+        // A token that consumes nothing is the last resort. A token that starts earlier comes
+        // before one that is only reached by skipping ignored text.
         candidates.sort_by(|a, b| {
             a.probe
                 .is_empty()
                 .cmp(&b.probe.is_empty())
                 .then_with(|| b.probe.priority.cmp(&a.probe.priority))
+                .then_with(|| a.probe.start.cmp(&b.probe.start))
                 .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
                 .then_with(|| a.terminal.tie_break().cmp(&b.terminal.tie_break()))
         });
@@ -455,7 +457,9 @@ impl EarleyParser {
                 .iter()
                 .take_while(|other| {
                     other.probe.priority == best.probe.priority
+                        && other.probe.start == best.probe.start
                         && other.probe.next_start == best.probe.next_start
+                        && other.terminal.is_in_rule == best.terminal.is_in_rule
                 })
                 .count();
             // The rest may be ignored text that starts like a token, such as `//` after `a` if `/`

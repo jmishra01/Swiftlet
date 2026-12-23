@@ -259,6 +259,18 @@ order:
 
 This ensures deterministic token selection.
 
+A string in a rule follows the same order, so a keyword does not split a longer name. With
+this grammar, `iffy` is one `NAME`, and `if y` is the keyword followed by a `NAME`:
+
+    start: "if" NAME | NAME
+    NAME: /[a-z]+/
+    %ignore " "
+
+If the keyword and the name match the same text, the keyword is used.
+
+Between terminals of equal priority, one that matches right away comes before one that only
+matches after skipping ignored text. So a rule can use `"\n"` even if `%ignore WS` would skip it.
+
 If the text does not parse with the preferred tokens, the other matching tokens are
 tried. Each terminal is only tried with its own longest match. CLR and LALR limit how
 long they search; Earley tries them all.
