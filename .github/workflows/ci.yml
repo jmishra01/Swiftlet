@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -62,8 +63,7 @@ jobs:
         run: cargo check --workspace --all-features
 
   python:
-    name: Python ${{ matrix.python-version }} on ${{ matrix.os }}
-    runs-on: ${{ matrix.os }}
+    name: Python
     strategy:
       fail-fast: false
       matrix:
@@ -74,32 +74,17 @@ jobs:
             python-version: "3.13"
           - os: windows-latest
             python-version: "3.10"
-          - os: macos-latest
-            python-version: "3.10"
+    uses: ./.github/workflows/ci_python.yml
+    with:
+      os: ${{ matrix.os }}
+      python-version: ${{ matrix.python-version }}
 
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v7
-
-      - name: Set up Python
-        uses: actions/setup-python@v7
-        with:
-          python-version: ${{ matrix.python-version }}
-
-      - name: Cache Rust build
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install build tooling
-        run: python -m pip install "maturin>=1.12,<2"
-
-      - name: Build Python wheel
-        run: maturin build --release --manifest-path pyswiftlet/Cargo.toml --out dist
-
-      - name: Install Python wheel
-        run: python -m pip install --no-index --find-links dist swiftlet
-
-      - name: Verify package version
-        run: python -c "import importlib.metadata as metadata, swiftlet; assert swiftlet.__version__ == metadata.version('swiftlet')"
-
-      - name: Run Python tests
-        run: python -m unittest discover -s pyswiftlet/tests -v
+  # GitHub can take a long time to assign a Mac, so pull requests do not wait for one. To test a
+  # branch on macOS, run this workflow by hand.
+  python-macos:
+    name: Python
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci_python.yml
+    with:
+      os: macos-latest
+      python-version: "3.10"

@@ -1,0 +1,47 @@
+# Builds and tests the Python package on one system. Called by ci.yml.
+
+name: Python checks
+
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+      python-version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ inputs.python-version }} on ${{ inputs.os }}
+    runs-on: ${{ inputs.os }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install build tooling
+        run: python -m pip install "maturin>=1.12,<2"
+
+      - name: Build Python wheel
+        run: maturin build --release --manifest-path pyswiftlet/Cargo.toml --out dist
+
+      - name: Install Python wheel
+        run: python -m pip install --no-index --find-links dist swiftlet
+
+      - name: Verify package version
+        run: python -c "import importlib.metadata as metadata, swiftlet; assert swiftlet.__version__ == metadata.version('swiftlet')"
+
+      - name: Run Python tests
+        run: python -m unittest discover -s pyswiftlet/tests -v
