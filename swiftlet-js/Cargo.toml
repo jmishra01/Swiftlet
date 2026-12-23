@@ -1,8 +1,8 @@
 [package]
-name = "swiftlet-wasm"
-version = "0.1.0"
+name = "swiftlet-js"
+version = "0.4.0"
 edition = "2024"
-description = "WebAssembly bindings that power the Swiftlet website playground."
+description = "WebAssembly bindings behind the swiftlet-wasm npm package."
 license = "MIT"
 repository = "https://github.com/jmishra01/swiftlet"
 publish = false

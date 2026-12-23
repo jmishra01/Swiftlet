@@ -5,9 +5,9 @@ import { examples } from '../src/playground/examples.js';
 import { errorRange, highlightGrammar, ruleNames } from '../src/playground/highlight.js';
 import { decode, encode } from '../src/playground/share.js';
 import { layout, span, toText, visible } from '../src/playground/tree.js';
-import { initSync, parse } from '../src/wasm/swiftlet_wasm.js';
+import { initSync, parse } from '../src/wasm/swiftlet_playground.js';
 
-initSync({ module: readFileSync(new URL('../src/wasm/swiftlet_wasm_bg.wasm', import.meta.url)) });
+initSync({ module: readFileSync(new URL('../src/wasm/swiftlet_playground_bg.wasm', import.meta.url)) });
 
 /** @param {import('../src/playground/types.js').Input} input */
 const run = ({ grammar, text, start, algorithm, ambiguity }) =>

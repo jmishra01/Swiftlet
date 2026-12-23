@@ -1,4 +1,4 @@
-import init, { last_panic, parse } from '../wasm/swiftlet_wasm.js';
+import init, { last_panic, parse } from '../wasm/swiftlet_playground.js';
 
 const ready = init().then(
 	() => postMessage({ ready: true }),
