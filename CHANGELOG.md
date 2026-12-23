@@ -9,6 +9,7 @@ This release adds a third parsing algorithm, LALR(1). Unless a line says otherwi
 ### Changed
 - Conflict messages have a new wording, also in `Parser::check` and the Python warning. Code that compares the exact text needs an update.
 - Rust: `Algorithm` has a new variant, so a `match` on it without a wildcard needs a new arm.
+- The `LICENSE` file is now MIT, as the crates already said. It used to hold the text of GPL-3.0. The packages now include the license.
 
 ### Added
 - LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, so the parser is quicker to create, most of all for larger grammars. A few grammars that work with CLR have a conflict with LALR.
