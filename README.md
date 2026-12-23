@@ -106,3 +106,6 @@ To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swift
 
 ## Grammar reference
 Click [here](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md)
+
+## Coming from Lark?
+The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your Python code.
