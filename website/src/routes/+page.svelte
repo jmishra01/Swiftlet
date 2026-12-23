@@ -72,8 +72,8 @@ pip install swiftlet</code></pre>
 	</section>
 
 	<section class="band deep">
-		<h2>Two parsers for the same grammar</h2>
-		<div class="pair">
+		<h2>Three parsers for the same grammar</h2>
+		<div class="pair three">
 			<div>
 				<h3>Earley</h3>
 				<p>
@@ -86,6 +86,13 @@ pip install swiftlet</code></pre>
 				<p>
 					Canonical LR. It builds a table from the grammar and is faster and lighter on memory. If the grammar has a conflict,
 					it tells you.
+				</p>
+			</div>
+			<div>
+				<h3>LALR</h3>
+				<p>
+					Like CLR with much smaller tables, so the parser is quicker to create. A few grammars that work with CLR have a
+					conflict here.
 				</p>
 			</div>
 		</div>
@@ -203,6 +210,9 @@ pip install swiftlet</code></pre>
 		display: grid;
 		grid-template-columns: repeat(2, minmax(0, 1fr));
 		gap: 32px;
+	}
+	.three {
+		grid-template-columns: repeat(3, minmax(0, 1fr));
 	}
 	.deep {
 		background: #0040e0;

@@ -3,7 +3,7 @@ use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
-use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser};
+use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser, lalr::LalrParser};
 use crate::parser_frontends::GrammarRuntime;
 use std::sync::Arc;
 
@@ -32,6 +32,7 @@ impl ParserEngine {
             match parser_conf.algorithm {
                 Algorithm::Earley => Box::new(EarleyParser::new(parser_frontend, parser_conf)),
                 Algorithm::CLR => Box::new(ClrParser::new(parser_frontend, parser_conf)),
+                Algorithm::LALR => Box::new(LalrParser::new(parser_frontend, parser_conf)),
             }
         });
         let has_alias_suffixes = frontend

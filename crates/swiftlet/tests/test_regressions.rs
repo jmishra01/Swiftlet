@@ -1,5 +1,5 @@
 //! Regression tests for grammar and parser bugs, many first reported against Python's Lark.
-//! Every case runs on both backends unless it is about one of them.
+//! Every case runs on every backend unless it is about one of them.
 
 use swiftlet::ast::Ast;
 use swiftlet::error::{ParseError, SwiftletError};
@@ -16,8 +16,9 @@ fn parser(grammar: &str, algorithm: Algorithm, ambiguity: Ambiguity) -> Parser {
         })
 }
 
-fn backends(grammar: &str) -> [Parser; 2] {
-    [Algorithm::Earley, Algorithm::CLR].map(|algo| parser(grammar, algo, Ambiguity::Resolve))
+fn backends(grammar: &str) -> [Parser; 3] {
+    [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR]
+        .map(|algo| parser(grammar, algo, Ambiguity::Resolve))
 }
 
 /// Compact tree text: `rule(child, ...)`, with tokens shown as their matched text.
@@ -299,7 +300,7 @@ fn many_optionals_load_quickly() {
 
 #[test]
 fn missing_start_rule_is_a_parse_error() {
-    for algorithm in [Algorithm::Earley, Algorithm::CLR] {
+    for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
         let parser = Swiftlet::from_str("start: \"a\"")
             .unwrap()
             .parser(ParserConfig {
@@ -330,14 +331,17 @@ fn check_reports_grammar_problems() {
     let message = build(ambiguous, "start", Algorithm::CLR)
         .unwrap_err()
         .to_string();
-    assert!(message.contains("-> e + e` or shift before"), "{message}");
+    assert!(
+        message.contains("reduce by `e -> e \"+\" e` or shift before \"+\""),
+        "{message}"
+    );
     assert!(build(ambiguous, "start", Algorithm::Earley).is_ok());
 
     // A priority settles this one.
     let settled = "start: x | y\nx: \"a\"\ny.5: \"a\"";
     assert!(build(settled, "start", Algorithm::CLR).is_ok());
 
-    for algorithm in [Algorithm::Earley, Algorithm::CLR] {
+    for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
         assert!(matches!(
             build("start: \"a\"", "nope", algorithm),
             Err(SwiftletError::Parse(ParseError::RuleNotFound(_)))
@@ -471,6 +475,7 @@ fn deep_nesting_does_not_overflow_the_stack() {
         (Algorithm::Earley, Ambiguity::Resolve),
         (Algorithm::Earley, Ambiguity::Explicit),
         (Algorithm::CLR, Ambiguity::Resolve),
+        (Algorithm::LALR, Ambiguity::Resolve),
     ] {
         let ast = parser(grammar, algorithm, ambiguity).parse(&text).unwrap();
         assert_eq!(ast.tokens().count(), 2 * depth + 1);

@@ -19,8 +19,9 @@ fn parse_algorithm(value: &str) -> PyResult<RustAlgorithm> {
     match value.to_ascii_lowercase().as_str() {
         "earley" => Ok(RustAlgorithm::Earley),
         "clr" => Ok(RustAlgorithm::CLR),
+        "lalr" => Ok(RustAlgorithm::LALR),
         _ => Err(PyValueError::new_err(format!(
-            "invalid algorithm '{value}', expected 'earley' or 'clr'"
+            "invalid algorithm '{value}', expected 'earley', 'clr' or 'lalr'"
         ))),
     }
 }
@@ -76,8 +77,9 @@ fn build_parser(
     match parser.check() {
         Ok(()) => {}
         Err(SwiftletError::Parse(ParseError::Conflict { description })) => {
+            let algorithm = algorithm.to_ascii_uppercase();
             let message = format!(
-                "CLR conflict: {description}. Text that runs into it will not parse; use a rule \
+                "{algorithm} conflict: {description}. Text that runs into it will not parse; use a rule \
                  priority or algorithm='earley'."
             );
             let message = CString::new(message.replace('\0', " "))?;
@@ -470,8 +472,10 @@ enum ParseErr {
 /// Args:
 ///     grammar (str):    EBNF grammar definition.
 ///     start (str):      Start rule name (default: ``"start"``).
-///     algorithm (str):  ``"earley"`` (any CFG, default) or ``"clr"``
-///                       (LR(1) — faster for unambiguous grammars).
+///     algorithm (str):  ``"earley"`` (any CFG, default), ``"clr"``
+///                       (LR(1) — faster for unambiguous grammars) or ``"lalr"``
+///                       (like ``"clr"`` with much smaller tables, for slightly
+///                       fewer grammars).
 ///     ambiguity (str):  ``"resolve"`` (default) or ``"explicit"``.
 ///     debug (bool):     Print internal parse tables (default: ``False``).
 #[pyclass(frozen, module = "swiftlet._core")]

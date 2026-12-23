@@ -11,7 +11,7 @@ initSync({ module: readFileSync(new URL('../src/wasm/swiftlet_wasm_bg.wasm', imp
 
 /** @param {import('../src/playground/types.js').Input} input */
 const run = ({ grammar, text, start, algorithm, ambiguity }) =>
-	JSON.parse(parse(grammar, text, start, algorithm === 'clr', ambiguity === 'explicit'));
+	JSON.parse(parse(grammar, text, start, algorithm, ambiguity === 'explicit'));
 
 for (const example of examples) {
 	test(`example "${example.title}" parses`, () => {
@@ -54,9 +54,21 @@ test('folding hides everything below a node', () => {
 });
 
 test('a shared link restores the input', () => {
-	const input = { grammar: 'start: "é😀"', text: 'é😀', start: 'start', algorithm: 'clr', ambiguity: 'resolve' };
-	assert.deepEqual(decode(encode(input)), input);
+	const input = { grammar: 'start: "é😀"', text: 'é😀', start: 'start', ambiguity: 'resolve' };
+	for (const algorithm of ['earley', 'clr', 'lalr']) {
+		assert.deepEqual(decode(encode({ ...input, algorithm })), { ...input, algorithm });
+	}
 	assert.equal(decode('not a link'), null);
+});
+
+test('LALR builds the same trees as CLR', () => {
+	for (const example of examples.filter(({ algorithm }) => algorithm === 'clr')) {
+		assert.deepEqual(run({ ...example, algorithm: 'lalr' }), run(example));
+	}
+});
+
+test('an unknown algorithm is an error', () => {
+	assert.match(run({ ...examples[0], algorithm: 'nope' }).error.message, /nope/);
 });
 
 test('an error marks the character it was reported at', () => {

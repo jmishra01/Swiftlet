@@ -49,9 +49,9 @@ pub enum LexerError {
 #[derive(Debug, Error)]
 pub enum ParseError {
     /// A Shift/reduce or reduce/reduce conflict was found in the grammar.
-    /// `description` contains the conflict type and the involved actions formatted as a string.
+    /// `description` names the possible actions, their rules and the terminal that comes next.
     /// For full detail, rebuild with `debug: true`
-    #[error("Parser conflict: {description:?}\nFor more information, run with debug: true.")]
+    #[error("Parser conflict: {description}\nFor more information, run with debug: true.")]
     Conflict { description: String },
     #[error("Didn't find transition for non-terminal: {0:?}")]
     Transition(String),

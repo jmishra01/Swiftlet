@@ -47,6 +47,12 @@ macro_rules! test_case_multi_input_texts {
 #[allow(unused_macros)]
 macro_rules! multi_test {
     ($fn_name_1:ident, $fn_name_2:ident, $grammar:expr, $text:expr, $start:expr, $algo1:expr, $algo2:expr) => {
+        /// Runs the same case with LALR.
+        mod $fn_name_1 {
+            use super::*;
+            test_case!(lalr, $grammar, $text, $start, Algorithm::LALR);
+        }
+
         test_case!($fn_name_1, $grammar, $text, $start, $algo1);
 
         test_case!($fn_name_2, $grammar, $text, $start, $algo2);
@@ -56,6 +62,12 @@ macro_rules! multi_test {
 #[allow(unused_macros)]
 macro_rules! multi_test_multi_input_texts {
     ($fn_name_1:ident, $fn_name_2:ident, $grammar:expr, $text:expr, $start:expr, $algo1:expr, $algo2:expr) => {
+        /// Runs the same case with LALR.
+        mod $fn_name_1 {
+            use super::*;
+            test_case_multi_input_texts!(lalr, $grammar, $text, $start, Algorithm::LALR);
+        }
+
         test_case_multi_input_texts!($fn_name_1, $grammar, $text, $start, $algo1);
 
         test_case_multi_input_texts!($fn_name_2, $grammar, $text, $start, $algo2);

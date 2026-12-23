@@ -440,7 +440,7 @@ impl RuleCompiler {
             }
             productions.push(alternative.clone());
         }
-        let symbol = self.insert_rules(&name, productions, RuleMeta::default());
+        let symbol = self.insert_rules(&name, productions, RuleMeta::helper());
         self.helpers.insert(key, symbol.clone());
         symbol
     }
