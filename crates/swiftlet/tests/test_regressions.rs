@@ -399,3 +399,15 @@ fn caret_lines_up_after_wide_characters() {
         assert!(message.ends_with("古古b\n    ^"), "{message}");
     }
 }
+
+#[test]
+fn alias_does_not_affect_a_rule_with_the_same_name() {
+    accepts(
+        "start: a\na: b | \"x\" -> b\nb: \"y\"",
+        &[("x", "start(b(x))"), ("y", "start(a(b(y)))")],
+    );
+    accepts(
+        "start: \"a\" -> v | \"b\" -> v",
+        &[("a", "v(a)"), ("b", "v(b)")],
+    );
+}

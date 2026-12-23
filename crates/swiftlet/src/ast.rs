@@ -3,6 +3,10 @@ use std::collections::VecDeque;
 use std::fmt::Display;
 use std::sync::Arc;
 
+/// Separates an alias from the number that keeps its rule name unique. Rule names cannot
+/// contain it.
+pub(crate) const ALIAS_SEPARATOR: char = '@';
+
 /// Represents either a token leaf or a named tree node in the parse result.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Ast {
@@ -11,6 +15,19 @@ pub enum Ast {
 }
 
 impl Ast {
+    /// Renames nodes built by alias rules from their unique rule name to the alias itself.
+    pub(crate) fn strip_alias_suffixes(&mut self) {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if let Ast::Tree(name, children) = node {
+                if let Some(end) = name.find(ALIAS_SEPARATOR) {
+                    name.truncate(end);
+                }
+                pending.extend(children);
+            }
+        }
+    }
+
     /// Returns the tree node name if this is an `AST::Tree`, otherwise `None`.
     pub fn tree_name(&self) -> Option<&str> {
         match self {

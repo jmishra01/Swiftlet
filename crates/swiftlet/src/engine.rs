@@ -1,5 +1,5 @@
 use crate::ParserConfig;
-use crate::ast::Ast;
+use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
@@ -13,6 +13,8 @@ pub struct ParserEngine {
     /// `None` when the configured start rule does not exist.
     parser: Option<Box<dyn ParserBackend + Send + Sync>>,
     start: String,
+    /// Whether some alias rules carry a suffix that must not show up in the tree.
+    has_alias_suffixes: bool,
 }
 
 impl ParserEngine {
@@ -32,10 +34,16 @@ impl ParserEngine {
                 Algorithm::CLR => Box::new(ClrParser::new(parser_frontend, parser_conf)),
             }
         });
+        let has_alias_suffixes = frontend
+            .get_parser()
+            .rules
+            .keys()
+            .any(|name| name.as_str().contains(ALIAS_SEPARATOR));
         Self {
             frontend,
             parser,
             start,
+            has_alias_suffixes,
         }
     }
 
@@ -53,7 +61,11 @@ impl ParserEngine {
             return Err(ParseError::RuleNotFound(self.start.clone()).into());
         };
         let mut tokens = self.tokenize(text);
-        parser.parse(&mut tokens)
+        let mut ast = parser.parse(&mut tokens)?;
+        if self.has_alias_suffixes {
+            ast.strip_alias_suffixes();
+        }
+        Ok(ast)
     }
 }
 

@@ -656,7 +656,7 @@ impl EarleyParser {
         {
             seq
         } else {
-            vec![Ast::Tree(rule.tree_name().to_string(), seq)]
+            vec![Ast::Tree(rule.origin.get_value(), seq)]
         }
     }
 
