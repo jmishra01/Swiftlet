@@ -20,6 +20,8 @@ Some grammars now give different trees:
 
 ### Performance
 - The lexer skips terminals that cannot start with the next character. In Rust, a 1 MB JSON text takes about 30% less time with CLR and LALR, and 20% less with Earley. In Python, where building the tree takes part of the time, shorter texts take 13% to 18% less with LALR and 9% to 13% less with Earley.
+- CLR and LALR hardly slow down with the number of keywords in a grammar, because they only try terminals that can start with the next character. In Rust, 5,000 tokens parse 2.4 times faster with 20 keywords, and 6 times faster with 150.
+- CLR and LALR allocate less memory for `*`, `+`, groups, `_rules` and `?rules`. All three algorithms match simple terminals, such as numbers, names and quoted strings, without a regex. Together with the change above, a 53 KB JSON text takes about 35% less time in Rust with CLR and LALR. Earley gains little.
 
 ### Rust: v0.5.0 & Python: v0.5.0 & npm: v0.5.0 - 2026-12-23
 
