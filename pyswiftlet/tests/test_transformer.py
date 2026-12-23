@@ -51,6 +51,82 @@ class TransformerTests(unittest.TestCase):
         without.token_callback = None
         self.assertEqual(without(tree()), ["1", "ab", "2"])
 
+    def test_transforming_while_parsing_gives_the_same_result(self) -> None:
+        class Partial(Transformer):
+            """Has no method for `pair`, whose trees are kept."""
+
+            def __init__(self):
+                super().__init__({"WORD": str.upper})
+                self.calls = []
+
+            def start(self, children):
+                self.calls.append(("start", len(children)))
+                return children
+
+            def item(self, children):
+                self.calls.append(("item", children))
+                return tuple(children)
+
+        for algorithm in ("earley", "clr", "lalr"):
+            with self.subTest(algorithm=algorithm):
+                parser = Swiftlet(
+                    "start: (item | pair)+\nitem: INT | WORD\npair: \"(\" item item \")\"\n"
+                    "%import (INT, WORD, WS)\n%ignore WS",
+                    algorithm=algorithm,
+                )
+                after, during = Partial(), Partial()
+                expected = after(parser.parse("1 x (a 2) b"))
+                result = parser.parse("1 x (a 2) b", transformer=during)
+                self.assertEqual(during.calls, after.calls)
+                self.assertEqual(str(result), str(expected))
+                self.assertEqual(result[0], (1,))
+                self.assertEqual(result[2].get_name(), "pair")
+                self.assertEqual(result[2].get_children(), ["(", ("A",), (2,), ")"])
+
+    def test_transforming_while_parsing_a_single_token(self) -> None:
+        parser = Swiftlet("?start: INT\n%import INT")
+        self.assertEqual(parser.parse("7", transformer=Transformer()), 7)
+
+    def test_transforming_while_parsing_raises_errors(self) -> None:
+        class Broken(Transformer):
+            def item(self, children):
+                return children[0].missing
+
+        parser = Swiftlet('start: item\nitem: "a"')
+        with self.assertRaisesRegex(AttributeError, "missing"):
+            parser.parse("a", transformer=Broken())
+        with self.assertRaises(ValueError):
+            parser.parse("b", transformer=Broken())
+        for wrong in (Broken, len, "item"):
+            with self.subTest(wrong=wrong):
+                with self.assertRaisesRegex(TypeError, "must be a Transformer"):
+                    parser.parse("a", transformer=wrong)
+        # The parser can still be used, also from inside a method.
+        class Nested(Transformer):
+            def item(self, children):
+                return parser.parse("a").get_name()
+
+        self.assertEqual(parser.parse("a", transformer=Nested()).get_children(), ["start"])
+
+    def test_overridden_call_is_used_while_parsing(self) -> None:
+        class Wrapped(Transformer):
+            def __call__(self, tree):
+                return ["wrapped", super().__call__(tree).get_name()]
+
+        parser = Swiftlet('start: item\nitem: "a"')
+        self.assertEqual(parser.parse("a", transformer=Wrapped()), ["wrapped", "start"])
+
+    def test_deep_trees_can_be_transformed(self) -> None:
+        class Depth(Transformer):
+            def start(self, children):
+                return 1 + max((c for c in children if isinstance(c, int)), default=0)
+
+        depth = 50_000
+        parser = Swiftlet('start: "(" start ")" | "x"', algorithm="lalr")
+        text = "(" * depth + "x" + ")" * depth
+        self.assertEqual(Depth()(parser.parse(text)), depth + 1)
+        self.assertEqual(parser.parse(text, transformer=Depth()), depth + 1)
+
     def test_visitor_visits_every_node(self) -> None:
         seen = []
 

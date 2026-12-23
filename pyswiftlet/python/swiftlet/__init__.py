@@ -3,6 +3,7 @@ from abc import ABC
 from collections import deque
 
 from ._swiftlet import *
+from ._swiftlet import _transform
 
 # ---------------------------------------------------------------------------------------------------------
 # ---------------------------
@@ -86,6 +87,8 @@ class Transformer(ABC):
     Subclasses can implement methods whose names match grammar rule names.
     Each method receives a list of transformed children and should return the
     replacement value for that node.
+
+    Call the transformer with a tree, or pass it to `Swiftlet.parse`, which is faster.
     """
     def __init__(self, token_callback: Dict[str, Callable] | None = None):
         """Create a transformer with optional token conversion callbacks."""
@@ -97,24 +100,7 @@ class Transformer(ABC):
         """Transform `tree` and return the transformed result."""
         if not isinstance(tree, Tree):
             raise ExceptionTreeType("argument type is not Tree. It's type is {}".format(type(tree)))
-        return self._transform_tree(tree)
-
-    def _transform_tree(self, ast):
-        """Transform one tree node by visiting and rewriting its children first."""
-        callbacks = self.token_callback or {}
-        children = []
-        for child in ast.get_children():
-            if isinstance(child, Tree):
-                children.append(self._transform_tree(child))
-            elif isinstance(child, Token):
-                word = child.get_word()
-                callback = callbacks.get(child.get_terminal())
-                children.append(word if callback is None else callback(word))
-        method = getattr(self, ast.get_name(), None)
-        if method is None:
-            ast.set_children(children)
-            return ast
-        return method(children)
+        return _transform(tree, self)
 
 class Visitor(ABC):
     """

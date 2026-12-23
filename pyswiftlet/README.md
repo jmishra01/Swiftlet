@@ -102,6 +102,12 @@ start
 Result:  10
 ```
 
+If you only need the result and not the tree, pass the transformer to `parse`. This is faster, because the tree is never built:
+
+```python
+result = parser.parse(text, transformer=Calculate())
+```
+
 
 ## Usage
 
