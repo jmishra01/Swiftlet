@@ -57,6 +57,20 @@ class RegressionTests(unittest.TestCase):
             self.assertTrue(all(isinstance(token, Token) for token in tokens))
             self.assertEqual([token.get_line() for token in tokens], [0, 2])
 
+    def test_offsets_count_characters(self) -> None:
+        text = "é 古古 b"
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                parser = Swiftlet(
+                    'start: "é" "古古" "b"\n%import WS\n%ignore WS', algorithm=algorithm
+                )
+                tree = parser.parse(text)
+                for token in tree.get_children():
+                    found = text[token.get_start() : token.get_end()]
+                    self.assertEqual(found, token.get_word())
+                    self.assertEqual(len(token), len(found))
+                self.assertEqual((tree.get_start(), tree.get_end()), (0, len(text)))
+
     def test_bad_grammars_raise_instead_of_ending_the_process(self) -> None:
         for grammar in (
             "start: T\nT: /(/",

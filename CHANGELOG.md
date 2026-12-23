@@ -11,6 +11,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Undefined terminals, unknown `%import` names, duplicate terminals and self-referencing terminals are grammar errors.
 - String literals resolve escapes, so `"\n"` is a line break.
 - Repeating a rule adds alternatives instead of replacing the first definition.
+- Python: token and tree offsets, and `len(token)`, count characters instead of bytes, so `text[token.get_start():token.get_end()]` is the token's text.
 
 ### Fixed
 - `/a|b/` could skip text before `b`, and alternation leaked out of its part of a terminal (`/a|b/ "c"`).

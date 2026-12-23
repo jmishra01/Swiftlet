@@ -78,8 +78,8 @@ fn build_parser<E: std::fmt::Display>(
 ///
 /// Attributes:
 ///     word (str):      Matched text.
-///     start (int):     Start byte offset in the source.
-///     end (int):       End byte offset in the source.
+///     start (int):     Start offset in the source, in characters.
+///     end (int):       End offset in the source, in characters.
 ///     line (int):      Zero-based source line.
 ///     terminal (str):  Terminal name from the grammar.
 #[pyclass(frozen, module = "swiftlet._core", skip_from_py_object, eq, hash)]
@@ -127,7 +127,7 @@ impl Token {
     }
 
     fn __len__(&self) -> usize {
-        self.word.len()
+        self.word.chars().count()
     }
 
     fn __str__(&self) -> String {
@@ -263,7 +263,7 @@ impl Tree {
         self.children.last().map(|c| c.clone_ref(py))
     }
 
-    /// Returns the start byte offset of the first descendant token.
+    /// Returns the start offset, in characters, of the first descendant token.
     fn get_start(&self, py: Python<'_>) -> PyResult<usize> {
         let first = self
             .children
@@ -280,7 +280,7 @@ impl Tree {
         }
     }
 
-    /// Returns the end byte offset of the last descendant token.
+    /// Returns the end offset, in characters, of the last descendant token.
     fn get_end(&self, py: Python<'_>) -> PyResult<usize> {
         let last = self
             .children
@@ -345,13 +345,37 @@ impl Tree {
 // AST conversion
 // ---------------------------------------------------------------------------
 
-fn convert_to_py(py: Python<'_>, ast: &Ast) -> PyResult<Py<PyAny>> {
+/// Converts byte offsets to the character offsets that Python strings use.
+struct CharOffsets {
+    /// Character offset for every byte of the text; empty if the two are the same.
+    by_byte: Vec<usize>,
+}
+
+impl CharOffsets {
+    fn new(text: &str) -> Self {
+        let mut by_byte = Vec::new();
+        if !text.is_ascii() {
+            by_byte.reserve(text.len() + 1);
+            for (index, ch) in text.chars().enumerate() {
+                by_byte.extend(std::iter::repeat_n(index, ch.len_utf8()));
+            }
+            by_byte.push(text.chars().count());
+        }
+        Self { by_byte }
+    }
+
+    fn get(&self, byte: usize) -> usize {
+        self.by_byte.get(byte).copied().unwrap_or(byte)
+    }
+}
+
+fn convert_to_py(py: Python<'_>, ast: &Ast, offsets: &CharOffsets) -> PyResult<Py<PyAny>> {
     match ast {
         Ast::Token(token) => {
             let py_token = Token {
                 word: token.word().to_string(),
-                start: token.start(),
-                end: token.end(),
+                start: offsets.get(token.start()),
+                end: offsets.get(token.end()),
                 line: token.line(),
                 terminal: token.terminal.get_value(),
             };
@@ -360,7 +384,7 @@ fn convert_to_py(py: Python<'_>, ast: &Ast) -> PyResult<Py<PyAny>> {
         Ast::Tree(name, children) => {
             let child = children
                 .iter()
-                .map(|c| convert_to_py(py, c))
+                .map(|c| convert_to_py(py, c, offsets))
                 .collect::<PyResult<Vec<_>>>()?;
             Ok(Tree {
                 name: name.to_string(),
@@ -451,11 +475,11 @@ impl Swiftlet {
     /// can run concurrently.
     fn parse(&self, py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
         let inner = Arc::clone(&self.inner);
-        let text = text.to_string();
+        let owned_text = text.to_string();
 
         let result = py.detach(move || -> Result<Ast, ParseErr> {
             let parser = inner.lock().map_err(|_| ParseErr::Lock)?;
-            catch_unwind(AssertUnwindSafe(|| parser.parse(&text)))
+            catch_unwind(AssertUnwindSafe(|| parser.parse(&owned_text)))
                 .map_err(|p| ParseErr::Panic(panic_payload_to_string(p)))?
                 .map_err(|e| ParseErr::Parse(e.to_string()))
         });
@@ -466,7 +490,7 @@ impl Swiftlet {
             ParseErr::Parse(s) => PyValueError::new_err(s),
         })?;
 
-        convert_to_py(py, &ast)
+        convert_to_py(py, &ast, &CharOffsets::new(text))
     }
 }
 
