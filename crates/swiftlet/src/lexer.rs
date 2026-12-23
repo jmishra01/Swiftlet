@@ -209,6 +209,8 @@ pub struct TerminalDef {
     pub(crate) priority: isize,
     /// Whether the grammar spells the terminal out as text rather than as a pattern.
     pub(crate) is_literal: bool,
+    /// Whether the terminal is a string written in a rule, such as a keyword.
+    pub(crate) is_in_rule: bool,
     /// Position among the grammar's terminals; the last tie-breaker between equal matches.
     pub(crate) order: usize,
     /// What a match can start with, to skip the pattern where it cannot match. `None` if
@@ -219,10 +221,10 @@ pub struct TerminalDef {
 }
 
 impl TerminalDef {
-    /// Ranks equally long matches of equal priority, smallest first: literals first, then
-    /// the order of definition.
-    pub(crate) fn tie_break(&self) -> (bool, usize) {
-        (!self.is_literal, self.order)
+    /// Ranks equally long matches of equal priority, smallest first: strings written in a rule
+    /// first, then other literals, then the order of definition.
+    pub(crate) fn tie_break(&self) -> (bool, bool, usize) {
+        (!self.is_in_rule, !self.is_literal, self.order)
     }
 
     /// Creates a literal-string terminal definition.
@@ -237,6 +239,7 @@ impl TerminalDef {
             max_width: value.len(),
             priority,
             is_literal: true,
+            is_in_rule: false,
             order: 0,
             first_bytes: FirstBytes::of_literal(value),
             scanner: None,
@@ -301,6 +304,7 @@ impl TerminalDef {
             max_width,
             priority,
             is_literal: false,
+            is_in_rule: false,
             order: 0,
             first_bytes: hir.as_ref().and_then(FirstBytes::of_regex),
             scanner: hir.as_ref().and_then(Scanner::new),

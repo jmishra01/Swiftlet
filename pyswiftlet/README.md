@@ -21,11 +21,16 @@ It accepts an EBNF-style grammar and parses input text into a tree of `Tree` and
 
 ## Installation
 
-Build and install the package from the `swiftlet` directory:
-
 ```bash
 pip install swiftlet
 ```
+
+## Performance
+
+With LALR, Swiftlet 0.5.0 parses arithmetic, JSON and SQL 6.2x to 6.9x as fast as
+[Lark](https://github.com/lark-parser/lark) on texts of 25 KB. The
+[benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results and how to run them
+yourself.
 
 ## Example
 
@@ -49,7 +54,7 @@ class Calculate(Transformer):
         return child[0] * child[2]
     
     def div(self, child):
-        return child[0] / child[1]
+        return child[0] / child[2]
     
     def terms(self, child):
         return child[0]
@@ -146,5 +151,7 @@ print(tree.get_children()[0].get_children()[0].get_word())
 - `algorithm` accepts `earley`, `clr` or `lalr`.
 - `ambiguity` accepts `resolve` or `explicit`.
 - `parse()` returns a `Tree` on success and raises `ValueError` or `RuntimeError` on failure.
+
+**Coming from Lark?** The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your code.
 
 **For more examples, please check notebooks**

@@ -46,6 +46,18 @@ class RegressionTests(unittest.TestCase):
     def test_longest_token_wins(self) -> None:
         self.check("start: A | B\nA: /a+/\nB: /[ab]{2}/", {"ab": ["ab"], "aaa": ["aaa"]})
 
+    def test_keywords_do_not_split_longer_names(self) -> None:
+        self.check(
+            'start: "if" NAME | NAME\nNAME: /[a-z]+/\n%import WS\n%ignore WS',
+            {"iffy": ["iffy"], "if y": ["if", "y"]},
+        )
+
+    def test_tokens_are_not_skipped_as_ignored_text(self) -> None:
+        self.check(
+            'start: line ("\\n" line)*\nline: NAME+\nNAME: /[a-z]+/\n%import WS\n%ignore WS',
+            {"a b\nc": ["a", "b", "\n", "c"]},
+        )
+
     def test_other_tokens_are_tried(self) -> None:
         self.check(
             'start: X Y | Z "c"\nX: "a"\nY: "bd"\nZ: "ab"',
@@ -184,6 +196,31 @@ assert len(done) == 6
         tree = Tree("a", [Tree("b", [Tree("d", [leaf])]), leaf, Tree("c", [])])
         names = [node.get_name() for node in tree.iter_subtree()]
         self.assertEqual(names, ["a", "b", "c", "d"])
+
+    def test_precedence_directives(self) -> None:
+        def grouping(node) -> str:
+            if isinstance(node, Token):
+                return node.get_word()
+            parts = [grouping(child) for child in node.get_children()]
+            return parts[0] if len(parts) == 1 else f"({''.join(parts)})"
+
+        grammar = """
+        start: e
+        e: e "+" e | e "-" e | e "*" e | e "^" e | INT
+        %left "+" "-"
+        %left "*"
+        %right "^"
+        %import INT
+        """
+        for algorithm in ALGORITHMS:
+            parser = Swiftlet(grammar, algorithm=algorithm)
+            for text, expected in (
+                ("1+2*3", "(1+(2*3))"),
+                ("8-3-2", "((8-3)-2)"),
+                ("2^3^2", "(2^(3^2))"),
+            ):
+                with self.subTest(algorithm=algorithm, text=text):
+                    self.assertEqual(grouping(parser.parse(text)), expected)
 
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:

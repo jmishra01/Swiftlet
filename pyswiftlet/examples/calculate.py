@@ -17,7 +17,7 @@ class Calculate(Transformer):
         return child[0] * child[2]
 
     def div(self, child):
-        return child[0] / child[1]
+        return child[0] / child[2]
 
     def terms(self, child):
         return child[0]

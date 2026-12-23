@@ -1,4 +1,4 @@
-use crate::grammar::Rule;
+use crate::grammar::{Precedence, Rule};
 use crate::lexer::{LexerConf, Symbol, TerminalDef, Tokenizer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
@@ -10,6 +10,8 @@ pub struct GrammarRules {
     pub(crate) rules: FxHashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
     ignore_symbols: Arc<FxHashSet<Arc<Symbol>>>,
     all_expansions: Vec<Arc<Rule>>,
+    /// Terminals listed by `%left` and `%right`.
+    precedence: HashMap<Arc<Symbol>, Precedence>,
 }
 
 impl GrammarRules {
@@ -24,7 +26,26 @@ impl GrammarRules {
             rules: rules.into_iter().collect(),
             ignore_symbols: Arc::new(ignore_symbols),
             all_expansions,
+            precedence: HashMap::new(),
         }
+    }
+
+    /// Sets the precedence of terminals. The rules must have theirs already.
+    pub(crate) fn with_precedence(mut self, precedence: HashMap<Arc<Symbol>, Precedence>) -> Self {
+        self.precedence = precedence;
+        self
+    }
+
+    /// Returns whether the grammar uses `%left` or `%right`.
+    pub(crate) fn uses_precedence(&self) -> bool {
+        !self.precedence.is_empty()
+    }
+
+    /// Decides between reducing the finished `rule` and shifting the terminal `next`: `true` means
+    /// reduce. Returns `None` unless `%left` or `%right` covers both.
+    pub(crate) fn prefers_reduce(&self, rule: &Rule, next: &Arc<Symbol>) -> Option<bool> {
+        let next = self.precedence.get(next)?;
+        Some(rule.precedence?.reduces_before(*next))
     }
 
     /// Returns cached ignored terminal symbols.

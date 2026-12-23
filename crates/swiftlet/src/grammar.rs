@@ -1,4 +1,5 @@
 use crate::lexer::{Symbol, get_symbol};
+use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::{Debug, Display};
 use std::hash::Hash;
@@ -86,6 +87,35 @@ impl RuleMeta {
     }
 }
 
+/// Which way operators of the same precedence group.
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
+pub(crate) enum Associativity {
+    /// `a - b - c` is `(a - b) - c`.
+    Left,
+    /// `a ^ b ^ c` is `a ^ (b ^ c)`.
+    Right,
+}
+
+/// What a `%left` or `%right` line gives its terminals, and the rules that contain them.
+#[derive(Debug, Clone, Copy, Hash, Eq, PartialEq)]
+pub(crate) struct Precedence {
+    /// Position of the line among all of them; higher levels bind tighter.
+    pub(crate) level: usize,
+    pub(crate) associativity: Associativity,
+}
+
+impl Precedence {
+    /// Returns whether a finished rule with this precedence is reduced when a terminal with the
+    /// precedence `next` follows. Otherwise the terminal is shifted.
+    pub(crate) fn reduces_before(self, next: Precedence) -> bool {
+        match self.level.cmp(&next.level) {
+            Ordering::Greater => true,
+            Ordering::Less => false,
+            Ordering::Equal => self.associativity == Associativity::Left,
+        }
+    }
+}
+
 /// Represents a single grammar production.
 #[derive(Clone, Debug, Hash, Eq, PartialEq)]
 pub struct Rule {
@@ -97,6 +127,8 @@ pub struct Rule {
     pub(crate) is_hidden: bool,
     /// Precomputed: rule should be expanded (flattened) in the AST.
     pub(crate) expand: bool,
+    /// Precedence of the rule's last terminal, if `%left` or `%right` gives it one.
+    pub(crate) precedence: Option<Precedence>,
 }
 
 impl Rule {
@@ -116,6 +148,7 @@ impl Rule {
             order,
             is_hidden,
             expand,
+            precedence: None,
         }
     }
 

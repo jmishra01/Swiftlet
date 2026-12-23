@@ -1,5 +1,26 @@
 # Changelog
 
+### Unreleased
+
+### Changed
+
+Some grammars now give different trees:
+- A string in a rule has the same priority as other terminals, so a keyword does not split a longer name. With `start: "if" NAME | NAME`, `iffy` is one `NAME`; it used to be `if` and `fy`. If both match the same text, the keyword is still used.
+- The same goes for any terminal that matches more text than the string. With `"-" e | NUM` and `NUM: /-?[0-9]+/`, `-5` is one `NUM`. To get the old tree, use a named terminal with a priority instead of the string, such as `MINUS.1: "-"`.
+- A terminal with priority 1 wins over a string in a rule. They used to have the same priority.
+- A token that matches right away comes before one that only matches after ignored text. So a named terminal can win over an ignored comment that starts with the same text, as a string in a rule already did. With `SLASH: "/"` and `//` comments ignored, a `///` comment can be read as a `SLASH` and a `//` comment.
+
+### Added
+- `%left` and `%right` set the precedence and associativity of operators, so `e: e "+" e | e "*" e` no longer needs one rule per level. They work the same way with Earley, CLR and LALR.
+
+### Fixed
+- A named terminal such as `NL: "\n"` was skipped if `%ignore WS` also matches it and another token could follow, so `line: NAME+ NL` joined several lines into one. Strings in a rule did not have this problem.
+- Earley rejected some texts that end in ignored text, if that starts like a token that could follow. With `NAME ("/" NAME)?` and `//` comments ignored, `a//` now parses, as it does with CLR and LALR.
+- Earley merged nested nodes of a `?rule` that is declared on several lines, such as `?e: e "+" N` and `?e: N`. It now keeps them apart, as CLR and LALR do.
+
+### Performance
+- The lexer skips terminals that cannot start with the next character. In Rust, a 1 MB JSON text takes about 30% less time with CLR and LALR, and 20% less with Earley. In Python, where building the tree takes part of the time, shorter texts take 13% to 18% less with LALR and 9% to 13% less with Earley.
+
 ### Rust: v0.5.0 & Python: v0.5.0 & npm: v0.5.0 - 2026-12-23
 
 Changes in `v0.4.0..v0.5.0`
