@@ -16,6 +16,7 @@ and developer-friendly framework for building custom parsers, interpreters, and 
 * Earley parser, capable to parse any context free grammar (CFG).
   * Use cache, to further optimize parsing.
 * Canonical LR (CLR) parser is less powerful than an Earley parser, but it is fast and memory-efficient.
+* LALR(1) parser builds much smaller tables than CLR, so it is quicker to create. It rejects a few grammars that CLR accepts.
 * EBNF base grammar
 * Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 * Builds a parse-tree (AST) based on the grammar.

@@ -1,5 +1,9 @@
 # Changelog
 
+### Unreleased
+
+- New LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, but a few grammars that work with CLR have a conflict with LALR. In Rust, a `match` on `Algorithm` without a wildcard needs a new arm.
+
 ### Rust: v0.3.0 & Python: v0.3.0 - 2026-12-23
 
 Changes in `v0.2.2..v0.3.0`

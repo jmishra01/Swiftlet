@@ -9,6 +9,7 @@ use std::sync::Arc;
 pub enum Algorithm {
     Earley,
     CLR,
+    LALR,
 }
 
 impl Display for Algorithm {
@@ -16,6 +17,7 @@ impl Display for Algorithm {
         match self {
             Algorithm::Earley => write!(f, "Earley"),
             Algorithm::CLR => write!(f, "CLR"),
+            Algorithm::LALR => write!(f, "LALR"),
         }
     }
 }
@@ -224,9 +226,10 @@ mod tests {
     }
 
     #[test]
-    fn algorithm_display_works_for_both_variants() {
+    fn algorithm_display_works_for_all_variants() {
         assert_eq!(format!("{}", Algorithm::Earley), "Earley");
         assert_eq!(format!("{}", Algorithm::CLR), "CLR");
+        assert_eq!(format!("{}", Algorithm::LALR), "LALR");
     }
 
     #[test]

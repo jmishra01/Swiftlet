@@ -7,7 +7,7 @@ It accepts an EBNF-style grammar and parses input text into a tree of `Tree` and
 ## Features
 
 - Parse context-free grammars from a string or file.
-- Choose the parsing algorithm with `earley` or `clr`.
+- Choose the parsing algorithm with `earley`, `clr` or `lalr`.
 - Control ambiguity handling with `resolve` or `explicit`.
 - Inspect the parse result as `Tree` and `Token` objects from Python.
 - Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
@@ -130,7 +130,7 @@ print(tree.get_children()[0].get_children()[0].get_word())
 
 ## Notes
 
-- `algorithm` accepts `earley` or `clr`.
+- `algorithm` accepts `earley`, `clr` or `lalr`.
 - `ambiguity` accepts `resolve` or `explicit`.
 - `parse()` returns a `Tree` on success and raises `ValueError` or `RuntimeError` on failure.
 
