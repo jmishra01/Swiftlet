@@ -18,6 +18,9 @@ Some grammars now give different trees:
 - Earley rejected some texts that end in ignored text, if that starts like a token that could follow. With `NAME ("/" NAME)?` and `//` comments ignored, `a//` now parses, as it does with CLR and LALR.
 - Earley merged nested nodes of a `?rule` that is declared on several lines, such as `?e: e "+" N` and `?e: N`. It now keeps them apart, as CLR and LALR do.
 
+### Performance
+- The lexer skips terminals that cannot start with the next character. In Rust, a 1 MB JSON text takes about 30% less time with CLR and LALR, and 20% less with Earley. In Python, where building the tree takes part of the time, shorter texts take 13% to 18% less with LALR and 9% to 13% less with Earley.
+
 ### Rust: v0.5.0 & Python: v0.5.0 & npm: v0.5.0 - 2026-12-23
 
 Changes in `v0.4.0..v0.5.0`
