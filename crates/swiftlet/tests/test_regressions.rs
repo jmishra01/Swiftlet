@@ -430,3 +430,14 @@ fn longest_token_wins_then_the_literal_then_the_first_defined() {
         }
     }
 }
+
+/// A priority can hide the conflict that lets an empty rule be reduced forever.
+#[test]
+fn clr_stops_reducing_empty_rules() {
+    let grammar = "start: A x+ | B x\nx.2: D+ y+ | D D y?\ny.5: C A? A | C? | C A?\n\
+                   A: /[ab]+/\nB: /a+/\nC: \"a\"\nD: /b+a?/";
+    let parser = parser(grammar, Algorithm::CLR, Ambiguity::Resolve);
+    for text in ["ab", "abab", "bbb"] {
+        let _ = parser.parse(text);
+    }
+}
