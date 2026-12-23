@@ -24,6 +24,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Inline regexes are Unicode-aware; `/.+/` used to panic.
 - Explicit mode builds the parts that trees have in common only once, which is about twice as fast on ambiguous text and much faster on long unambiguous text. The number of trees still grows exponentially.
 - `%ignore` accepts regexes, and matches strings literally.
+- Literals that start with an underscore, such as `"_"`, are no longer left out of the tree.
 - Ranges can be used in rules, and their endpoints are literal.
 - Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
 - Python: a panic in the Rust core raises an exception instead of ending the process.

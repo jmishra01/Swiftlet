@@ -636,6 +636,15 @@ impl RuleCompiler {
             return Ok(symbol.clone());
         }
 
+        // A leading underscore would hide the token.
+        let visible: Vec<String> = candidates
+            .iter()
+            .map(|name| match name.strip_prefix('_') {
+                Some(_) if !name.starts_with("__PATTERN__") => format!("__LITERAL__{name}"),
+                _ => name.clone(),
+            })
+            .collect();
+
         // `"if"` next to `IF: "if"` is the same token, so it shares the named terminal.
         if flags == "\""
             && self.named.get(&candidates[0]).map(String::as_str)
@@ -651,10 +660,10 @@ impl RuleCompiler {
                 && !self.named.contains_key(name)
                 && !self.anonymous.values().any(|used| used.as_str() == name)
         };
-        let name = candidates
+        let name = visible
             .iter()
             .cloned()
-            .chain((2..).map(|n| format!("{}_{n}", candidates[0])))
+            .chain((2..).map(|n| format!("{}_{n}", visible[0])))
             .find(is_free)
             .unwrap_or_default();
 
