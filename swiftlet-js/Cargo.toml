@@ -1,6 +1,6 @@
 [package]
 name = "swiftlet-js"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 description = "WebAssembly bindings behind the swiftlet-wasm npm package."
 license = "MIT"
