@@ -41,6 +41,9 @@ class RegressionTests(unittest.TestCase):
                     tree = Swiftlet(grammar, algorithm=algorithm).parse(text)
                     self.assertEqual(tree.get_children()[0].get_name(), name)
 
+    def test_longest_token_wins(self) -> None:
+        self.check("start: A | B\nA: /a+/\nB: /[ab]{2}/", {"ab": ["ab"], "aaa": ["aaa"]})
+
     def test_group_alternatives_stay_separate(self) -> None:
         self.check(
             'start: "x" ["b" | "c" "d"]',

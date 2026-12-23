@@ -411,3 +411,22 @@ fn alias_does_not_affect_a_rule_with_the_same_name() {
         &[("a", "v(a)"), ("b", "v(b)")],
     );
 }
+
+#[test]
+fn longest_token_wins_then_the_literal_then_the_first_defined() {
+    for (grammar, text, terminal) in [
+        ("start: A | B\nA: /a+/\nB: /[ab]{2}/", "ab", "B"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]{2}/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"i", "If", "IF"),
+        ("start: IF | N\nN: /[a-z]+/\nIF: \"if\"", "iffy", "N"),
+        ("start: N | M\nM: /[a-z]+/\nN: /[a-y]+/", "if", "M"),
+        ("start: N | IF\nN.1: /[a-z]+/\nIF: \"if\"", "if", "N"),
+    ] {
+        for parser in backends(grammar) {
+            let ast = parser.parse(text).unwrap();
+            let token = ast.tokens().next().unwrap();
+            assert_eq!(token.terminal(), terminal, "{text:?}\n{grammar}");
+        }
+    }
+}
