@@ -38,6 +38,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Python: deeply nested results no longer crash the interpreter. Rust: `Ast::drop_deep` frees such a result without overflowing the stack, and printing or searching it no longer recurses.
 - Token line numbers count every line break, and the error caret lines up after full-width characters.
 - `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
+- `WS_INLINE` matches only spaces and tabs. It used to match line breaks too.
 
 ### Added
 - Python: wheels for Intel Macs, ARM Linux, Alpine and older Linux systems, and a source package for everything else.

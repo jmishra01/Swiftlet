@@ -75,6 +75,13 @@ class RegressionTests(unittest.TestCase):
     def test_ignore_accepts_a_regex(self) -> None:
         self.check('start: "a" "b"\n%ignore /\\t+/', {"a\t\tb": ["a", "b"]})
 
+    def test_inline_whitespace_does_not_match_line_breaks(self) -> None:
+        self.check(
+            'start: "a" "b"\n%import WS_INLINE\n%ignore WS_INLINE',
+            {"a \t b": ["a", "b"]},
+            ["a\nb"],
+        )
+
     def test_inline_regex_matches_unicode(self) -> None:
         self.check("start: /.+/", {"aé": ["aé"]})
 

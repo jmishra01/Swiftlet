@@ -209,6 +209,13 @@ fn built_in_terminals_cover_short_names_and_escaped_quotes() {
 
 // ---------- Rules ----------
 
+#[test]
+fn inline_whitespace_does_not_match_line_breaks() {
+    let grammar = "start: \"a\" \"b\"\n%import WS_INLINE\n%ignore WS_INLINE";
+    accepts(grammar, &[("a \t b", "start(a b)")]);
+    rejects(grammar, &["a\nb", "a \r\n b"]);
+}
+
 /// Lark #526, #741.
 #[test]
 fn rules_can_match_nothing() {

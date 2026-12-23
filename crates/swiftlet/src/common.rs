@@ -23,7 +23,7 @@ pub(crate) fn build_common_terminals() -> HashMap<String, Arc<TerminalDef>> {
     let letter = "[a-zA-Z]";
     let word = format!("{letter}+");
     let cname = "[_a-zA-Z][_a-zA-Z0-9]*";
-    let ws_inline = r"(\s|\t)+";
+    let ws_inline = r"[ \t]+";
     let ws = r"[ \t\f\r\n]+";
     let cr = r"\r";
     let lf = r"\n";
