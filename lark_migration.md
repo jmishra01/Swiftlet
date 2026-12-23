@@ -176,20 +176,23 @@ alternatives with their own `->` name.
 
 ### Keywords and names
 
-A string in a rule is preferred over a regex, even if the regex matches more text. With this grammar, Swiftlet reads
-`iffy` as `if` and `fy`, while Lark's LALR parser reads it as one name:
+In versions after 0.5.0, a keyword does not split a longer name, as with Lark's LALR parser. With this grammar, both
+read `iffy` as one name, and `if y` as the keyword and a name:
 
 ```
 start: "if" NAME | NAME
 NAME: /[a-z]+/
+%ignore " "
 ```
 
-Give the keyword a name, and the longer match is used:
+Up to 0.5.0, Swiftlet prefers a string in a rule even if a regex matches more text, so it reads `iffy` as `if` and `fy`.
+If you use one of these versions, give the keyword a name, and the longer match is used:
 
 ```
 start: IF NAME | NAME
 IF: "if"
 NAME: /[a-z]+/
+%ignore " "
 ```
 
 ## Creating a parser
