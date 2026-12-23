@@ -35,6 +35,18 @@ impl LalrParser {
         parser_frontend: Arc<GrammarRuntime>,
         parser_conf: Arc<ParserConfig>,
     ) -> LalrParser {
+        LalrParser {
+            lr: Self::table_parser(parser_frontend, parser_conf, true),
+        }
+    }
+
+    /// Creates the table-driven parser alone. Without `use_priorities`, text that runs into a
+    /// conflict between reductions fails to parse.
+    pub(crate) fn table_parser(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_conf: Arc<ParserConfig>,
+        use_priorities: bool,
+    ) -> LrParser {
         let (rules, mapped) = setup(parser_frontend.clone(), non_terms!(parser_conf.start));
         let automaton = Automaton::new(&rules, &mapped);
 
@@ -44,9 +56,14 @@ impl LalrParser {
         }
 
         let (action, goto) = automaton.tables(&rules, &mapped);
-        LalrParser {
-            lr: LrParser::new(parser_frontend, parser_conf, rules, action, goto),
-        }
+        LrParser::new(
+            parser_frontend,
+            parser_conf,
+            rules,
+            action,
+            goto,
+            use_priorities,
+        )
     }
 }
 

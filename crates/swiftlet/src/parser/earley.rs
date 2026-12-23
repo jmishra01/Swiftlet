@@ -4,8 +4,10 @@ use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, DottedRules, Item, Step};
+use crate::parser::lalr::LalrParser;
+use crate::parser::lr::LrParser;
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
-use crate::parser_frontends::GrammarRuntime;
+use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -56,9 +58,12 @@ pub struct EarleyParser {
     parser_config: Arc<ParserConfig>,
     /// The rules of the grammar and the augmented start rule (`$root -> <start>`).
     rules: DottedRules,
-    /// Whether any rule declares a priority. Choosing by priority needs every derivation, so
-    /// grammars without one skip that work.
-    uses_priorities: bool,
+    /// Whether the grammar has rule priorities, `%left` or `%right`. Choosing by them needs every
+    /// derivation, so grammars without them skip that work.
+    has_preferences: bool,
+    /// Finds the tree that `%left` and `%right` prefer in linear time, for most texts. It is only
+    /// a shortcut: building every derivation to choose one takes cubic time.
+    shortcut: Option<LrParser>,
 }
 
 impl EarleyParser {
@@ -76,16 +81,36 @@ impl EarleyParser {
             grammar.rules.values().flatten(),
             parser_frontend.get_lexer(),
         );
-        let uses_priorities = grammar
-            .get_all_expansion()
-            .iter()
-            .any(|rule| rule.rule_option.declared_priority() > 0);
+        let has_preferences = grammar.uses_precedence()
+            || grammar
+                .get_all_expansion()
+                .iter()
+                .any(|rule| rule.rule_option.declared_priority() > 0);
+        let shortcut = Self::allows_shortcut(grammar, &parser_config).then(|| {
+            LalrParser::table_parser(parser_frontend.clone(), parser_config.clone(), false)
+        });
         Self {
             parser_frontend,
             parser_config,
             rules,
-            uses_priorities,
+            has_preferences,
+            shortcut,
         }
+    }
+
+    /// Returns whether the LR tables lead to the tree that this parser would choose.
+    fn allows_shortcut(grammar: &GrammarRules, config: &ParserConfig) -> bool {
+        grammar.uses_precedence()
+            && matches!(config.ambiguity, Ambiguity::Resolve)
+            // The debug output is about Earley items.
+            && !config.debug
+            // In these cases the two parsers write the same derivation as different trees.
+            && !config.start.starts_with('_')
+            && grammar.get_all_expansion().iter().all(|rule| {
+                // Rule priorities are added up over the whole tree here.
+                rule.rule_option.declared_priority() == 0
+                    && !(rule.expand && rule.expansion.contains(&rule.origin))
+            })
     }
 
     // -- Tree reconstruction --------------------------------------------------------
@@ -349,6 +374,12 @@ impl ParserBackend for EarleyParser {
     /// If that fails although other tokens could have been chosen, the text is parsed again
     /// following all of them.
     fn parse(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        if let Some(shortcut) = &self.shortcut {
+            let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
+            if let Ok(ast) = shortcut.parse_preferred(&mut tokenizer) {
+                return Ok(ast);
+            }
+        }
         let mut has_alternatives = false;
         let result = self.parse_preferred(token_iter, &mut has_alternatives);
         if result.is_err() && has_alternatives {
@@ -526,7 +557,7 @@ impl EarleyParser {
 
     /// Returns whether one derivation per item is enough to build the result.
     fn keeps_one_derivation(&self) -> bool {
-        matches!(self.parser_config.ambiguity, Ambiguity::Resolve) && !self.uses_priorities
+        matches!(self.parser_config.ambiguity, Ambiguity::Resolve) && !self.has_preferences
     }
 
     /// Returns the completed start item in the last column.
@@ -540,8 +571,8 @@ impl EarleyParser {
         let item = self.accepted_item(chart)?;
         match self.parser_config.ambiguity {
             Ambiguity::Resolve => {
-                if self.uses_priorities {
-                    Self::prefer_priorities(chart, item);
+                if self.has_preferences {
+                    self.prefer_derivations(chart, item);
                 }
                 Some(self.root(self.build_sequence(chart, item)))
             }
@@ -563,9 +594,10 @@ impl EarleyParser {
     /// Moves the best derivation of every item below `root` to the front, where
     /// `build_sequence` looks for it.
     ///
-    /// The best derivation has the highest sum of rule priorities; on a tie the first one found
-    /// stays. Derivations that contain themselves are skipped.
-    fn prefer_priorities(chart: &mut Chart, root: u32) {
+    /// `%left` and `%right` decide first: see `compare_precedence`. Otherwise the best derivation
+    /// has the highest sum of rule priorities, and on a tie the first one found stays.
+    /// Derivations that contain themselves are skipped.
+    fn prefer_derivations(&self, chart: &mut Chart, root: u32) {
         /// An item being evaluated: the derivation to look at next, and the best one so far.
         struct Frame {
             item: u32,
@@ -578,7 +610,9 @@ impl EarleyParser {
             best: None,
         };
 
-        let mut scores: FxHashMap<u32, usize> = FxHashMap::default();
+        let uses_precedence = self.parser_frontend.get_parser().uses_precedence();
+        // The priorities of each finished item, and how many were finished before it.
+        let mut scores: FxHashMap<u32, (usize, usize)> = FxHashMap::default();
         let mut active: FxHashSet<u32> = FxHashSet::from_iter([root]);
         let mut stack = vec![frame(root)];
 
@@ -589,7 +623,8 @@ impl EarleyParser {
                 // score, so that it is tried again when reached some other way.
                 if let Some((score, best)) = top.best {
                     chart.prefer(item, best);
-                    scores.insert(item, score);
+                    let rank = scores.len();
+                    scores.insert(item, (score, rank));
                 }
                 active.remove(&item);
                 let failed = top.best.is_none();
@@ -609,7 +644,7 @@ impl EarleyParser {
             let mut missing = None;
             for part in Self::parts(backpointer).into_iter().flatten() {
                 match scores.get(&part) {
-                    Some(part_score) => score = score.saturating_add(*part_score),
+                    Some((part_score, _)) => score = score.saturating_add(*part_score),
                     None => {
                         missing = Some(part);
                         break;
@@ -620,12 +655,111 @@ impl EarleyParser {
                 Some(part) if active.insert(part) => stack.push(frame(part)),
                 Some(_) => top.next += 1,
                 None => {
-                    if top.best.is_none_or(|(best, _)| score > best) {
+                    let is_better = top.best.is_none_or(|(best_score, best)| {
+                        uses_precedence
+                            .then(|| {
+                                let best = chart.derivation(item, best)?;
+                                self.compare_precedence(chart, &scores, backpointer, best)
+                            })
+                            .flatten()
+                            .unwrap_or(score > best_score)
+                    });
+                    if is_better {
                         top.best = Some((score, top.next));
                     }
                     top.next += 1;
                 }
             }
+        }
+    }
+
+    /// Returns whether `%left` and `%right` prefer the derivation `new` of an item to `best`, or
+    /// `None` if they do not decide.
+    ///
+    /// An LR parser would build either tree with a series of shifts and reductions. At the first
+    /// step where the two differ it is in the same state for both, so that is the conflict that
+    /// it would have to settle. Deciding by that step gives the tree that CLR and LALR build.
+    ///
+    /// All items below both derivations must be in `finished`, with their best derivation first.
+    fn compare_precedence<'c>(
+        &self,
+        chart: &'c Chart<'c>,
+        finished: &FxHashMap<u32, (usize, usize)>,
+        new: &'c Backpointer,
+        best: &'c Backpointer,
+    ) -> Option<bool> {
+        /// A parser step that is still to come. Items stand for all steps that build them.
+        #[derive(Clone, Copy)]
+        enum Action<'c> {
+            Item(u32),
+            Shift(&'c Token),
+            Reduce(&'c Rule),
+        }
+        /// Queues the steps of a derivation. Steps are taken from the end.
+        fn push<'c>(
+            chart: &'c Chart<'c>,
+            backpointer: &'c Backpointer,
+            steps: &mut Vec<Action<'c>>,
+        ) {
+            match backpointer {
+                // Leo items only exist when a single derivation is kept.
+                Backpointer::Init | Backpointer::Leo { .. } => {}
+                Backpointer::Scan { parent, token } => {
+                    steps.push(Action::Shift(token));
+                    steps.push(Action::Item(*parent));
+                }
+                Backpointer::Complete { parent, completer } => {
+                    steps.push(Action::Reduce(chart.rule(*completer)));
+                    steps.push(Action::Item(*completer));
+                    steps.push(Action::Item(*parent));
+                }
+            }
+        }
+
+        let grammar = self.parser_frontend.get_parser();
+        let rank = |step: &Action| match step {
+            Action::Item(item) => finished.get(item).map(|(_, rank)| *rank),
+            _ => None,
+        };
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        push(chart, new, &mut left);
+        push(chart, best, &mut right);
+
+        loop {
+            let (new, best) = (*left.last()?, *right.last()?);
+            // An item is finished after everything below it. Opening the later one first
+            // therefore never misses an item that both have, which can be skipped as a whole.
+            let (new_rank, best_rank) = (rank(&new), rank(&best));
+            if new_rank.is_some() && new_rank == best_rank {
+                left.pop();
+                right.pop();
+                continue;
+            }
+            let (steps, step) = if new_rank > best_rank {
+                (&mut left, new)
+            } else {
+                (&mut right, best)
+            };
+            if let Action::Item(item) = step {
+                steps.pop();
+                push(chart, &chart.items[item].backpointer, steps);
+                continue;
+            }
+            match (new, best) {
+                (Action::Reduce(rule), Action::Shift(token)) => {
+                    return grammar.prefers_reduce(rule, &token.terminal);
+                }
+                (Action::Shift(token), Action::Reduce(rule)) => {
+                    return grammar
+                        .prefers_reduce(rule, &token.terminal)
+                        .map(|reduce| !reduce);
+                }
+                (Action::Shift(new), Action::Shift(best)) if new.terminal == best.terminal => {}
+                (Action::Reduce(new), Action::Reduce(best)) if std::ptr::eq(new, best) => {}
+                _ => return None,
+            }
+            left.pop();
+            right.pop();
         }
     }
 
@@ -661,6 +795,7 @@ mod tests {
     use super::*;
     use crate::grammar::Algorithm;
     use crate::load_grammar::load_grammar;
+    use crate::parser::clr::ClrParser;
 
     fn normalize_grammar(grammar: &str) -> String {
         let mut normalized = grammar
@@ -734,5 +869,86 @@ mod tests {
         let parser = EarleyParser::new(pf.clone(), parser_opt);
         let mut tk = pf.tokenizer("abc");
         assert!(parser.parse(&mut tk).is_ok());
+    }
+
+    /// Random operators (binary, prefix and postfix, some sharing a level) and random texts: Earley
+    /// has to choose the tree that the LR tables lead to, with and without its shortcut.
+    #[test]
+    fn precedence_leads_to_the_same_tree_as_lr_tables() {
+        let mut seed = 7u64;
+        let mut random = |limit: usize| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % limit
+        };
+        let operators = ["+", "-", "*", "/", "^", "!", "~"];
+        let mut compared = 0;
+        for _ in 0..150 {
+            let mut levels: Vec<Vec<&str>> = vec![Vec::new(); 1 + random(4)];
+            // 0: binary, 1: prefix, 2: postfix, 3: ternary with a colon.
+            let mut kinds = Vec::new();
+            let mut alternatives = Vec::new();
+            for operator in operators {
+                let kind = [0, 0, 0, 1, 2, 3][random(6)];
+                let level = random(levels.len());
+                levels[level].push(operator);
+                kinds.push(kind);
+                alternatives.push(match kind {
+                    0 => format!("e \"{operator}\" e"),
+                    1 => format!("\"{operator}\" e"),
+                    2 => format!("e \"{operator}\""),
+                    _ => format!("e \"{operator}\" e \":\" e"),
+                });
+            }
+            let mut grammar = format!("start: e\ne: {} | \"1\"\n", alternatives.join(" | "));
+            if kinds.contains(&3) {
+                let level = random(levels.len());
+                levels[level].push(":");
+            }
+            for level in levels.iter().filter(|level| !level.is_empty()) {
+                let directive = ["%left", "%right"][random(2)];
+                grammar += &format!("{directive} \"{}\"\n", level.join("\" \""));
+            }
+            let frontend = load_grammar(&grammar).unwrap();
+            let config = Arc::new(ParserConfig::default());
+            let earley = EarleyParser::new(frontend.clone(), config.clone());
+            let mut forest = EarleyParser::new(frontend.clone(), config.clone());
+            assert!(forest.shortcut.take().is_some());
+            let clr = ClrParser::new(frontend.clone(), config.clone());
+            let lalr = LalrParser::new(frontend.clone(), config);
+            lalr.check()
+                .unwrap_or_else(|err| panic!("{err}\n{grammar}"));
+
+            for _ in 0..40 {
+                let mut text = "1".to_string();
+                for _ in 0..random(6) {
+                    let index = random(operators.len());
+                    let operator = operators[index];
+                    let other = ["1", "1", "1+1"][random(3)];
+                    let other = if kinds[0] == 0 { other } else { "1" };
+                    text = match kinds[index] {
+                        0 if random(2) == 0 => format!("{other}{operator}{text}"),
+                        0 => format!("{text}{operator}{other}"),
+                        1 => format!("{operator}{text}"),
+                        2 => format!("{text}{operator}"),
+                        _ => format!("{text}{operator}1:{other}"),
+                    };
+                }
+                let parse = |parser: &dyn ParserBackend| {
+                    let tree = parser.parse(&mut frontend.tokenizer(&text));
+                    tree.ok().map(|tree| format!("{tree:?}"))
+                };
+                let expected = parse(&lalr);
+                assert_eq!(parse(&clr), expected, "{text}\n{grammar}");
+                // An LR parser may give up on a text after settling a conflict; Earley does not.
+                if expected.is_some() {
+                    assert_eq!(parse(&earley), expected, "{text}\n{grammar}");
+                    assert_eq!(parse(&forest), expected, "{text}\n{grammar}");
+                    compared += 1;
+                }
+            }
+        }
+        assert!(compared > 4000, "{compared}");
     }
 }

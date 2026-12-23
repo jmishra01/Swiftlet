@@ -12,7 +12,7 @@ use crate::{
     non_terms,
     parser::ParserBackend,
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
-    parser_frontends::GrammarRuntime,
+    parser_frontends::{GrammarRules, GrammarRuntime},
     terms,
 };
 use indexmap::IndexSet;
@@ -85,6 +85,30 @@ pub(crate) fn nullable_set(rules: &[Arc<Rule>]) -> FxHashSet<Arc<Symbol>> {
     }
 }
 
+/// Settles the shift-reduce conflicts that `%left` and `%right` cover.
+fn apply_precedence(grammar: &GrammarRules, rules: &[Arc<Rule>], action: &mut Action) {
+    if !grammar.uses_precedence() {
+        return;
+    }
+    for ((_, terminal), actions) in action.iter_mut() {
+        if !actions.iter().any(|a| matches!(a, ParseAction::Shift(_))) {
+            continue;
+        }
+        let mut shifts = true;
+        actions.retain(|action| {
+            let ParseAction::Reduce(rule) = action else {
+                return true;
+            };
+            let prefers_reduce = grammar.prefers_reduce(&rules[*rule], terminal);
+            shifts &= prefers_reduce != Some(true);
+            prefers_reduce != Some(false)
+        });
+        if !shifts {
+            actions.retain(|action| !matches!(action, ParseAction::Shift(_)));
+        }
+    }
+}
+
 /// Runs an LR automaton described by ACTION and GOTO tables. State 0 is the initial state.
 pub(crate) struct LrParser {
     parser_frontend: Arc<GrammarRuntime>,
@@ -96,19 +120,30 @@ pub(crate) struct LrParser {
 
 impl LrParser {
     /// Creates a parser from finished tables; `Reduce` actions index into `rules`.
+    ///
+    /// Without `use_priorities`, conflicts between reductions stay conflicts.
     pub(crate) fn new(
         parser_frontend: Arc<GrammarRuntime>,
         parser_conf: Arc<ParserConfig>,
         rules: Vec<Arc<Rule>>,
-        action: Action,
+        mut action: Action,
         goto: GoTo,
+        use_priorities: bool,
     ) -> Self {
+        apply_precedence(parser_frontend.get_parser(), &rules, &mut action);
+
         #[cfg(feature = "debug")]
         if parser_conf.debug {
             debug_tables(&action, &goto);
         }
 
-        let table = LrTable::new(parser_frontend.get_lexer(), &rules, action, &goto);
+        let table = LrTable::new(
+            parser_frontend.get_lexer(),
+            &rules,
+            action,
+            &goto,
+            use_priorities,
+        );
 
         Self {
             parser_frontend,
@@ -116,6 +151,13 @@ impl LrParser {
             rules,
             table,
         }
+    }
+
+    /// Parses with the preferred token at every position, without trying the others.
+    pub(crate) fn parse_preferred(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        self.run(tokenizer, |tokenizer, state| {
+            self.get_lookahead(tokenizer, state)
+        })
     }
 
     /// Describes the conflict between `actions` when `terminal` comes next.
@@ -375,7 +417,7 @@ impl ParserBackend for LrParser {
         &self.parser_frontend
     }
 
-    /// Reports the first conflict that rule priorities do not settle.
+    /// Reports the first conflict that precedence and rule priorities do not settle.
     fn check(&self) -> Result<(), SwiftletError> {
         match self.table.first_conflict() {
             Some((terminal, actions)) => Err(self.conflict(terminal, actions)),
@@ -386,15 +428,13 @@ impl ParserBackend for LrParser {
     /// Drives the shift/reduce loop to completion, returning the root [`Ast`] node.
     ///
     /// Processes tokens one at a time using the precomputed ACTION and GOTO tables.
-    /// Returns an error if a shift-reduce conflict can't be resolved by priority, if a
+    /// Returns an error if a conflict can't be resolved by precedence or priority, if a
     /// required GOTO entry is missing, or if the input does not conform to the grammar.
     ///
     /// The preferred token is used at every position. Only if the text does not parse that way
     /// are the other matching tokens tried.
     fn parse(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let result = self.run(tokenizer, |tokenizer, state| {
-            self.get_lookahead(tokenizer, state)
-        });
+        let result = self.parse_preferred(tokenizer);
         if matches!(
             result,
             Err(SwiftletError::Parse(ParseError::FailedToParse { .. }))

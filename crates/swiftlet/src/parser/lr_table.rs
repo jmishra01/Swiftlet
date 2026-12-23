@@ -26,7 +26,7 @@ pub(crate) enum Cell {
     /// Reduce by this rule.
     Reduce(u32),
     Accept,
-    /// Several actions are possible, and no priority decides between them.
+    /// Several actions are possible, and neither precedence nor priority decides between them.
     Conflict,
 }
 
@@ -49,7 +49,13 @@ pub(crate) struct LrTable {
 }
 
 impl LrTable {
-    pub(crate) fn new(lexer: &LexerConf, rules: &[Arc<Rule>], action: Action, goto: &GoTo) -> Self {
+    pub(crate) fn new(
+        lexer: &LexerConf,
+        rules: &[Arc<Rule>],
+        action: Action,
+        goto: &GoTo,
+        use_priorities: bool,
+    ) -> Self {
         let mut non_terminal_ids: FxHashMap<&Arc<Symbol>, usize> = FxHashMap::default();
         let mut origins = Vec::with_capacity(rules.len());
         for rule in rules {
@@ -95,7 +101,7 @@ impl LrTable {
             if let Some(def) = lexer.get_terminal_def(&symbol) {
                 expected[state].push((terminal, def.clone()));
             }
-            let cell = decide(rules, &choices);
+            let cell = decide(rules, &choices, use_priorities);
             actions[state * terminals.len() + terminal] = cell;
             if cell == Cell::Conflict {
                 conflicts.insert((state, terminal), choices);
@@ -156,8 +162,8 @@ impl LrTable {
 }
 
 /// Picks the action to take. Priorities only settle a choice between reductions, and only if they
-/// all differ.
-fn decide(rules: &[Arc<Rule>], actions: &IndexSet<ParseAction>) -> Cell {
+/// all differ. `%left` and `%right` have been applied already.
+fn decide(rules: &[Arc<Rule>], actions: &IndexSet<ParseAction>, use_priorities: bool) -> Cell {
     let cell = |action: &ParseAction| match action {
         ParseAction::Shift(state) => Cell::Shift(*state as u32),
         ParseAction::Reduce(rule) => Cell::Reduce(*rule as u32),
@@ -165,6 +171,9 @@ fn decide(rules: &[Arc<Rule>], actions: &IndexSet<ParseAction>) -> Cell {
     };
     if actions.len() == 1 {
         return cell(&actions[0]);
+    }
+    if !use_priorities {
+        return Cell::Conflict;
     }
     let mut choices = Vec::with_capacity(actions.len());
     for action in actions {

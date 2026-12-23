@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Added
+- `%left` and `%right` set the precedence and associativity of operators, so `e: e "+" e | e "*" e` no longer needs one rule per level. They work the same way with Earley, CLR and LALR.
+
 ### Rust: v0.4.0 & Python: v0.4.0 & npm: v0.4.0 - 2026-12-23
 
 Changes in `v0.3.0..v0.4.0`

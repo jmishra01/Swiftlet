@@ -185,6 +185,31 @@ assert len(done) == 6
         names = [node.get_name() for node in tree.iter_subtree()]
         self.assertEqual(names, ["a", "b", "c", "d"])
 
+    def test_precedence_directives(self) -> None:
+        def grouping(node) -> str:
+            if isinstance(node, Token):
+                return node.get_word()
+            parts = [grouping(child) for child in node.get_children()]
+            return parts[0] if len(parts) == 1 else f"({''.join(parts)})"
+
+        grammar = """
+        start: e
+        e: e "+" e | e "-" e | e "*" e | e "^" e | INT
+        %left "+" "-"
+        %left "*"
+        %right "^"
+        %import INT
+        """
+        for algorithm in ALGORITHMS:
+            parser = Swiftlet(grammar, algorithm=algorithm)
+            for text, expected in (
+                ("1+2*3", "(1+(2*3))"),
+                ("8-3-2", "((8-3)-2)"),
+                ("2^3^2", "(2^(3^2))"),
+            ):
+                with self.subTest(algorithm=algorithm, text=text):
+                    self.assertEqual(grouping(parser.parse(text)), expected)
+
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:
             with self.assertRaises(ValueError):
