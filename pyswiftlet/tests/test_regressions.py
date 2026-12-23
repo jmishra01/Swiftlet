@@ -51,6 +51,15 @@ class RegressionTests(unittest.TestCase):
             ["ab", "abe"],
         )
 
+    def test_rule_priority(self) -> None:
+        for grammar, text, name in (
+            ('start: x | y\nx: "a"\ny.5: "a"', "a", "y"),
+        ):
+            for algorithm in ALGORITHMS:
+                with self.subTest(grammar=grammar, algorithm=algorithm):
+                    tree = Swiftlet(grammar, algorithm=algorithm).parse(text)
+                    self.assertEqual(tree.get_children()[0].get_name(), name)
+
     def test_group_alternatives_stay_separate(self) -> None:
         self.check(
             'start: "x" ["b" | "c" "d"]',

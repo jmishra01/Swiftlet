@@ -25,6 +25,7 @@ pub(crate) struct RuleMeta {
     expand: bool,
     priority: usize,
     alias_rule: Option<Vec<String>>,
+    is_alias: bool,
 }
 
 impl RuleMeta {
@@ -34,7 +35,22 @@ impl RuleMeta {
             expand,
             priority,
             alias_rule,
+            is_alias: false,
         }
+    }
+
+    /// Creates metadata for the rule behind an `expansion -> name` alias.
+    pub(crate) fn alias() -> Self {
+        Self {
+            priority: 1,
+            is_alias: true,
+            ..Default::default()
+        }
+    }
+
+    /// Returns the priority the grammar gives this rule; an alias has none of its own.
+    pub(crate) fn declared_priority(&self) -> usize {
+        if self.is_alias { 0 } else { self.priority }
     }
 
     /// Returns whether this rule should be expanded (flattened) in tree building.
