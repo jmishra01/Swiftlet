@@ -4,7 +4,7 @@ import subprocess
 import sys
 import unittest
 
-from swiftlet import Swiftlet, Token
+from swiftlet import Swiftlet, Token, Tree
 
 from helpers import ALGORITHMS
 
@@ -151,6 +151,39 @@ assert len(done) == 6
 """
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_parsed_tokens_equal_constructed_ones(self) -> None:
+        parsed = Swiftlet('start: "é" B\nB: "b"').parse("éb").get_children()[1]
+        same = Token("b", 1, 2, 0, "B")
+        self.assertEqual(parsed, same)
+        self.assertEqual(hash(parsed), hash(same))
+        self.assertEqual((str(parsed), repr(parsed)), (str(same), repr(same)))
+        for other in (
+            Token("c", 1, 2, 0, "B"),
+            Token("b", 0, 2, 0, "B"),
+            Token("b", 1, 3, 0, "B"),
+            Token("b", 1, 2, 1, "B"),
+            Token("b", 1, 2, 0, "C"),
+            "b",
+            None,
+        ):
+            with self.subTest(other=other):
+                self.assertNotEqual(parsed, other)
+
+    def test_tokens_outlive_their_tree_and_parser(self) -> None:
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                parser = Swiftlet("start: WORD\n%import WORD", algorithm=algorithm)
+                tree = parser.parse("hello")
+                token = tree.get_children()[0]
+                del parser, tree
+                self.assertEqual((token.get_word(), token.get_terminal()), ("hello", "WORD"))
+
+    def test_iter_subtree_is_breadth_first(self) -> None:
+        leaf = Token("x", 0, 1, 0, "X")
+        tree = Tree("a", [Tree("b", [Tree("d", [leaf])]), leaf, Tree("c", [])])
+        names = [node.get_name() for node in tree.iter_subtree()]
+        self.assertEqual(names, ["a", "b", "c", "d"])
 
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:
