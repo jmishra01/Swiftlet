@@ -160,6 +160,16 @@ fn differently_cased_terminals_do_not_collide() {
 }
 
 #[test]
+fn literals_with_a_leading_underscore_stay_in_the_tree() {
+    accepts(
+        r#"start: "a" "_" "_b"i "__c""#,
+        &[("a__b__c", "start(a _ _b __c)")],
+    );
+    // A terminal that is named to be hidden still is, even when written as a literal.
+    accepts("start: \"a\" \"_x\"\n_X: \"_x\"", &[("a_x", "start(a)")]);
+}
+
+#[test]
 fn inline_regexes_are_unicode_by_default() {
     accepts("start: /.+/", &[("aé", "start(aé)")]);
     accepts(r"start: /\w+/ /\W/", &[("é!", "start(é !)")]);

@@ -20,6 +20,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Terminals that differ only in case (`"a"` and `"A"`) no longer collide, and an alias can be used more than once.
 - Inline regexes are Unicode-aware; `/.+/` used to panic.
 - `%ignore` accepts regexes, and matches strings literally.
+- Literals that start with an underscore, such as `"_"`, are no longer left out of the tree.
 - Ranges can be used in rules, and their endpoints are literal.
 - Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
 - Python: a panic in the Rust core raises an exception instead of ending the process.

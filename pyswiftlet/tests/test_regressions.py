@@ -42,6 +42,9 @@ class RegressionTests(unittest.TestCase):
     def test_differently_cased_literals_do_not_collide(self) -> None:
         self.check('start: "a" "A"', {"aA": ["a", "A"]}, ["aa", "AA"])
 
+    def test_literals_with_a_leading_underscore_stay_in_the_tree(self) -> None:
+        self.check('start: "a" "_" "_b"', {"a__b": ["a", "_", "_b"]})
+
     def test_ignore_accepts_a_regex(self) -> None:
         self.check('start: "a" "b"\n%ignore /\\t+/', {"a\t\tb": ["a", "b"]})
 
