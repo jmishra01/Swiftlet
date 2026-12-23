@@ -28,6 +28,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Loading time no longer doubles with every optional in a rule.
 - Token line numbers count every line break, and the error caret lines up after full-width characters.
 - `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
+- `WS_INLINE` matches only spaces and tabs. It used to match line breaks too.
 
 ### Added
 - Grammars can contain `//` comments, `\` line continuations and a byte order mark.
