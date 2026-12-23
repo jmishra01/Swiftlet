@@ -455,6 +455,7 @@ impl EarleyParser {
                 .take_while(|other| {
                     other.probe.priority == best.probe.priority
                         && other.probe.next_start == best.probe.next_start
+                        && other.terminal.is_in_rule == best.terminal.is_in_rule
                 })
                 .count();
             *has_alternatives |= used < candidates.len();

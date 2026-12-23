@@ -557,6 +557,46 @@ fn longest_token_wins_then_the_literal_then_the_first_defined() {
     }
 }
 
+#[test]
+fn keywords_in_rules_do_not_split_longer_names() {
+    let names = "NAME: /[a-z]+/\n%import WS\n%ignore WS";
+    accepts(
+        &format!("start: \"if\" NAME | NAME\n{names}"),
+        &[("iffy", "start(iffy)"), ("if y", "start(if y)")],
+    );
+    accepts(
+        &format!("start: \"if\"i NAME | NAME\n{names}"),
+        &[("iffy", "start(iffy)"), ("IF y", "start(IF y)")],
+    );
+    accepts(
+        &format!("start: item+\nitem: \"not\" NAME -> no | NAME -> yes\n{names}"),
+        &[("nothing not a", "start(yes(nothing) no(not a))")],
+    );
+    // A keyword still wins if both match the same text, whatever the order of the rules.
+    for rules in ["assign | when", "when | assign"] {
+        accepts(
+            &format!("start: {rules}\nassign: NAME NAME\nwhen: \"if\" NAME\n{names}"),
+            &[
+                ("if x", "start(when(if x))"),
+                ("iffy x", "start(assign(iffy x))"),
+            ],
+        );
+    }
+    let grammar = format!("start: NAME NAME -> assign | \"if\" NAME -> when\n{names}");
+    let ast = parser(&grammar, Algorithm::Earley, Ambiguity::Explicit).parse("if x");
+    assert_eq!(show(&ast.unwrap()), "when(if x)");
+    // The shorter token is used where the longer one does not fit.
+    accepts(
+        &format!("start: \"if\" NAME \"!\" | NAME\n{names}"),
+        &[("iffy!", "start(if fy !)")],
+    );
+    // A priority still comes before the length.
+    accepts(
+        "start: IF NAME | NAME\nIF.1: \"if\"\nNAME: /[a-z]+/",
+        &[("iffy", "start(if fy)")],
+    );
+}
+
 /// A priority can hide the conflict that lets an empty rule be reduced forever.
 #[test]
 fn clr_stops_reducing_empty_rules() {

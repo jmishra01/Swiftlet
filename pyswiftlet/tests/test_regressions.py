@@ -46,6 +46,12 @@ class RegressionTests(unittest.TestCase):
     def test_longest_token_wins(self) -> None:
         self.check("start: A | B\nA: /a+/\nB: /[ab]{2}/", {"ab": ["ab"], "aaa": ["aaa"]})
 
+    def test_keywords_do_not_split_longer_names(self) -> None:
+        self.check(
+            'start: "if" NAME | NAME\nNAME: /[a-z]+/\n%import WS\n%ignore WS',
+            {"iffy": ["iffy"], "if y": ["if", "y"]},
+        )
+
     def test_other_tokens_are_tried(self) -> None:
         self.check(
             'start: X Y | Z "c"\nX: "a"\nY: "bd"\nZ: "ab"',

@@ -584,18 +584,19 @@ impl RuleCompiler {
                 let raw = raw.strip_suffix('"').unwrap_or(raw);
                 let candidates = [raw.to_uppercase(), raw.to_string()];
                 self.register(value, flags, &candidates, |name, value| {
-                    if ignore_case {
+                    let mut terminal = if ignore_case {
                         let flags = RegexFlag {
                             i: true,
                             ..Default::default()
                         };
                         let pattern = fancy_regex::escape(value);
-                        let mut terminal = TerminalDef::try_with_regex(name, &pattern, flags, 1)?;
-                        terminal.is_literal = true;
-                        Ok(terminal)
+                        TerminalDef::try_with_regex(name, &pattern, flags, 0)?
                     } else {
-                        Ok(TerminalDef::with_string(name, value, 1))
-                    }
+                        TerminalDef::with_string(name, value, 0)
+                    };
+                    terminal.is_literal = true;
+                    terminal.is_in_rule = true;
+                    Ok(terminal)
                 })
                 .map(Some)
             }
