@@ -72,7 +72,7 @@ class RegressionTests(unittest.TestCase):
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:
             with self.assertRaises(ValueError):
-                Swiftlet('start: "a"', start="nope", algorithm=algorithm).parse("a")
+                Swiftlet('start: "a"', start="nope", algorithm=algorithm)
 
 
 if __name__ == "__main__":

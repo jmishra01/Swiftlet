@@ -39,6 +39,14 @@ impl ParserEngine {
         }
     }
 
+    /// Reports a missing start rule, or a grammar that does not suit the algorithm.
+    pub(crate) fn check(&self) -> Result<(), SwiftletError> {
+        match &self.parser {
+            Some(parser) => parser.check(),
+            None => Err(ParseError::RuleNotFound(self.start.clone()).into()),
+        }
+    }
+
     /// Tokenizes input text using the parser frontend's cached ignore symbols.
     pub(crate) fn tokenize(&self, text: &str) -> Tokenizer {
         self.frontend.tokenizer(text)

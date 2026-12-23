@@ -1,11 +1,14 @@
-use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyValueError};
+use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyList;
+use std::ffi::CString;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
-    ast::Ast, grammar::Algorithm as RustAlgorithm,
+    ast::Ast,
+    error::{ParseError, SwiftletError},
+    grammar::Algorithm as RustAlgorithm,
 };
 
 // ---------------------------------------------------------------------------
@@ -56,18 +59,33 @@ fn build_parser_config(
     }))
 }
 
-/// Generic constructor — avoids naming swiftlet's private `SwiftletError` type.
-fn build_parser<E: std::fmt::Display>(
-    make: impl FnOnce(Arc<ParserConfig>) -> Result<RustParser, E> + std::panic::UnwindSafe,
+/// Builds a parser and checks its grammar. A conflict is only a warning, because the parser
+/// still works for every text that avoids it.
+fn build_parser(
+    py: Python<'_>,
+    make: impl FnOnce(Arc<ParserConfig>) -> Result<RustParser, SwiftletError> + std::panic::UnwindSafe,
     start: &str,
     algorithm: &str,
     ambiguity: &str,
     debug: bool,
 ) -> PyResult<RustParser> {
     let config = build_parser_config(start, algorithm, ambiguity, debug)?;
-    catch_unwind(|| make(config))
+    let parser = catch_unwind(|| make(config))
         .map_err(|p| PyRuntimeError::new_err(panic_payload_to_string(p)))?
-        .map_err(|e| PyValueError::new_err(e.to_string()))
+        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    match parser.check() {
+        Ok(()) => {}
+        Err(SwiftletError::Parse(ParseError::Conflict { description })) => {
+            let message = format!(
+                "CLR conflict: {description}. Text that runs into it will not parse; use a rule \
+                 priority or algorithm='earley'."
+            );
+            let message = CString::new(message.replace('\0', " "))?;
+            PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, 1)?;
+        }
+        Err(error) => return Err(PyValueError::new_err(error.to_string())),
+    }
+    Ok(parser)
 }
 
 // ---------------------------------------------------------------------------
@@ -403,6 +421,7 @@ impl Swiftlet {
     #[new]
     #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
     fn new(
+        py: Python<'_>,
         grammar: &str,
         start: &str,
         algorithm: &str,
@@ -411,6 +430,7 @@ impl Swiftlet {
     ) -> PyResult<Self> {
         let grammar = grammar.to_string();
         let parser = build_parser(
+            py,
             move |cfg| RustSwiftlet::from_str(&grammar).map(|g| g.parser((*cfg).clone())),
             start,
             algorithm,
@@ -426,6 +446,7 @@ impl Swiftlet {
     #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
     /// Constructs a parser from a grammar file path.
     fn from_file(
+        py: Python<'_>,
         file: &str,
         start: &str,
         algorithm: &str,
@@ -434,6 +455,7 @@ impl Swiftlet {
     ) -> PyResult<Self> {
         let file = file.to_string();
         let parser = build_parser(
+            py,
             move |cfg| RustSwiftlet::from_file(&file).map(|g| g.parser((*cfg).clone())),
             start,
             algorithm,

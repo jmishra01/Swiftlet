@@ -200,6 +200,15 @@ impl Parser {
     pub fn parse(&self, text: &str) -> Result<Ast, SwiftletError> {
         self.parser_engine.parse(text)
     }
+
+    /// Reports problems with the grammar that parsing only shows if the text runs into them.
+    ///
+    /// Returns [`RuleNotFound`](error::ParseError::RuleNotFound) if the start rule does not
+    /// exist, and [`Conflict`](error::ParseError::Conflict) if the grammar has a conflict that
+    /// CLR cannot settle. A parser with a conflict still parses every text that avoids it.
+    pub fn check(&self) -> Result<(), SwiftletError> {
+        self.parser_engine.check()
+    }
 }
 
 #[cfg(test)]

@@ -609,6 +609,31 @@ impl ParserBackend for ClrParser {
         &self.parser_frontend
     }
 
+    /// Reports the first conflict that rule priorities do not settle.
+    fn check(&self) -> Result<(), SwiftletError> {
+        let conflict = self
+            .action
+            .iter()
+            .filter(|(_, actions)| self.get_next_action(actions).is_err())
+            .min_by_key(|((state, terminal), _)| (*state, terminal.as_str()));
+        let Some(((_, terminal), actions)) = conflict else {
+            return Ok(());
+        };
+        let mut choices: Vec<String> = actions
+            .iter()
+            .map(|action| match action {
+                ParseAction::Reduce(rule) => format!("reduce by `{}`", self.rules[*rule]),
+                ParseAction::Shift(_) => "shift".to_string(),
+                ParseAction::Accepted => "accept".to_string(),
+            })
+            .collect();
+        choices.sort();
+        Err(ParseError::Conflict {
+            description: format!("{} before {}", choices.join(" or "), terminal.as_str()),
+        }
+        .into())
+    }
+
     /// Drives the CLR shift/reduce loop to completion, returning the root [`Ast`] node.
     ///
     /// Processes tokens one at a time using the precomputed ACTION and GOTO tables.
