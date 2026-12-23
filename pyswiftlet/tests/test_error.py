@@ -14,8 +14,10 @@ class ErrorTests(unittest.TestCase):
         %import (WS, INT)
         %ignore WS
         """
-        parser = Swiftlet(grammar, algorithm="clr")
+        with self.assertWarnsRegex(UserWarning, "conflict"):
+            parser = Swiftlet(grammar, algorithm="clr")
 
+        self.assertIsNotNone(parser.parse("1 + 2"))
         with self.assertRaisesRegex(ValueError, "conflict"):
             parser.parse("1 + 2 + 3")
 

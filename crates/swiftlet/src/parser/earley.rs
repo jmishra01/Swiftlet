@@ -1,5 +1,5 @@
 use crate::ast::Ast;
-use crate::error::{LexerError, ParseError, SwiftletError};
+use crate::error::{LexerError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
@@ -7,9 +7,11 @@ use crate::parser::utils::{ROOT_RULE, dot_state, seq_in_rule_alias};
 use crate::parser_frontends::GrammarRuntime;
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::iter::Iterator;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Wraps an `Arc<T>` and uses pointer identity for `Hash` and `Eq`.
@@ -114,6 +116,15 @@ pub(crate) struct SymbolTokenState {
     probe: TokenProbe,
     state_index: usize,
     priority: isize,
+}
+
+/// How completions are recorded.
+#[derive(Clone, Copy)]
+struct Mode {
+    /// Keep only the first derivation of each item.
+    resolve: bool,
+    /// Allow Leo transitions (they also need `resolve`).
+    leo: bool,
 }
 
 /// One step of rebuilding the tree from backpointers.
@@ -252,6 +263,9 @@ pub struct EarleyParser {
     parser_config: Arc<ParserConfig>,
     /// Cached augmented start rule (`$root -> <start>`); avoids allocation on each `parse()` call.
     start_rule: Arc<Rule>,
+    /// Whether any rule declares a priority. Choosing by priority needs every derivation, so
+    /// grammars without one skip that work.
+    uses_priorities: bool,
 }
 
 impl EarleyParser {
@@ -262,10 +276,16 @@ impl EarleyParser {
             Arc::new(RuleMeta::default()),
             0,
         ));
+        let uses_priorities = parser_frontend
+            .get_parser()
+            .get_all_expansion()
+            .iter()
+            .any(|rule| rule.rule_option.declared_priority() > 0);
         Self {
             parser_frontend,
             parser_config,
             start_rule,
+            uses_priorities,
         }
     }
 
@@ -311,7 +331,8 @@ impl EarleyParser {
     /// Completion: advance all items in `chart[state_start]` that were waiting on the
     /// non-terminal completed by `chart[i].items[item_idx]`.
     #[inline(always)]
-    fn complete(&self, chart: &mut [ChartColumn], item_idx: usize, i: usize, resolve: bool) {
+    fn complete(&self, chart: &mut [ChartColumn], item_idx: usize, i: usize, mode: Mode) {
+        let resolve = mode.resolve;
         let state_start = chart[i].items[item_idx].start;
         let rule_origin = chart[i].items[item_idx].rule.origin.clone();
 
@@ -322,7 +343,11 @@ impl EarleyParser {
         //
         // When a deterministic right-recursive chain exists, jump straight to its topmost
         // item in one step instead of walking 0(chain) intermediate completions.
-        if resolve && state_start < i && self.ensure_leo(chart, state_start, &rule_origin) {
+        if mode.leo
+            && resolve
+            && state_start < i
+            && self.ensure_leo(chart, state_start, &rule_origin)
+        {
             let leo = &chart[state_start].leo[&rule_origin];
             let top_rule = leo.top_rule.clone();
             let top_origin = leo.top_origin;
@@ -493,37 +518,36 @@ impl EarleyParser {
         true
     }
 
-    /// Scan: create the advanced item in column `col + 1` by consuming `token`.
+    /// Scan: advance the item waiting for `candidate` in column `col` into column `target`.
     #[inline(always)]
     fn scan(
         &self,
-        chart: &mut Vec<ChartColumn>,
-        token: Arc<Token>,
-        parent_idx: usize,
+        chart: &mut [ChartColumn],
+        tokenizer: &Tokenizer,
+        candidate: &SymbolTokenState,
         col: usize,
+        target: usize,
         resolve: bool,
     ) {
-        // Clone fields before the mutable borrow of chart.
-        let (parent_rule, parent_dot, parent_start) = {
-            let p = &chart[col].items[parent_idx];
-            (p.rule.clone(), p.dot, p.start)
-        };
-
+        let probe = candidate.probe;
+        let parent = &chart[col].items[candidate.state_index];
         let advanced = EarleyItem {
-            rule: parent_rule,
-            dot: parent_dot + 1,
-            start: parent_start,
-            end: col + 1,
+            rule: parent.rule.clone(),
+            dot: parent.dot + 1,
+            start: parent.start,
+            end: target,
             backpointers: vec![Backpointer::Scan {
                 parent_col: col,
-                parent_item: parent_idx,
-                token,
+                parent_item: candidate.state_index,
+                token: tokenizer.build_token(
+                    probe.start,
+                    probe.next_start,
+                    probe.line,
+                    &candidate.symbol,
+                ),
             }],
         };
-        if chart.get(col + 1).is_none() {
-            chart.push(ChartColumn::new());
-        }
-        chart[col + 1].insert(advanced, resolve);
+        chart[target].insert(advanced, resolve);
     }
 
     // -- Tree reconstruction --------------------------------------------------------
@@ -656,14 +680,52 @@ impl EarleyParser {
         {
             seq
         } else {
-            vec![Ast::Tree(rule.tree_name().to_string(), seq)]
+            vec![Ast::Tree(rule.origin.get_value(), seq)]
         }
+    }
+
+    /// Counts how often each item below `root` is used by the derivations of other items.
+    fn count_uses(chart: &[ChartColumn], root: (usize, usize)) -> FxHashMap<(usize, usize), usize> {
+        let mut uses = FxHashMap::from_iter([(root, 1)]);
+        let mut pending = vec![root];
+        while let Some((col, item)) = pending.pop() {
+            for backpointer in &chart[col].items[item].backpointers {
+                let parts = match backpointer {
+                    // Leo items only exist when a single derivation is kept.
+                    Backpointer::Init | Backpointer::Leo { .. } => [None, None],
+                    Backpointer::Scan {
+                        parent_col,
+                        parent_item,
+                        ..
+                    } => [Some((*parent_col, *parent_item)), None],
+                    Backpointer::Complete {
+                        parent_col,
+                        parent_item,
+                        completer_col,
+                        completer_item,
+                    } => [
+                        Some((*parent_col, *parent_item)),
+                        Some((*completer_col, *completer_item)),
+                    ],
+                };
+                for part in parts.into_iter().flatten() {
+                    let count = uses.entry(part).or_insert(0);
+                    *count += 1;
+                    if *count == 1 {
+                        pending.push(part);
+                    }
+                }
+            }
+        }
+        uses
     }
 
     /// Like `build_sequence` but returns **every** derivation (for `Ambiguity::Explicit`).
     ///
     /// A cyclic grammar such as `start: start | "x"` has infinitely many derivations. A
     /// derivation that contains itself is left out, which keeps the result finite.
+    ///
+    /// The derivations of an item that is used more than once are built once and then shared.
     fn build_all_sequence(
         &self,
         chart: &[ChartColumn],
@@ -671,16 +733,38 @@ impl EarleyParser {
         item_idx: usize,
     ) -> Vec<Vec<Ast>> {
         let mut tasks = vec![BuildTask::Item(col, item_idx)];
-        let mut values: Vec<Vec<Vec<Ast>>> = Vec::new();
-        let mut active: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut values: Vec<Rc<Vec<Vec<Ast>>>> = Vec::new();
+        let mut uses = Self::count_uses(chart, (col, item_idx));
+        let mut finished: FxHashMap<(usize, usize), Rc<Vec<Vec<Ast>>>> = FxHashMap::default();
+        // Items being built, with the value of `cycles` when they were started.
+        let mut active: FxHashMap<(usize, usize), usize> = FxHashMap::default();
+        // Number of derivations left out so far for containing themselves.
+        let mut cycles = 0_usize;
 
         while let Some(task) = tasks.pop() {
             match task {
                 BuildTask::Item(col, item_idx) => {
-                    values.push(vec![]);
-                    if !active.insert((col, item_idx)) {
+                    let key = (col, item_idx);
+                    let left = uses.get_mut(&key).map_or(0, |left| {
+                        *left = left.saturating_sub(1);
+                        *left
+                    });
+                    // Taking it out on the last use saves a copy.
+                    let shared = if left == 0 {
+                        finished.remove(&key)
+                    } else {
+                        finished.get(&key).cloned()
+                    };
+                    if let Some(shared) = shared {
+                        values.push(shared);
                         continue;
                     }
+                    values.push(Rc::default());
+                    if active.contains_key(&key) {
+                        cycles += 1;
+                        continue;
+                    }
+                    active.insert(key, cycles);
                     tasks.push(BuildTask::Leave(col, item_idx));
                     for backpointer in chart[col].items[item_idx].backpointers.iter().rev() {
                         tasks.push(BuildTask::Merge);
@@ -688,28 +772,39 @@ impl EarleyParser {
                     }
                 }
                 BuildTask::Leave(col, item_idx) => {
-                    active.remove(&(col, item_idx));
+                    let key = (col, item_idx);
+                    // If something was left out, the result depends on where the item is used.
+                    if active.remove(&key) == Some(cycles)
+                        && uses.get(&key).is_some_and(|left| *left > 0)
+                        && let Some(value) = values.last()
+                    {
+                        finished.insert(key, value.clone());
+                    }
                 }
-                BuildTask::Empty => values.push(vec![vec![]]),
+                BuildTask::Empty => values.push(Rc::new(vec![vec![]])),
                 BuildTask::Merge => {
                     let derivations = values.pop().unwrap_or_default();
                     if let Some(all) = values.last_mut() {
-                        all.extend(derivations);
+                        if all.is_empty() {
+                            *all = derivations;
+                        } else {
+                            Rc::make_mut(all).extend(Rc::unwrap_or_clone(derivations));
+                        }
                     }
                 }
                 BuildTask::Token(token) => {
-                    for seq in values.last_mut().into_iter().flatten() {
-                        seq.push(Ast::Token(token.clone()));
+                    if let Some(all) = values.last_mut() {
+                        for seq in Rc::make_mut(all) {
+                            seq.push(Ast::Token(token.clone()));
+                        }
                     }
                 }
                 BuildTask::Wrap { rule, parent } => {
-                    let wrapped = values
-                        .pop()
-                        .unwrap_or_default()
+                    let wrapped = Rc::unwrap_or_clone(values.pop().unwrap_or_default())
                         .into_iter()
                         .map(|seq| self.wrap_contribution(rule, seq, parent))
                         .collect();
-                    values.push(wrapped);
+                    values.push(Rc::new(wrapped));
                 }
                 BuildTask::Join { swapped } => {
                     let second = values.pop().unwrap_or_default();
@@ -719,17 +814,24 @@ impl EarleyParser {
                     } else {
                         (first, second)
                     };
-                    let mut joined = Vec::with_capacity(heads.len() * tails.len());
-                    for head in &heads {
-                        for tail in &tails {
-                            joined.push(head.iter().chain(tail).cloned().collect());
+                    let joined = if heads.len() == 1 && tails.len() == 1 {
+                        let mut heads = Rc::unwrap_or_clone(heads);
+                        heads[0].extend(Rc::unwrap_or_clone(tails).into_iter().flatten());
+                        heads
+                    } else {
+                        let mut joined = Vec::with_capacity(heads.len() * tails.len());
+                        for head in heads.iter() {
+                            for tail in tails.iter() {
+                                joined.push(head.iter().chain(tail).cloned().collect());
+                            }
                         }
-                    }
-                    values.push(joined);
+                        joined
+                    };
+                    values.push(Rc::new(joined));
                 }
             }
         }
-        values.pop().unwrap_or_default()
+        Rc::unwrap_or_clone(values.pop().unwrap_or_default())
     }
 
     /// Turns the start rule's contribution into the root node.
@@ -740,86 +842,6 @@ impl EarleyParser {
             Ast::Tree(self.parser_config.start.clone(), seq)
         }
     }
-
-    fn finalize_basic_parse(
-        &self,
-        chart: &[ChartColumn],
-        tokenizer: &mut Tokenizer,
-        expected_token: &[Arc<Symbol>],
-    ) -> Result<Ast, SwiftletError> {
-        let Some(last_col) = chart.last() else {
-            let (line, column) = tokenizer.get_line_column();
-            let location = tokenizer.get_start();
-            let text = tokenizer.get_text().to_string();
-            let caret = tokenizer.caret();
-            return Err(ParseError::FailedToParse {
-                location,
-                line,
-                column,
-                expected: vec![],
-                text,
-                caret,
-            }
-            .into());
-        };
-
-        match self.parser_config.ambiguity {
-            // Tokens may match only the beginning of the text.
-            _ if !tokenizer.at_end() => {}
-            Ambiguity::Resolve => {
-                if let Some((acc_idx, _)) = last_col
-                    .items
-                    .iter()
-                    .enumerate()
-                    .find(|(_, it)| it.rule.origin.as_str() == ROOT_RULE && it.is_complete())
-                {
-                    let seq = self.build_sequence(chart, chart.len() - 1, acc_idx);
-                    return Ok(self.root(seq));
-                }
-            }
-            Ambiguity::Explicit => {
-                let last_col_idx = chart.len() - 1;
-                let acc_indices: Vec<usize> = last_col
-                    .items
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, it)| it.rule.origin.as_str() == ROOT_RULE && it.is_complete())
-                    .map(|(i, _)| i)
-                    .collect();
-
-                if !acc_indices.is_empty() {
-                    let mut all_tress: Vec<Ast> = Vec::new();
-                    for acc_idx in acc_indices {
-                        let seqs = self.build_all_sequence(chart, last_col_idx, acc_idx);
-                        all_tress.extend(seqs.into_iter().map(|seq| self.root(seq)));
-                    }
-                    if !all_tress.is_empty() {
-                        return if all_tress.len() == 1 {
-                            Ok(all_tress.remove(0))
-                        } else {
-                            Ok(Ast::Tree("_ambiguity".to_string(), all_tress))
-                        };
-                    }
-                }
-            }
-        }
-
-        let exp = expected_token
-            .iter()
-            .filter_map(|x| tokenizer.get_terminal_def(x))
-            .map(|def| def.value.clone())
-            .collect::<Vec<_>>();
-        let (line, column) = tokenizer.get_line_column();
-        Err(LexerError::Tokenization {
-            location: tokenizer.get_start(),
-            line,
-            column,
-            expected: exp,
-            text: tokenizer.get_text().to_string(),
-            caret: tokenizer.caret(),
-        }
-        .into())
-    }
 }
 
 impl ParserBackend for EarleyParser {
@@ -827,15 +849,25 @@ impl ParserBackend for EarleyParser {
         &self.parser_frontend
     }
 
-    /// Runs the Earley algorithm with deferred tree construction.
+    /// Parses with the preferred token at every position, which is fast and usually right.
     ///
-    /// Items are processed sequentially in each column (FIFO); newly added items
-    /// are picked up automatically without an explicit worklist allocation.
+    /// If that fails although other tokens could have been chosen, the text is parsed again
+    /// following all of them.
     fn parse(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let mut chart = vec![ChartColumn::new()];
-        let resolve = matches!(self.parser_config.ambiguity, Ambiguity::Resolve);
+        let mut has_alternatives = false;
+        let result = self.parse_preferred(token_iter, &mut has_alternatives);
+        if result.is_err() && has_alternatives {
+            return self.parse_all_tokens(token_iter);
+        }
+        result
+    }
+}
 
-        chart[0].insert(
+impl EarleyParser {
+    /// Creates a chart holding the start item.
+    fn new_chart(&self) -> Vec<ChartColumn> {
+        let mut column = ChartColumn::new();
+        column.insert(
             EarleyItem {
                 rule: self.start_rule.clone(),
                 dot: 0,
@@ -843,12 +875,80 @@ impl ParserBackend for EarleyParser {
                 end: 0,
                 backpointers: vec![Backpointer::Init],
             },
-            resolve,
+            true,
         );
+        vec![column]
+    }
 
-        let mut i = 0_usize;
-        let mut next_possible_symbols: Vec<SymbolTokenState> = Vec::new();
+    /// Predicts and completes the items of column `i` from index `from` on, including those
+    /// added on the way, and returns the matching tokens in order of preference.
+    fn process_column(
+        &self,
+        chart: &mut [ChartColumn],
+        i: usize,
+        from: usize,
+        mode: Mode,
+        tokenizer: &Tokenizer,
+    ) -> Vec<SymbolTokenState> {
+        let mut candidates: Vec<SymbolTokenState> = Vec::new();
+        let mut wi = from;
+        while wi < chart[i].items.len() {
+            let is_complete = chart[i].items[wi].is_complete();
+            let next_sym = chart[i].items[wi].next_symbol().cloned();
+
+            if is_complete {
+                self.complete(chart, wi, i, mode);
+            } else if let Some(next_sym) = next_sym {
+                // Item 2: O(1) enum check replaces a HashMap lookup.
+                if !next_sym.is_terminal() {
+                    self.prediction(chart, &next_sym, i, mode.resolve);
+                    self.skip_empty(chart, wi, &next_sym, i, mode.resolve);
+                } else if let Some(probe) = tokenizer.peek_probe(&next_sym) {
+                    // Allocation-free probe; the Token is built only if this candidate is used.
+                    let priority = probe.priority;
+                    candidates.push(SymbolTokenState {
+                        symbol: next_sym,
+                        probe,
+                        state_index: wi,
+                        priority,
+                    });
+                }
+            }
+            wi += 1;
+        }
+
+        // A token that consumes nothing is the last resort.
+        candidates.sort_by(|a, b| {
+            a.probe
+                .is_empty()
+                .cmp(&b.probe.is_empty())
+                .then_with(|| b.priority.cmp(&a.priority))
+                .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
+                .then_with(|| {
+                    let rank = |c: &SymbolTokenState| {
+                        tokenizer
+                            .get_terminal_def(&c.symbol)
+                            .map(|def| def.tie_break())
+                    };
+                    rank(a).cmp(&rank(b))
+                })
+        });
+        candidates
+    }
+
+    /// Runs the Earley algorithm, committing to the best token at each position.
+    ///
+    /// Sets `has_alternatives` if another token was possible somewhere.
+    fn parse_preferred(
+        &self,
+        tokenizer: &mut Tokenizer,
+        has_alternatives: &mut bool,
+    ) -> Result<Ast, SwiftletError> {
+        let resolve = self.keeps_one_derivation();
+        let mode = Mode { resolve, leo: true };
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
+        let mut chart = self.new_chart();
+        let mut i = 0_usize;
 
         #[cfg(feature = "debug")]
         if self.parser_config.debug {
@@ -858,89 +958,32 @@ impl ParserBackend for EarleyParser {
 
         // Each scanned token adds a column.
         while i < chart.len() {
-            next_possible_symbols.clear();
-
-            // Process all items in column i, including those added during this loop.
-            let mut wi = 0;
-            while wi < chart[i].items.len() {
-                let is_complete = chart[i].items[wi].is_complete();
-                let next_sym = chart[i].items[wi].next_symbol().cloned();
-
-                if is_complete {
-                    self.complete(&mut chart, wi, i, resolve);
-                } else if let Some(next_sym) = next_sym {
-                    // Item 2: O(1) enum check replaces a HashMap lookup.
-                    if !next_sym.is_terminal() {
-                        self.prediction(&mut chart, &next_sym, i, resolve);
-                        self.skip_empty(&mut chart, wi, &next_sym, i, resolve);
-                    } else if let Some(probe) = token_iter.peek_probe(&next_sym) {
-                        // Allocation-free probe; the Token is built only if this candidate wins.
-                        let priority = probe.priority;
-                        next_possible_symbols.push(SymbolTokenState {
-                            symbol: next_sym,
-                            probe,
-                            state_index: wi,
-                            priority,
-                        });
-                    }
-                }
-                wi += 1;
-            }
-
-            if next_possible_symbols.len() > 1 {
-                // A token that consumes nothing is the last resort.
-                next_possible_symbols.sort_by(|a, b| {
-                    let is_empty = |c: &SymbolTokenState| c.probe.is_empty();
-                    is_empty(a)
-                        .cmp(&is_empty(b))
-                        .then_with(|| b.priority.cmp(&a.priority))
-                        .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
-                });
-            }
+            let mut candidates = self.process_column(&mut chart, i, 0, mode, tokenizer);
 
             // Stop at the end rather than append empty tokens to a finished parse, and give up
             // on a terminal that keeps matching nothing.
-            if next_possible_symbols
-                .first()
-                .is_some_and(|best| best.probe.is_empty())
-                && (token_iter.empty_matches() >= max_empty
-                    || (token_iter.at_end()
-                        && chart[i].items.iter().any(|item| {
-                            item.is_complete() && item.rule.origin.as_str() == ROOT_RULE
-                        })))
+            if candidates.first().is_some_and(|best| best.probe.is_empty())
+                && (tokenizer.empty_matches() >= max_empty
+                    || (tokenizer.at_end() && Self::accepted_item(&chart[i]).is_some()))
             {
-                next_possible_symbols.clear();
+                candidates.clear();
             }
 
-            if !next_possible_symbols.is_empty() {
-                // Build the Token only for the winning candidate(s); the rest never allocate.
-                let best = &next_possible_symbols[0];
-                let best_probe = best.probe;
-                let best_priority = best.priority;
+            if let Some(best) = candidates.first() {
+                let used = candidates
+                    .iter()
+                    .take_while(|other| {
+                        other.priority == best.priority
+                            && other.probe.next_start == best.probe.next_start
+                    })
+                    .count();
+                *has_alternatives |= used < candidates.len();
 
-                let tk = token_iter.build_token(
-                    best_probe.start,
-                    best_probe.next_start,
-                    best_probe.line,
-                    &best.symbol,
-                );
-                self.scan(&mut chart, tk, best.state_index, i, resolve);
-                token_iter.commit_position(best_probe.next_start, best_probe.next_line);
-
-                for alt in next_possible_symbols.iter().skip(1) {
-                    if alt.priority != best_priority
-                        || alt.probe.next_start != best_probe.next_start
-                    {
-                        break;
-                    }
-                    let tk = token_iter.build_token(
-                        alt.probe.start,
-                        alt.probe.next_start,
-                        alt.probe.line,
-                        &alt.symbol,
-                    );
-                    self.scan(&mut chart, tk, alt.state_index, i, resolve);
+                chart.push(ChartColumn::new());
+                for candidate in &candidates[..used] {
+                    self.scan(&mut chart, tokenizer, candidate, i, i + 1, resolve);
                 }
+                tokenizer.commit_position(best.probe.next_start, best.probe.next_line);
             }
 
             #[cfg(feature = "debug")]
@@ -953,16 +996,220 @@ impl ParserBackend for EarleyParser {
             i += 1;
         }
 
-        let mut expected: Vec<Arc<Symbol>> = Vec::new();
-        for item in chart.last().iter().flat_map(|column| &column.items) {
-            if let Some(symbol) = item.next_symbol()
-                && symbol.is_terminal()
-                && !expected.contains(symbol)
+        if tokenizer.at_end()
+            && let Some(ast) = self.accept(&mut chart, i - 1)
+        {
+            return Ok(ast);
+        }
+        self.unexpected(chart.last(), tokenizer)
+    }
+
+    /// Runs the Earley algorithm following every token that matches at each position.
+    ///
+    /// Columns stand for positions in the text, and are processed from left to right.
+    fn parse_all_tokens(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        let resolve = self.keeps_one_derivation();
+        // Leo items assume that columns are numbered in processing order, which is not so here.
+        let mode = Mode {
+            resolve,
+            leo: false,
+        };
+        let mut chart = self.new_chart();
+        // Position in the text -> its line and column.
+        let mut pending = BTreeMap::from([(0_usize, (0_usize, 0_usize))]);
+        let mut last = 0;
+
+        while let Some((position, (line, i))) = pending.pop_first() {
+            tokenizer.commit_position(position, line);
+            last = i;
+
+            // A token that consumes nothing adds items to this same column.
+            let mut processed = 0;
+            while processed < chart[i].items.len() {
+                let candidates = self.process_column(&mut chart, i, processed, mode, tokenizer);
+                processed = chart[i].items.len();
+                for candidate in &candidates {
+                    let probe = candidate.probe;
+                    let target = if probe.next_start == position {
+                        i
+                    } else {
+                        let next = chart.len();
+                        let (_, target) = *pending
+                            .entry(probe.next_start)
+                            .or_insert((probe.next_line, next));
+                        if target == next {
+                            chart.push(ChartColumn::new());
+                        }
+                        target
+                    };
+                    self.scan(&mut chart, tokenizer, candidate, i, target, resolve);
+                }
+            }
+
+            if tokenizer.at_end()
+                && let Some(ast) = self.accept(&mut chart, i)
             {
-                expected.push(symbol.clone());
+                return Ok(ast);
             }
         }
-        self.finalize_basic_parse(&chart, token_iter, &expected)
+        self.unexpected(chart.get(last), tokenizer)
+    }
+
+    /// Returns whether one derivation per item is enough to build the result.
+    fn keeps_one_derivation(&self) -> bool {
+        matches!(self.parser_config.ambiguity, Ambiguity::Resolve) && !self.uses_priorities
+    }
+
+    /// Returns the index of the completed start item in `column`.
+    fn accepted_item(column: &ChartColumn) -> Option<usize> {
+        column
+            .items
+            .iter()
+            .position(|item| item.is_complete() && item.rule.origin.as_str() == ROOT_RULE)
+    }
+
+    /// Builds the tree if the start rule is complete in column `col`.
+    fn accept(&self, chart: &mut [ChartColumn], col: usize) -> Option<Ast> {
+        let item = Self::accepted_item(&chart[col])?;
+        match self.parser_config.ambiguity {
+            Ambiguity::Resolve => {
+                if self.uses_priorities {
+                    Self::prefer_priorities(chart, col, item);
+                }
+                Some(self.root(self.build_sequence(chart, col, item)))
+            }
+            Ambiguity::Explicit => {
+                let mut trees: Vec<Ast> = self
+                    .build_all_sequence(chart, col, item)
+                    .into_iter()
+                    .map(|seq| self.root(seq))
+                    .collect();
+                match trees.len() {
+                    0 => None,
+                    1 => trees.pop(),
+                    _ => Some(Ast::Tree("_ambiguity".to_string(), trees)),
+                }
+            }
+        }
+    }
+
+    /// Moves the best derivation of every item below `root` to the front, where
+    /// `build_sequence` looks for it.
+    ///
+    /// The best derivation has the highest sum of rule priorities; on a tie the first one found
+    /// stays. Derivations that contain themselves are skipped.
+    fn prefer_priorities(chart: &mut [ChartColumn], col: usize, root: usize) {
+        /// An item being evaluated: the derivation to look at next, and the best one so far.
+        struct Frame {
+            item: (usize, usize),
+            next: usize,
+            best: Option<(usize, usize)>,
+        }
+        let frame = |item| Frame {
+            item,
+            next: 0,
+            best: None,
+        };
+
+        let mut scores: FxHashMap<(usize, usize), usize> = FxHashMap::default();
+        let mut active: FxHashSet<(usize, usize)> = FxHashSet::from_iter([(col, root)]);
+        let mut stack = vec![frame((col, root))];
+
+        while let Some(top) = stack.last_mut() {
+            let (col, index) = top.item;
+            let Some(backpointer) = chart[col].items[index].backpointers.get(top.next) else {
+                // Without a result the item only led back to one being evaluated. It gets no
+                // score, so that it is tried again when reached some other way.
+                if let Some((score, best)) = top.best {
+                    chart[col].items[index].backpointers.swap(0, best);
+                    scores.insert((col, index), score);
+                }
+                active.remove(&(col, index));
+                let failed = top.best.is_none();
+                stack.pop();
+                if failed && let Some(parent) = stack.last_mut() {
+                    parent.next += 1;
+                }
+                continue;
+            };
+
+            let mut score = 0_usize;
+            let mut parts = [None, None];
+            match backpointer {
+                // Leo items only exist when a single derivation is kept.
+                Backpointer::Init | Backpointer::Leo { .. } => {}
+                Backpointer::Scan {
+                    parent_col,
+                    parent_item,
+                    ..
+                } => parts[0] = Some((*parent_col, *parent_item)),
+                Backpointer::Complete {
+                    parent_col,
+                    parent_item,
+                    completer_col,
+                    completer_item,
+                } => {
+                    let rule = &chart[*completer_col].items[*completer_item].rule;
+                    score = rule.rule_option.declared_priority();
+                    parts = [
+                        Some((*parent_col, *parent_item)),
+                        Some((*completer_col, *completer_item)),
+                    ];
+                }
+            }
+
+            let mut missing = None;
+            for part in parts.into_iter().flatten() {
+                match scores.get(&part) {
+                    Some(part_score) => score = score.saturating_add(*part_score),
+                    None => {
+                        missing = Some(part);
+                        break;
+                    }
+                }
+            }
+            match missing {
+                Some(part) if active.insert(part) => stack.push(frame(part)),
+                Some(_) => top.next += 1,
+                None => {
+                    if top.best.is_none_or(|(best, _)| score > best) {
+                        top.best = Some((score, top.next));
+                    }
+                    top.next += 1;
+                }
+            }
+        }
+    }
+
+    /// Reports that no expected terminal of `column` matches at the current position.
+    fn unexpected(
+        &self,
+        column: Option<&ChartColumn>,
+        tokenizer: &Tokenizer,
+    ) -> Result<Ast, SwiftletError> {
+        let mut symbols: Vec<&Arc<Symbol>> = Vec::new();
+        for item in column.iter().flat_map(|column| &column.items) {
+            if let Some(symbol) = item.next_symbol()
+                && symbol.is_terminal()
+                && !symbols.contains(&symbol)
+            {
+                symbols.push(symbol);
+            }
+        }
+        let (line, column) = tokenizer.get_line_column();
+        Err(LexerError::Tokenization {
+            location: tokenizer.get_start(),
+            line,
+            column,
+            expected: symbols
+                .into_iter()
+                .filter_map(|symbol| tokenizer.get_terminal_def(symbol))
+                .map(|def| def.value.clone())
+                .collect(),
+            text: tokenizer.get_text().to_string(),
+            caret: tokenizer.caret(),
+        }
+        .into())
     }
 }
 
@@ -1065,26 +1312,5 @@ mod tests {
         let parser = EarleyParser::new(pf.clone(), parser_opt);
         let mut tk = pf.tokenizer("abc");
         assert!(parser.parse(&mut tk).is_ok());
-    }
-
-    #[test]
-    fn finalize_basic_parse_returns_error_for_empty_chart() {
-        let parser_opt = Arc::new(ParserConfig::default());
-        let pf = test_frontend(
-            r#"
-            start: "x"
-            "#,
-            parser_opt.clone(),
-        );
-        let parser = EarleyParser::new(pf, parser_opt);
-        let mut tk = parser.get_parser_frontend().tokenizer("x");
-
-        let err = parser
-            .finalize_basic_parse(&[], &mut tk, &[])
-            .expect_err("empty chart should return an error");
-        assert!(matches!(
-            err,
-            SwiftletError::Parse(ParseError::FailedToParse { .. })
-        ));
     }
 }

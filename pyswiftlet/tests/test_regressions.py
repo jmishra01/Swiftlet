@@ -1,5 +1,7 @@
 """Regression tests for bugs that reached Python through the Rust core."""
 
+import subprocess
+import sys
 import unittest
 
 from swiftlet import Swiftlet, Token
@@ -32,6 +34,34 @@ class RegressionTests(unittest.TestCase):
     def test_rules_can_match_nothing(self) -> None:
         self.check('start: b "c"\nb: "a"?', {"c": ["c"], "ac": ["a", "c"]})
 
+    def test_alias_named_like_a_rule(self) -> None:
+        for grammar, text, name in (
+            ('start: a\na: b | "x" -> b\nb: "y"', "y", "a"),
+        ):
+            for algorithm in ALGORITHMS:
+                with self.subTest(grammar=grammar, algorithm=algorithm):
+                    tree = Swiftlet(grammar, algorithm=algorithm).parse(text)
+                    self.assertEqual(tree.get_children()[0].get_name(), name)
+
+    def test_longest_token_wins(self) -> None:
+        self.check("start: A | B\nA: /a+/\nB: /[ab]{2}/", {"ab": ["ab"], "aaa": ["aaa"]})
+
+    def test_other_tokens_are_tried(self) -> None:
+        self.check(
+            'start: X Y | Z "c"\nX: "a"\nY: "bd"\nZ: "ab"',
+            {"abd": ["a", "bd"], "abc": ["ab", "c"]},
+            ["ab", "abe"],
+        )
+
+    def test_rule_priority(self) -> None:
+        for grammar, text, name in (
+            ('start: x | y\nx: "a"\ny.5: "a"', "a", "y"),
+        ):
+            for algorithm in ALGORITHMS:
+                with self.subTest(grammar=grammar, algorithm=algorithm):
+                    tree = Swiftlet(grammar, algorithm=algorithm).parse(text)
+                    self.assertEqual(tree.get_children()[0].get_name(), name)
+
     def test_group_alternatives_stay_separate(self) -> None:
         self.check(
             'start: "x" ["b" | "c" "d"]',
@@ -48,6 +78,13 @@ class RegressionTests(unittest.TestCase):
     def test_ignore_accepts_a_regex(self) -> None:
         self.check('start: "a" "b"\n%ignore /\\t+/', {"a\t\tb": ["a", "b"]})
 
+    def test_inline_whitespace_does_not_match_line_breaks(self) -> None:
+        self.check(
+            'start: "a" "b"\n%import WS_INLINE\n%ignore WS_INLINE',
+            {"a \t b": ["a", "b"]},
+            ["a\nb"],
+        )
+
     def test_inline_regex_matches_unicode(self) -> None:
         self.check("start: /.+/", {"aé": ["aé"]})
 
@@ -59,6 +96,20 @@ class RegressionTests(unittest.TestCase):
             tokens = parser.parse("a\n\nb").get_children()
             self.assertTrue(all(isinstance(token, Token) for token in tokens))
             self.assertEqual([token.get_line() for token in tokens], [0, 2])
+
+    def test_offsets_count_characters(self) -> None:
+        text = "é 古古 b"
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                parser = Swiftlet(
+                    'start: "é" "古古" "b"\n%import WS\n%ignore WS', algorithm=algorithm
+                )
+                tree = parser.parse(text)
+                for token in tree.get_children():
+                    found = text[token.get_start() : token.get_end()]
+                    self.assertEqual(found, token.get_word())
+                    self.assertEqual(len(token), len(found))
+                self.assertEqual((tree.get_start(), tree.get_end()), (0, len(text)))
 
     def test_bad_grammars_raise_instead_of_ending_the_process(self) -> None:
         for grammar in (
@@ -72,10 +123,39 @@ class RegressionTests(unittest.TestCase):
                     with self.assertRaises(ValueError):
                         Swiftlet(grammar, algorithm=algorithm)
 
+    def test_deep_trees_do_not_crash(self) -> None:
+        # In a process of its own, since a failure ends the process.
+        code = """
+import threading
+from swiftlet import Swiftlet
+
+def run(algorithm):
+    depth = 100_000
+    parser = Swiftlet('start: "(" start ")" | X\\nX: "x"', algorithm=algorithm)
+    tree = parser.parse("(" * depth + "x" + ")" * depth)
+    assert (tree.get_start(), tree.get_end()) == (0, 2 * depth + 1)
+    assert not tree.contains_tree("missing")
+    assert len(str(tree)) > depth and len(repr(tree)) > depth
+    assert [token.get_start() for token in tree.find_token("X")] == [depth]
+    del tree
+    done.append(algorithm)
+
+done = []
+for algorithm in ("earley", "clr"):
+    run(algorithm)
+    # Threads have a smaller stack.
+    thread = threading.Thread(target=run, args=(algorithm,))
+    thread.start()
+    thread.join()
+assert len(done) == 4
+"""
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_missing_start_rule_raises(self) -> None:
         for algorithm in ALGORITHMS:
             with self.assertRaises(ValueError):
-                Swiftlet('start: "a"', start="nope", algorithm=algorithm).parse("a")
+                Swiftlet('start: "a"', start="nope", algorithm=algorithm)
 
 
 if __name__ == "__main__":

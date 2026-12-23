@@ -34,13 +34,13 @@ def _find_data(self, data: str):
 
 def _scan_values(self, pred: Callable):
     """Yield descendant tokens for which `pred` returns `True`."""
-    for child in self.get_children():
-        if isinstance(child, Tree):
-            for t in child.scan_values(pred):
-                yield t
-        else:
-            if pred(child):
-                yield child
+    pending = [self]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Tree):
+            pending.extend(reversed(node.get_children()))
+        elif pred(node):
+            yield node
 
 
 def _find_token(self, token_type: str):
@@ -103,13 +103,11 @@ class Transformer(ABC):
     def _transform_tree(self, ast):
         """Transform one tree node by visiting and rewriting its children first."""
         children = list(self._transform_children(ast.get_children()))
-        try:
-            f = getattr(self, ast.get_name())
-            return f(children)
-        except AttributeError as e:
-            print("AttributeError: ", e)
+        method = getattr(self, ast.get_name(), None)
+        if method is None:
             ast.set_children(children)
             return ast
+        return method(children)
 
     def _transform_children(self, children):
         """Yield transformed child values for a tree node."""
@@ -139,11 +137,9 @@ class Visitor(ABC):
         """Recursively visit a node and all of its children."""
         if not isinstance(tree, Tree):
             return
-        try:
-            _user_func = tree.get_name()
-            getattr(self, _user_func)(tree)
-        except AttributeError as e:
-            pass
+        method = getattr(self, tree.get_name(), None)
+        if method is not None:
+            method(tree)
         for child in tree.get_children():
             self._visit_tree(child)
 

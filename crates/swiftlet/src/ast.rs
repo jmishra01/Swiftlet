@@ -3,6 +3,10 @@ use std::collections::VecDeque;
 use std::fmt::Display;
 use std::sync::Arc;
 
+/// Separates an alias from the number that keeps its rule name unique. Rule names cannot
+/// contain it.
+pub(crate) const ALIAS_SEPARATOR: char = '@';
+
 /// Represents either a token leaf or a named tree node in the parse result.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Ast {
@@ -11,6 +15,19 @@ pub enum Ast {
 }
 
 impl Ast {
+    /// Renames nodes built by alias rules from their unique rule name to the alias itself.
+    pub(crate) fn strip_alias_suffixes(&mut self) {
+        let mut pending = vec![self];
+        while let Some(node) = pending.pop() {
+            if let Ast::Tree(name, children) = node {
+                if let Some(end) = name.find(ALIAS_SEPARATOR) {
+                    name.truncate(end);
+                }
+                pending.extend(children);
+            }
+        }
+    }
+
     /// Returns the tree node name if this is an `AST::Tree`, otherwise `None`.
     pub fn tree_name(&self) -> Option<&str> {
         match self {
@@ -52,6 +69,15 @@ impl Ast {
         }
     }
 
+    /// Drops this node without recursion.
+    ///
+    /// Dropping a tree the normal way uses some stack for every level, so a tree nested more
+    /// than about a hundred thousand levels deep can overflow it. The limit is lower on threads
+    /// with a small stack.
+    pub fn drop_deep(self) {
+        drop_all(vec![self]);
+    }
+
     /// Prints a multi-line pretty representation of the AST.
     pub fn pretty_print(&self) {
         pretty_print(self, 0);
@@ -64,15 +90,7 @@ impl Ast {
 
     /// Return `true` if any descendent tree node has the given name
     pub fn contains_tree(&self, tree_name: &str) -> bool {
-        match self {
-            Ast::Token(_) => false,
-            Ast::Tree(name, children) => {
-                if *name == tree_name {
-                    return true;
-                }
-                children.iter().any(|child| child.contains_tree(tree_name))
-            }
-        }
+        self.tree(tree_name).is_some()
     }
 
     /// Returns the children slice if this is an `Ast::Tree`, otherwise `None`.
@@ -99,21 +117,14 @@ impl Ast {
     }
 
     /// Collects all subtrees with the given name into a `Vec`
-    pub fn trees_named(&self, tree_name: &str) -> Option<Vec<&Ast>> {
+    pub fn trees_named<'a>(&'a self, tree_name: &str) -> Option<Vec<&'a Ast>> {
         match self {
             Ast::Token(_) => None,
-            Ast::Tree(name, children) => {
-                let mut ast_vec = Vec::new();
-                if name == tree_name {
-                    ast_vec.push(self);
-                }
-                for child in children {
-                    if let Some(rule) = child.trees_named(tree_name) {
-                        ast_vec.extend(rule);
-                    }
-                }
-                Some(ast_vec)
-            }
+            Ast::Tree(..) => Some(
+                self.iter_all()
+                    .filter(|node| node.tree_name() == Some(tree_name))
+                    .collect(),
+            ),
         }
     }
 
@@ -201,6 +212,15 @@ impl Ast {
     }
 }
 
+/// Drops `nodes` without recursion; see [`Ast::drop_deep`].
+pub(crate) fn drop_all(mut nodes: Vec<Ast>) {
+    while let Some(node) = nodes.pop() {
+        if let Ast::Tree(_, children) = node {
+            nodes.extend(children);
+        }
+    }
+}
+
 impl Display for Ast {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.inline_text())
@@ -284,30 +304,39 @@ fn inline_print(tree: &Ast) -> String {
 
 /// Writes the inline representation of `tree` into `buf`, avoiding intermediate allocations.
 fn write_inline(tree: &Ast, buf: &mut String) {
-    match tree {
-        Ast::Token(token) => {
-            let terminal = token.terminal.as_str();
-            if terminal.starts_with("__") {
-                buf.push_str(&format!("{:?}", token.word()));
-            } else {
-                buf.push_str("Token(");
-                buf.push_str(terminal);
-                buf.push_str(", \"");
-                buf.push_str(token.word());
-                buf.push_str("\")");
-            }
-        }
-        Ast::Tree(name, children) => {
-            buf.push_str("Tree(\"");
-            buf.push_str(name);
-            buf.push_str("\", [");
-            for (i, child) in children.iter().enumerate() {
-                if i > 0 {
-                    buf.push_str(", ");
+    enum Part<'a> {
+        Node(&'a Ast),
+        Text(&'static str),
+    }
+
+    let mut pending = vec![Part::Node(tree)];
+    while let Some(part) = pending.pop() {
+        match part {
+            Part::Text(text) => buf.push_str(text),
+            Part::Node(Ast::Token(token)) => {
+                let terminal = token.terminal.as_str();
+                if terminal.starts_with("__") {
+                    buf.push_str(&format!("{:?}", token.word()));
+                } else {
+                    buf.push_str("Token(");
+                    buf.push_str(terminal);
+                    buf.push_str(", \"");
+                    buf.push_str(token.word());
+                    buf.push_str("\")");
                 }
-                write_inline(child, buf);
             }
-            buf.push_str("])");
+            Part::Node(Ast::Tree(name, children)) => {
+                buf.push_str("Tree(\"");
+                buf.push_str(name);
+                buf.push_str("\", [");
+                pending.push(Part::Text("])"));
+                for (i, child) in children.iter().enumerate().rev() {
+                    pending.push(Part::Node(child));
+                    if i > 0 {
+                        pending.push(Part::Text(", "));
+                    }
+                }
+            }
         }
     }
 }

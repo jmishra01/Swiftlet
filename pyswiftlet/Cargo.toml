@@ -2,6 +2,7 @@
 name = "pyswiftlet"
 version = "0.2.2"
 edition = "2024"
+rust-version = "1.88"
 
 [lib]
 name = "pyswiftlet"

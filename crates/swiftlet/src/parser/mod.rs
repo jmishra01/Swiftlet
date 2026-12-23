@@ -13,6 +13,11 @@ pub trait ParserBackend {
     /// Returns a reference to the parser frontend (avoids Arc clone at call site).
     fn get_parser_frontend(&self) -> &Arc<GrammarRuntime>;
 
+    /// Returns an error if the grammar does not suit this backend.
+    fn check(&self) -> Result<(), SwiftletError> {
+        Ok(())
+    }
+
     /// Parses token stream into AST.
     fn parse(&self, token: &mut Tokenizer) -> Result<Ast, SwiftletError>;
 }

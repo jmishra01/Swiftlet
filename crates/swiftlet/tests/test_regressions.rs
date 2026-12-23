@@ -219,6 +219,13 @@ fn built_in_terminals_cover_short_names_and_escaped_quotes() {
 
 // ---------- Rules ----------
 
+#[test]
+fn inline_whitespace_does_not_match_line_breaks() {
+    let grammar = "start: \"a\" \"b\"\n%import WS_INLINE\n%ignore WS_INLINE";
+    accepts(grammar, &[("a \t b", "start(a b)")]);
+    rejects(grammar, &["a\nb", "a \r\n b"]);
+}
+
 /// Lark #526, #741.
 #[test]
 fn rules_can_match_nothing() {
@@ -308,6 +315,37 @@ fn missing_start_rule_is_a_parse_error() {
 }
 
 #[test]
+fn check_reports_grammar_problems() {
+    let build = |grammar: &str, start: &str, algorithm| {
+        Swiftlet::from_str(grammar)
+            .unwrap()
+            .parser(ParserConfig {
+                start: start.to_string(),
+                algorithm,
+                ..Default::default()
+            })
+            .check()
+    };
+    let ambiguous = "start: e\ne: e \"+\" e | \"1\"";
+    let message = build(ambiguous, "start", Algorithm::CLR)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("-> e + e` or shift before"), "{message}");
+    assert!(build(ambiguous, "start", Algorithm::Earley).is_ok());
+
+    // A priority settles this one.
+    let settled = "start: x | y\nx: \"a\"\ny.5: \"a\"";
+    assert!(build(settled, "start", Algorithm::CLR).is_ok());
+
+    for algorithm in [Algorithm::Earley, Algorithm::CLR] {
+        assert!(matches!(
+            build("start: \"a\"", "nope", algorithm),
+            Err(SwiftletError::Parse(ParseError::RuleNotFound(_)))
+        ));
+    }
+}
+
+#[test]
 fn rules_that_never_finish_are_rejected_without_a_panic() {
     rejects("start: \"b\" x\nx: y\ny: x", &["b", "bb"]);
 }
@@ -365,6 +403,25 @@ fn cyclic_grammars_have_finite_explicit_results() {
     }
 }
 
+#[test]
+fn explicit_mode_returns_every_tree_once() {
+    let parser = parser(
+        "start: e\ne: e \"+\" e | \"1\"",
+        Algorithm::Earley,
+        Ambiguity::Explicit,
+    );
+    // Catalan numbers.
+    for (terms, count) in [(1, 1), (2, 1), (3, 2), (4, 5), (5, 14), (9, 1430)] {
+        let ast = parser.parse(&vec!["1"; terms].join("+")).unwrap();
+        let trees: Vec<String> = match &ast {
+            Ast::Tree(name, trees) if name == "_ambiguity" => trees.iter().map(show).collect(),
+            tree => vec![show(tree)],
+        };
+        let unique: std::collections::HashSet<_> = trees.iter().collect();
+        assert_eq!((trees.len(), unique.len()), (count, count), "{terms} terms");
+    }
+}
+
 /// Lark #1640.
 #[test]
 fn empty_matches_do_not_loop() {
@@ -372,6 +429,36 @@ fn empty_matches_do_not_loop() {
     accepts(grammar, &[("x", "start(x)"), ("", "start()")]);
     rejects(grammar, &["y", "xy"]);
     accepts("start: \"a\" Z\nZ: /x*/", &[("a", "start(a )")]);
+}
+
+#[test]
+fn errors_point_at_the_unexpected_text() {
+    let grammar = "start: \"a\" \"b\" \"c\"\n%import WS\n%ignore WS";
+    for (text, position, excerpt) in [
+        ("a\n  x\nc", "(line 2, column 3)", "\n  x\n  ^"),
+        ("a x c\nd", "(line 1, column 3)", "\na x c\n  ^"),
+        ("a\r\nb x\r\n", "(line 2, column 3)", "\nb x\n  ^"),
+        ("a b\n\n", "(line 1, column 4)", "\na b\n   ^"),
+    ] {
+        for parser in backends(grammar) {
+            let message = parser.parse(text).unwrap_err().to_string();
+            assert!(message.contains(position), "{message}");
+            assert!(message.ends_with(excerpt), "{message}");
+        }
+    }
+}
+
+#[test]
+fn leftover_input_is_named_in_the_error() {
+    for parser in backends("start: \"a\"") {
+        let message = parser.parse("ab").unwrap_err().to_string();
+        assert!(
+            message.contains("Expected the end of the input."),
+            "{message}"
+        );
+        let message = parser.parse("b").unwrap_err().to_string();
+        assert!(message.contains("Expected one of: [\"a\"]"), "{message}");
+    }
 }
 
 /// Lark #1746.
@@ -388,6 +475,30 @@ fn deep_nesting_does_not_overflow_the_stack() {
         let ast = parser(grammar, algorithm, ambiguity).parse(&text).unwrap();
         assert_eq!(ast.tokens().count(), 2 * depth + 1);
     }
+}
+
+#[test]
+fn very_deep_trees_can_be_used_and_dropped() {
+    let depth = 200_000;
+    let text = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+    let nested = parser(
+        "start: \"(\" start \")\" | \"x\"",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    let ast = nested.parse(&text).unwrap();
+    assert!(ast.inline_text().len() > depth);
+    assert!(!ast.contains_tree("missing"));
+    assert_eq!(ast.trees_named("start").unwrap().len(), depth + 1);
+    ast.drop_deep();
+
+    // CLR has built most of the tree when it finds the error.
+    let list = parser(
+        "start: e\ne: e \"x\" | \"x\"",
+        Algorithm::CLR,
+        Ambiguity::Resolve,
+    );
+    assert!(list.parse(&format!("{}!", "x".repeat(depth))).is_err());
 }
 
 /// Lark #472, #1646.
@@ -407,5 +518,108 @@ fn caret_lines_up_after_wide_characters() {
     for parser in backends(r#"start: "古古" "a""#) {
         let message = parser.parse("古古b").unwrap_err().to_string();
         assert!(message.ends_with("古古b\n    ^"), "{message}");
+    }
+}
+
+#[test]
+fn alias_does_not_affect_a_rule_with_the_same_name() {
+    accepts(
+        "start: a\na: b | \"x\" -> b\nb: \"y\"",
+        &[("x", "start(b(x))"), ("y", "start(a(b(y)))")],
+    );
+    accepts(
+        "start: \"a\" -> v | \"b\" -> v",
+        &[("a", "v(a)"), ("b", "v(b)")],
+    );
+}
+
+#[test]
+fn longest_token_wins_then_the_literal_then_the_first_defined() {
+    for (grammar, text, terminal) in [
+        ("start: A | B\nA: /a+/\nB: /[ab]{2}/", "ab", "B"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]{2}/\nIF: \"if\"", "if", "IF"),
+        ("start: N | IF\nN: /[a-z]+/\nIF: \"if\"i", "If", "IF"),
+        ("start: IF | N\nN: /[a-z]+/\nIF: \"if\"", "iffy", "N"),
+        ("start: N | M\nM: /[a-z]+/\nN: /[a-y]+/", "if", "M"),
+        ("start: N | IF\nN.1: /[a-z]+/\nIF: \"if\"", "if", "N"),
+    ] {
+        for parser in backends(grammar) {
+            let ast = parser.parse(text).unwrap();
+            let token = ast.tokens().next().unwrap();
+            assert_eq!(token.terminal(), terminal, "{text:?}\n{grammar}");
+        }
+    }
+}
+
+/// A priority can hide the conflict that lets an empty rule be reduced forever.
+#[test]
+fn clr_stops_reducing_empty_rules() {
+    let grammar = "start: A x+ | B x\nx.2: D+ y+ | D D y?\ny.5: C A? A | C? | C A?\n\
+                   A: /[ab]+/\nB: /a+/\nC: \"a\"\nD: /b+a?/";
+    let parser = parser(grammar, Algorithm::CLR, Ambiguity::Resolve);
+    for text in ["ab", "abab", "bbb"] {
+        let _ = parser.parse(text);
+    }
+}
+
+#[test]
+fn other_tokens_are_tried_when_the_preferred_one_fails() {
+    accepts(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &[("abd", "start(a bd)"), ("abc", "start(ab c)")],
+    );
+    // The first token is only known to be wrong at the end of the text.
+    accepts(
+        "start: A B+ \"!\" | C B+ \"?\"\nA: \"xb\"\nB: \"b\"\nC: \"x\"",
+        &[("xbbb?", "start(x b b b ?)"), ("xbbb!", "start(xb b b !)")],
+    );
+    rejects(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &["ab", "abe", "abcd"],
+    );
+    // Each terminal is only tried with its own longest match.
+    rejects("start: A \"b\"\nA: \"a\" \"b\"?", &["ab"]);
+}
+
+#[test]
+fn trying_other_tokens_works_in_explicit_mode() {
+    let grammar = "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"";
+    let ast = parser(grammar, Algorithm::Earley, Ambiguity::Explicit)
+        .parse("abd")
+        .unwrap();
+    assert_eq!(show(&ast), "start(a bd)");
+}
+
+#[test]
+fn rule_priority_resolves_ambiguity() {
+    accepts(
+        "start: x | y\nx: \"a\"\ny.5: \"a\"",
+        &[("a", "start(y(a))")],
+    );
+    accepts(
+        "start: x | y\nx.5: \"a\"\ny.2: \"a\"",
+        &[("a", "start(x(a))")],
+    );
+    // The preferred rule can be further down.
+    let ast = parser(
+        "start: x | y\nx: n\ny: m\nn: \"a\"\nm.3: \"a\"",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    )
+    .parse("a")
+    .unwrap();
+    assert_eq!(show(&ast), "start(y(m(a)))");
+}
+
+#[test]
+fn rule_priority_works_in_cyclic_grammars() {
+    let parser = parser(
+        "start: x\nx.2: x x | y | \"a\"\ny.3: x | \"a\"?",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    for text in ["", "a", "aaaaaa"] {
+        parser.parse(text).unwrap();
     }
 }
