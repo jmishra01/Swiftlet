@@ -283,7 +283,8 @@ impl LrParser {
     /// returning the highest-priority match. When nothing matches, returns the `$END` sentinel if
     /// the input is used up, and otherwise a sentinel that has no action and so fails the parse.
     ///
-    /// Among matches of equal priority the longest wins; the order of the list breaks ties.
+    /// Among matches of equal priority the first to start wins, so that a token is not skipped as
+    /// ignored text, then the longest; the order of the list breaks ties.
     /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
     /// The terminal list is pre-sorted at construction time so no allocation occurs here.
@@ -315,10 +316,9 @@ impl LrParser {
                     empty_match.get_or_insert((*terminal, probe));
                     continue;
                 }
-                if best
-                    .as_ref()
-                    .is_none_or(|(_, found)| probe.next_start > found.next_start)
-                {
+                if best.as_ref().is_none_or(|(_, found)| {
+                    (found.start, probe.next_start) > (probe.start, found.next_start)
+                }) {
                     best = Some((*terminal, probe));
                 }
             }
@@ -557,6 +557,7 @@ impl LrParser {
             a.is_empty()
                 .cmp(&b.is_empty())
                 .then(b.priority.cmp(&a.priority))
+                .then(a.start.cmp(&b.start))
                 .then(b.next_start.cmp(&a.next_start))
         });
         let first_empty = matches.partition_point(|(_, probe)| !probe.is_empty());

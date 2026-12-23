@@ -52,6 +52,12 @@ class RegressionTests(unittest.TestCase):
             {"iffy": ["iffy"], "if y": ["if", "y"]},
         )
 
+    def test_tokens_are_not_skipped_as_ignored_text(self) -> None:
+        self.check(
+            'start: line ("\\n" line)*\nline: NAME+\nNAME: /[a-z]+/\n%import WS\n%ignore WS',
+            {"a b\nc": ["a", "b", "\n", "c"]},
+        )
+
     def test_other_tokens_are_tried(self) -> None:
         self.check(
             'start: X Y | Z "c"\nX: "a"\nY: "bd"\nZ: "ab"',

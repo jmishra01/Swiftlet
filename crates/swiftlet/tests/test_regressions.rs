@@ -597,6 +597,36 @@ fn keywords_in_rules_do_not_split_longer_names() {
     );
 }
 
+/// `NAME` also matches after the line break, if that is skipped as ignored text.
+#[test]
+fn tokens_are_not_skipped_as_ignored_text() {
+    let names = "NAME: /[a-z]+/\n%import WS\n%ignore WS";
+    let trees = [
+        ("a b\nc d\n", "start(line(a b \n) line(c d \n))"),
+        ("a\n  b\n", "start(line(a \n) line(b \n))"),
+    ];
+    accepts(
+        &format!("start: line+\nline: NAME+ \"\\n\"\n{names}"),
+        &trees,
+    );
+    accepts(
+        &format!("start: line+\nline: NAME+ NL\nNL: \"\\n\"\n{names}"),
+        &trees,
+    );
+    accepts(
+        &format!("start: line (\"\\n\" line)*\nline: NAME+\n{names}"),
+        &[("a b\nc", "start(line(a b) \n line(c))")],
+    );
+    // The same order applies when other tokens have to be tried.
+    accepts(
+        &format!("start: line+\nline: \"if\" NAME \"!\" \"\\n\" | NAME+ \"\\n\"\n{names}"),
+        &[(
+            "a b\niffy!\nc\n",
+            "start(line(a b \n) line(if fy ! \n) line(c \n))",
+        )],
+    );
+}
+
 /// A priority can hide the conflict that lets an empty rule be reduced forever.
 #[test]
 fn clr_stops_reducing_empty_rules() {
