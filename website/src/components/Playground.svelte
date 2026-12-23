@@ -1,5 +1,6 @@
 <script>
 	/** @import { Input, Outcome } from '../playground/types.js' */
+	/** @import { Terminal } from '../playground/terminals.js' */
 	import { onMount } from 'svelte';
 	import { ParserClient } from '../playground/client.js';
 	import { examples } from '../playground/examples.js';
@@ -7,6 +8,7 @@
 	import { decode, encode } from '../playground/share.js';
 	import { span, toText } from '../playground/tree.js';
 	import Editor from './Editor.svelte';
+	import TerminalList from './TerminalList.svelte';
 	import TreeDiagram from './TreeDiagram.svelte';
 	import TreeView from './TreeView.svelte';
 
@@ -15,6 +17,10 @@
 	const DIAGRAM_LIMIT = 500;
 	const views = /** @type {const} */ (['Tree', 'Diagram', 'Text']);
 
+	/** @type {{ terminals: Terminal[] }} */
+	let { terminals } = $props();
+
+	let showTerminals = $state(false);
 	/** @type {Input} */
 	const input = $state(pick(examples[0]));
 	/** @type {Outcome | null} */
@@ -160,7 +166,15 @@
 
 <div class="panes">
 	<section class="grammar">
-		<h2><label for="grammar">Grammar</label></h2>
+		<header>
+			<h2><label for="grammar">Grammar</label></h2>
+			<button
+				aria-expanded={showTerminals}
+				aria-controls="terminals"
+				onclick={() => (showTerminals = !showTerminals)}>Common terminals</button
+			>
+		</header>
+		{#if showTerminals}<TerminalList id="terminals" {terminals} bind:grammar={input.grammar} />{/if}
 		<div class="fill"><Editor id="grammar" bind:value={input.grammar} segments={highlightGrammar(input.grammar)} /></div>
 	</section>
 
@@ -288,7 +302,6 @@
 		color: var(--muted);
 		font-size: 14px;
 	}
-	.grammar h2,
 	.input h2 {
 		border-bottom: 1px solid var(--line);
 	}
@@ -308,14 +321,15 @@
 		display: flex;
 		gap: 2px;
 	}
-	.views button,
+	header button,
 	footer button {
 		min-height: 36px;
 		padding: 0 12px;
 		background: transparent;
 		color: var(--ink);
 	}
-	.views button[aria-pressed='true'] {
+	.views button[aria-pressed='true'],
+	button[aria-expanded='true'] {
 		background: var(--node);
 		color: var(--node-ink);
 	}

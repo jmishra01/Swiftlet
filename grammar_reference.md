@@ -323,19 +323,23 @@ This allows grammar reuse and modular design.
 | Terminal Name | Description                  |
 |---------------|------------------------------|
 | CNAME         | Match an identifier          |
+| CR            | Match a carriage return      |
 | DECIMAL       | Match decimal number         |
 | DIGIT         | Match single digit number    |
 | HEXDIGIT      | Match hex-digit number       |
 | INT           | Match number                 |
 | LCASE_LETTER  | Match lower-case characters  |
+| LF            | Match a line feed            |
 | NEWLINE       | Match new line               |
 | N_INT         | Match negative number        |
 | QUOTE         | Match word wrapped with `'`  |
+| SH_COMMENT    | Match a `#` comment          |
 | SIGNED_INT    | Match Signed number          |
 | STRING        | Match word wrapped with `"`  |
 | UCASE_LETTER  | Match upper-case characters  |
 | WORD          | Match characters             |
 | WS            | Match white space            |
+| WS_INLINE     | Match spaces and tabs        |
 
 Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
 
