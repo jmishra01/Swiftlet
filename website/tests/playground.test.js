@@ -62,8 +62,17 @@ test('a shared link restores the input', () => {
 });
 
 test('LALR builds the same trees as CLR', () => {
-	for (const example of examples.filter(({ algorithm }) => algorithm === 'clr')) {
+	for (const example of examples.filter(({ id, algorithm }) => algorithm === 'clr' && id !== 'clr-not-lalr')) {
 		assert.deepEqual(run({ ...example, algorithm: 'lalr' }), run(example));
+	}
+});
+
+test('LALR rejects the grammar that only CLR and Earley can parse', () => {
+	const example = examples.find(({ id }) => id === 'clr-not-lalr');
+	for (const text of ['(x)', '[x]', '(x]', '[x)']) {
+		assert.ok(run({ ...example, text }).rows);
+		assert.ok(run({ ...example, text, algorithm: 'earley' }).rows);
+		assert.match(run({ ...example, text, algorithm: 'lalr' }).error.message, /conflict.*name.*number/);
 	}
 });
 
@@ -76,4 +85,12 @@ test('an error marks the character it was reported at', () => {
 	const { error } = run({ ...examples[0], text });
 	const { start, end } = errorRange(text, error.offset);
 	assert.equal(text.slice(start, end), 'x');
+});
+
+test('the grammar reference lists every common terminal', () => {
+	const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+	const table = read('grammar_reference.md').split('**List of Common Terminals**')[1].split('\nExample')[0];
+	const listed = [...table.matchAll(/^\| ([A-Z_]+) /gm)].map(([, name]) => name);
+	const defined = [...read('crates/swiftlet/src/common.rs').matchAll(/terminal_def!\(\s*"([A-Z_]+)"/g)];
+	assert.deepEqual(listed.toSorted(), [...new Set(defined.map(([, name]) => name))].toSorted());
 });

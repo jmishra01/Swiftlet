@@ -121,5 +121,24 @@ expr: expr "-" expr
 %ignore WS
 `,
 		text: '1 - 2 - 3'
+	},
+	{
+		id: 'clr-not-lalr',
+		title: 'CLR but not LALR',
+		start: 'start',
+		algorithm: 'clr',
+		ambiguity: 'resolve',
+		grammar: `// Is "x" a name or a number? That depends on both brackets.
+// CLR remembers which one opened. LALR merges the two cases,
+// so it cannot decide: change the algorithm to see its conflict.
+start: "(" name ")"
+     | "[" name "]"
+     | "(" number "]"
+     | "[" number ")"
+
+name: "x"
+number: "x"
+`,
+		text: '(x)'
 	}
 ];
