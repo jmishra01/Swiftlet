@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::iter::Iterator;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Wraps an `Arc<T>` and uses pointer identity for `Hash` and `Eq`.
@@ -683,10 +684,48 @@ impl EarleyParser {
         }
     }
 
+    /// Counts how often each item below `root` is used by the derivations of other items.
+    fn count_uses(chart: &[ChartColumn], root: (usize, usize)) -> FxHashMap<(usize, usize), usize> {
+        let mut uses = FxHashMap::from_iter([(root, 1)]);
+        let mut pending = vec![root];
+        while let Some((col, item)) = pending.pop() {
+            for backpointer in &chart[col].items[item].backpointers {
+                let parts = match backpointer {
+                    // Leo items only exist when a single derivation is kept.
+                    Backpointer::Init | Backpointer::Leo { .. } => [None, None],
+                    Backpointer::Scan {
+                        parent_col,
+                        parent_item,
+                        ..
+                    } => [Some((*parent_col, *parent_item)), None],
+                    Backpointer::Complete {
+                        parent_col,
+                        parent_item,
+                        completer_col,
+                        completer_item,
+                    } => [
+                        Some((*parent_col, *parent_item)),
+                        Some((*completer_col, *completer_item)),
+                    ],
+                };
+                for part in parts.into_iter().flatten() {
+                    let count = uses.entry(part).or_insert(0);
+                    *count += 1;
+                    if *count == 1 {
+                        pending.push(part);
+                    }
+                }
+            }
+        }
+        uses
+    }
+
     /// Like `build_sequence` but returns **every** derivation (for `Ambiguity::Explicit`).
     ///
     /// A cyclic grammar such as `start: start | "x"` has infinitely many derivations. A
     /// derivation that contains itself is left out, which keeps the result finite.
+    ///
+    /// The derivations of an item that is used more than once are built once and then shared.
     fn build_all_sequence(
         &self,
         chart: &[ChartColumn],
@@ -694,16 +733,38 @@ impl EarleyParser {
         item_idx: usize,
     ) -> Vec<Vec<Ast>> {
         let mut tasks = vec![BuildTask::Item(col, item_idx)];
-        let mut values: Vec<Vec<Vec<Ast>>> = Vec::new();
-        let mut active: FxHashSet<(usize, usize)> = FxHashSet::default();
+        let mut values: Vec<Rc<Vec<Vec<Ast>>>> = Vec::new();
+        let mut uses = Self::count_uses(chart, (col, item_idx));
+        let mut finished: FxHashMap<(usize, usize), Rc<Vec<Vec<Ast>>>> = FxHashMap::default();
+        // Items being built, with the value of `cycles` when they were started.
+        let mut active: FxHashMap<(usize, usize), usize> = FxHashMap::default();
+        // Number of derivations left out so far for containing themselves.
+        let mut cycles = 0_usize;
 
         while let Some(task) = tasks.pop() {
             match task {
                 BuildTask::Item(col, item_idx) => {
-                    values.push(vec![]);
-                    if !active.insert((col, item_idx)) {
+                    let key = (col, item_idx);
+                    let left = uses.get_mut(&key).map_or(0, |left| {
+                        *left = left.saturating_sub(1);
+                        *left
+                    });
+                    // Taking it out on the last use saves a copy.
+                    let shared = if left == 0 {
+                        finished.remove(&key)
+                    } else {
+                        finished.get(&key).cloned()
+                    };
+                    if let Some(shared) = shared {
+                        values.push(shared);
                         continue;
                     }
+                    values.push(Rc::default());
+                    if active.contains_key(&key) {
+                        cycles += 1;
+                        continue;
+                    }
+                    active.insert(key, cycles);
                     tasks.push(BuildTask::Leave(col, item_idx));
                     for backpointer in chart[col].items[item_idx].backpointers.iter().rev() {
                         tasks.push(BuildTask::Merge);
@@ -711,28 +772,39 @@ impl EarleyParser {
                     }
                 }
                 BuildTask::Leave(col, item_idx) => {
-                    active.remove(&(col, item_idx));
+                    let key = (col, item_idx);
+                    // If something was left out, the result depends on where the item is used.
+                    if active.remove(&key) == Some(cycles)
+                        && uses.get(&key).is_some_and(|left| *left > 0)
+                        && let Some(value) = values.last()
+                    {
+                        finished.insert(key, value.clone());
+                    }
                 }
-                BuildTask::Empty => values.push(vec![vec![]]),
+                BuildTask::Empty => values.push(Rc::new(vec![vec![]])),
                 BuildTask::Merge => {
                     let derivations = values.pop().unwrap_or_default();
                     if let Some(all) = values.last_mut() {
-                        all.extend(derivations);
+                        if all.is_empty() {
+                            *all = derivations;
+                        } else {
+                            Rc::make_mut(all).extend(Rc::unwrap_or_clone(derivations));
+                        }
                     }
                 }
                 BuildTask::Token(token) => {
-                    for seq in values.last_mut().into_iter().flatten() {
-                        seq.push(Ast::Token(token.clone()));
+                    if let Some(all) = values.last_mut() {
+                        for seq in Rc::make_mut(all) {
+                            seq.push(Ast::Token(token.clone()));
+                        }
                     }
                 }
                 BuildTask::Wrap { rule, parent } => {
-                    let wrapped = values
-                        .pop()
-                        .unwrap_or_default()
+                    let wrapped = Rc::unwrap_or_clone(values.pop().unwrap_or_default())
                         .into_iter()
                         .map(|seq| self.wrap_contribution(rule, seq, parent))
                         .collect();
-                    values.push(wrapped);
+                    values.push(Rc::new(wrapped));
                 }
                 BuildTask::Join { swapped } => {
                     let second = values.pop().unwrap_or_default();
@@ -742,17 +814,24 @@ impl EarleyParser {
                     } else {
                         (first, second)
                     };
-                    let mut joined = Vec::with_capacity(heads.len() * tails.len());
-                    for head in &heads {
-                        for tail in &tails {
-                            joined.push(head.iter().chain(tail).cloned().collect());
+                    let joined = if heads.len() == 1 && tails.len() == 1 {
+                        let mut heads = Rc::unwrap_or_clone(heads);
+                        heads[0].extend(Rc::unwrap_or_clone(tails).into_iter().flatten());
+                        heads
+                    } else {
+                        let mut joined = Vec::with_capacity(heads.len() * tails.len());
+                        for head in heads.iter() {
+                            for tail in tails.iter() {
+                                joined.push(head.iter().chain(tail).cloned().collect());
+                            }
                         }
-                    }
-                    values.push(joined);
+                        joined
+                    };
+                    values.push(Rc::new(joined));
                 }
             }
         }
-        values.pop().unwrap_or_default()
+        Rc::unwrap_or_clone(values.pop().unwrap_or_default())
     }
 
     /// Turns the start rule's contribution into the root node.

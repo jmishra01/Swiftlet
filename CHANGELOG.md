@@ -22,6 +22,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - `+`, `*` and `?` in terminals apply to the whole operand, and strings such as `"+"` match literally.
 - Terminals that differ only in case (`"a"` and `"A"`) no longer collide, and an alias can be used more than once.
 - Inline regexes are Unicode-aware; `/.+/` used to panic.
+- Explicit mode builds the parts that trees have in common only once, which is about twice as fast on ambiguous text and much faster on long unambiguous text. The number of trees still grows exponentially.
 - `%ignore` accepts regexes, and matches strings literally.
 - Ranges can be used in rules, and their endpoints are literal.
 - Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
