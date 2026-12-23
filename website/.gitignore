@@ -1,0 +1,5 @@
+node_modules
+/.svelte-kit
+/build
+# Built from crates/swiftlet-wasm with `npm run wasm`
+/src/wasm

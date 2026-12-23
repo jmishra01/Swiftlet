@@ -1,0 +1,30 @@
+{
+	"name": "swiftlet-website",
+	"version": "0.1.0",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"wasm": "wasm-pack build ../crates/swiftlet-wasm --release --target web --no-pack --out-dir ../../website/src/wasm",
+		"dev": "vite dev",
+		"build": "vite build",
+		"preview": "vite preview",
+		"test": "node --test",
+		"check": "svelte-kit sync && svelte-check --tsconfig ./jsconfig.json"
+	},
+	"engines": {
+		"node": ">=22"
+	},
+	"devDependencies": {
+		"@fontsource-variable/hanken-grotesk": "^5.3.1",
+		"@fontsource-variable/jetbrains-mono": "^5.3.1",
+		"@sveltejs/adapter-static": "^4.0.2",
+		"@sveltejs/kit": "^3.7.0",
+		"@sveltejs/vite-plugin-svelte": "^7.4.0",
+		"@types/node": "^24.19.5",
+		"marked": "^18.4.4",
+		"svelte": "^5.63.0",
+		"svelte-check": "^4.8.2",
+		"typescript": "^6.0.3",
+		"vite": "^8.4.5"
+	}
+}
