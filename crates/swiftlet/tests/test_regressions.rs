@@ -364,6 +364,23 @@ fn empty_matches_do_not_loop() {
     accepts("start: \"a\" Z\nZ: /x*/", &[("a", "start(a )")]);
 }
 
+#[test]
+fn errors_point_at_the_unexpected_text() {
+    let grammar = "start: \"a\" \"b\" \"c\"\n%import WS\n%ignore WS";
+    for (text, position, excerpt) in [
+        ("a\n  x\nc", "(line 2, column 3)", "\n  x\n  ^"),
+        ("a x c\nd", "(line 1, column 3)", "\na x c\n  ^"),
+        ("a\r\nb x\r\n", "(line 2, column 3)", "\nb x\n  ^"),
+        ("a b\n\n", "(line 1, column 4)", "\na b\n   ^"),
+    ] {
+        for parser in backends(grammar) {
+            let message = parser.parse(text).unwrap_err().to_string();
+            assert!(message.contains(position), "{message}");
+            assert!(message.ends_with(excerpt), "{message}");
+        }
+    }
+}
+
 /// Lark #1746.
 #[test]
 fn deep_nesting_does_not_overflow_the_stack() {

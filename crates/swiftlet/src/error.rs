@@ -1,6 +1,12 @@
 use std::io;
 use thiserror::Error;
 
+/// Returns the 1-based `line` of `text`, which the caret is lined up with.
+fn source_line(text: &str, line: usize) -> &str {
+    let line = text.split('\n').nth(line.saturating_sub(1));
+    line.unwrap_or(text).trim_end_matches('\r')
+}
+
 /// Errors produced while loading or transforming grammars.
 #[derive(Debug, Error)]
 pub enum GrammarError {
@@ -14,7 +20,8 @@ pub enum GrammarError {
 #[derive(Debug, Error)]
 pub enum LexerError {
     #[error(
-        "Tokenization failed at text {location} (line {line}, column {column}). Expected one of: {expected:?}\n{text}\n{caret}"
+        "Tokenization failed at text {location} (line {line}, column {column}). Expected one of: {expected:?}\n{}\n{caret}",
+        source_line(text, *line)
     )]
     Tokenization {
         location: usize,
@@ -40,7 +47,8 @@ pub enum ParseError {
     Transition(String),
     #[error(
         "Failed to parse at position {location} (line {line}, column {column}). \
-Expected one of: {expected:?}\n{text}\n{caret}"
+Expected one of: {expected:?}\n{}\n{caret}",
+        source_line(text, *line)
     )]
     FailedToParse {
         location: usize,
