@@ -3,6 +3,7 @@
 
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::{TokenMatch, TokenProbe};
+use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
 use crate::{
     ParserConfig,
     ast::{ALIAS_SEPARATOR, Ast, drop_all},
@@ -37,7 +38,7 @@ pub(crate) fn get_last_symbol() -> Arc<Symbol> {
 }
 
 /// Returns the terminal standing for input that no expected terminal matches.
-fn unexpected_symbol() -> Arc<Symbol> {
+pub(crate) fn unexpected_symbol() -> Arc<Symbol> {
     terms!("$UNEXPECTED")
 }
 
@@ -90,12 +91,7 @@ pub(crate) struct LrParser {
     #[allow(dead_code)]
     parser_conf: Arc<ParserConfig>,
     rules: Vec<Arc<Rule>>,
-    action: Action,
-    goto: GoTo,
-    /// Terminals expected per state, sorted by priority, then literals before
-    /// patterns, then definition order.
-    /// Precomputed at construction so `get_lookahead` never re-sorts at parse time.
-    state_terminals: FxHashMap<usize, Vec<Arc<Symbol>>>,
+    table: LrTable,
 }
 
 impl LrParser {
@@ -107,43 +103,19 @@ impl LrParser {
         action: Action,
         goto: GoTo,
     ) -> Self {
-        let state_terminals = state_terminals(&parser_frontend, &action);
-
         #[cfg(feature = "debug")]
         if parser_conf.debug {
             debug_tables(&action, &goto);
         }
 
+        let table = LrTable::new(parser_frontend.get_lexer(), &rules, action, &goto);
+
         Self {
             parser_frontend,
             parser_conf,
             rules,
-            action,
-            goto,
-            state_terminals,
+            table,
         }
-    }
-
-    /// Picks the action to take, or `None` for a conflict: priorities only settle a choice between
-    /// reductions, and only if they all differ.
-    fn get_next_action<'a>(&self, actions: &'a IndexSet<ParseAction>) -> Option<&'a ParseAction> {
-        if actions.len() == 1 {
-            return actions.first();
-        }
-        let mut choices = Vec::with_capacity(actions.len());
-        for action in actions {
-            let rule = match action {
-                ParseAction::Reduce(rule) => *rule,
-                ParseAction::Accepted => 0,
-                ParseAction::Shift(_) => return None,
-            };
-            choices.push((self.rules[rule].rule_option.priority(), action));
-        }
-        choices.sort_by_key(|(priority, _)| *priority);
-        if choices.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-            return None;
-        }
-        choices.pop().map(|(_, action)| action)
     }
 
     /// Describes the conflict between `actions` when `terminal` comes next.
@@ -298,9 +270,9 @@ impl LrParser {
         }
 
         if let Some(index) = stack_states.last()
-            && let Some(goto_state) = self.goto.get(&(*index, rule.origin.clone()))
+            && let Some(goto_state) = self.table.goto(*index, pos)
         {
-            stack_states.push(*goto_state);
+            stack_states.push(goto_state);
         } else {
             return Err(ParseError::Transition(rule.origin.as_str().to_string()).into());
         }
@@ -315,82 +287,85 @@ impl LrParser {
     /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
     /// The terminal list is pre-sorted at construction time so no allocation occurs here.
-    fn get_lookahead(
-        &self,
-        tokenizer: &mut Tokenizer,
-        state: usize,
-    ) -> Result<TokenMatch, SwiftletError> {
-        // A state has no terminals when it only waits for a rule that can never be completed.
-        let terminals = self
-            .state_terminals
-            .get(&state)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
+    fn get_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
+        let terminals = self.table.expected(state);
 
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
             println!();
             println!("state: {}", state);
             println!("terminal_def: ");
-            for sym in terminals {
-                if let Some(td) = tokenizer.get_terminal_def(sym) {
-                    println!("\t{:?}", td);
-                }
+            for (_, def) in terminals {
+                println!("\t{:?}", def);
             }
         }
 
         // Only the winner becomes a token.
         let mut empty_match = None;
-        let mut best: Option<(&Arc<Symbol>, TokenProbe)> = None;
-        for sym in terminals {
-            let priority = tokenizer
-                .get_terminal_def(sym)
-                .map_or(0, |terminal| terminal.priority);
+        let mut best: Option<(usize, TokenProbe)> = None;
+        for (terminal, def) in terminals {
             if best
                 .as_ref()
-                .is_some_and(|(_, found)| found.priority > priority)
+                .is_some_and(|(_, found)| found.priority > def.priority)
             {
                 break;
             }
-            if let Some(probe) = tokenizer.peek_probe(sym) {
+            if let Some(probe) = tokenizer.probe(def) {
                 if probe.is_empty() {
-                    empty_match.get_or_insert((sym, probe));
+                    empty_match.get_or_insert((*terminal, probe));
                     continue;
                 }
                 if best
                     .as_ref()
                     .is_none_or(|(_, found)| probe.next_start > found.next_start)
                 {
-                    best = Some((sym, probe));
+                    best = Some((*terminal, probe));
                 }
             }
         }
-        if let Some((sym, probe)) = best {
-            let lookahead = tokenizer.token_match(sym, &probe);
+        if let Some((terminal, probe)) = best {
+            let lookahead = self.lookahead(tokenizer, terminal, &probe);
             #[cfg(feature = "debug")]
             if self.parser_conf.debug {
-                println!("lookahead: {:?}", lookahead);
+                println!("lookahead: {:?}", lookahead.found);
             }
-            tokenizer.commit_token_match(&lookahead);
-            return Ok(lookahead);
+            tokenizer.commit_token_match(&lookahead.found);
+            return lookahead;
         }
 
-        let symbol = if tokenizer.at_end() {
-            get_last_symbol()
-        } else {
-            unexpected_symbol()
-        };
+        let terminal = if tokenizer.at_end() { END } else { UNEXPECTED };
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
-        if let Some((sym, probe)) = empty_match
+        if let Some((empty, probe)) = empty_match
             && tokenizer.empty_matches() < max_empty
-            && !self.action.contains_key(&(state, symbol.clone()))
+            && self.table.action(state, terminal) == Cell::Error
         {
-            let lookahead = tokenizer.token_match(sym, &probe);
-            tokenizer.commit_token_match(&lookahead);
-            return Ok(lookahead);
+            let lookahead = self.lookahead(tokenizer, empty, &probe);
+            tokenizer.commit_token_match(&lookahead.found);
+            return lookahead;
         }
 
-        Ok(sentinel(symbol))
+        self.sentinel(terminal)
+    }
+
+    /// Creates the token that `probe` found for `terminal`.
+    fn lookahead(&self, tokenizer: &Tokenizer, terminal: usize, probe: &TokenProbe) -> Lookahead {
+        Lookahead {
+            terminal,
+            found: tokenizer.token_match(self.table.symbol(terminal), probe),
+        }
+    }
+
+    /// Creates a token that stands for the end of the input or for unexpected text.
+    fn sentinel(&self, terminal: usize) -> Lookahead {
+        let symbol = self.table.symbol(terminal).clone();
+        Lookahead {
+            terminal,
+            found: TokenMatch {
+                token: Arc::new(Token::new("", 0, 0, 0, symbol)),
+                next_start: 0,
+                next_line: 0,
+            },
+        }
     }
 }
 
@@ -402,13 +377,8 @@ impl ParserBackend for LrParser {
 
     /// Reports the first conflict that rule priorities do not settle.
     fn check(&self) -> Result<(), SwiftletError> {
-        let conflict = self
-            .action
-            .iter()
-            .filter(|(_, actions)| self.get_next_action(actions).is_none())
-            .min_by_key(|((state, terminal), _)| (*state, terminal.as_str()));
-        match conflict {
-            Some(((_, terminal), actions)) => Err(self.conflict(terminal, actions)),
+        match self.table.first_conflict() {
+            Some((terminal, actions)) => Err(self.conflict(terminal, actions)),
             None => Ok(()),
         }
     }
@@ -432,11 +402,18 @@ impl ParserBackend for LrParser {
         {
             let mut tokens = tokens.into_iter();
             return self.run(tokenizer, |_, _| {
-                Ok(tokens.next().unwrap_or_else(|| sentinel(get_last_symbol())))
+                tokens.next().unwrap_or_else(|| self.sentinel(END))
             });
         }
         result
     }
+}
+
+/// The next token, with the number of its terminal in the table.
+#[derive(Clone)]
+struct Lookahead {
+    terminal: usize,
+    found: TokenMatch,
 }
 
 /// Outcome of offering a terminal to a parser stack.
@@ -454,15 +431,6 @@ const TOKEN_SEARCH_STEPS: usize = 10_000;
 /// How often rules may be reduced in a row, besides once per rule for every stack entry. Rules
 /// that match nothing can otherwise be reduced forever if a priority hides their conflict.
 const MAX_REDUCTIONS: usize = 10_000;
-
-/// Creates a token that stands for the end of the input or for unexpected text.
-fn sentinel(symbol: Arc<Symbol>) -> TokenMatch {
-    TokenMatch {
-        token: Arc::new(Token::new("", 0, 0, 0, symbol)),
-        next_start: 0,
-        next_line: 0,
-    }
-}
 
 /// A parser stack stored as links to the stack below, so that stacks can share their entries
 /// and be compared by index.
@@ -506,7 +474,7 @@ impl LrParser {
     /// Searches for a sequence of tokens that parses, preferred tokens first.
     ///
     /// Only parser states are tracked; the caller builds the tree from the result.
-    fn find_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<TokenMatch>> {
+    fn find_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<Lookahead>> {
         let (end_start, end_line) = tokenizer.position();
         tokenizer.commit_position(0, 0);
         let found = self.search_tokens(tokenizer);
@@ -514,12 +482,12 @@ impl LrParser {
         found
     }
 
-    fn search_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<TokenMatch>> {
+    fn search_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<Lookahead>> {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
         let max_steps = TOKEN_SEARCH_STEPS * (1 + tokenizer.get_text().len() / 100);
         let mut stacks = SharedStacks::new();
         // Shifted tokens, each linked to the one before it.
-        let mut tokens: Vec<(Option<usize>, TokenMatch)> = Vec::new();
+        let mut tokens: Vec<(Option<usize>, Lookahead)> = Vec::new();
         let mut visited: FxHashSet<(usize, usize)> = FxHashSet::from_iter([(0, 0)]);
         let mut pending = vec![SearchState {
             stack: 0,
@@ -537,8 +505,10 @@ impl LrParser {
                 if steps > max_steps {
                     return None;
                 }
-                let is_empty = lookahead.token.start() == lookahead.token.end();
-                let terminal = &lookahead.token.terminal;
+                let found = &lookahead.found;
+                let is_empty = found.token.start() == found.token.end();
+                let (next_start, next_line) = (found.next_start, found.next_line);
+                let terminal = lookahead.terminal;
                 match self.advance(&mut stacks, current.stack, terminal, max_steps, &mut steps) {
                     Advance::Accepted => {
                         let mut found = Vec::new();
@@ -553,11 +523,11 @@ impl LrParser {
                     }
                     Advance::Shifted(stack) => {
                         let empty = if is_empty { current.empty + 1 } else { 0 };
-                        if empty <= max_empty && visited.insert((stack, lookahead.next_start)) {
+                        if empty <= max_empty && visited.insert((stack, next_start)) {
                             next.push(SearchState {
                                 stack,
-                                start: lookahead.next_start,
-                                line: lookahead.next_line,
+                                start: next_start,
+                                line: next_line,
                                 empty,
                                 last_token: Some(tokens.len()),
                             });
@@ -575,28 +545,27 @@ impl LrParser {
 
     /// Returns every token that matches in `state`, in order of preference. The end of the input
     /// comes after tokens with text and before tokens without any.
-    fn matching_tokens(&self, tokenizer: &Tokenizer, state: usize) -> Vec<TokenMatch> {
-        let mut matches: Vec<(bool, isize, TokenMatch)> = Vec::new();
-        for symbol in self.state_terminals.get(&state).into_iter().flatten() {
-            if let Some(probe) = tokenizer.peek_probe(symbol) {
-                let token = TokenMatch {
-                    token: tokenizer.build_token(probe.start, probe.next_start, probe.line, symbol),
-                    next_start: probe.next_start,
-                    next_line: probe.next_line,
-                };
-                matches.push((probe.is_empty(), probe.priority, token));
+    fn matching_tokens(&self, tokenizer: &Tokenizer, state: usize) -> Vec<Lookahead> {
+        let mut matches: Vec<(usize, TokenProbe)> = Vec::new();
+        for (terminal, def) in self.table.expected(state) {
+            if let Some(probe) = tokenizer.probe(def) {
+                matches.push((*terminal, probe));
             }
         }
-        // Stable, so that equal matches keep the order of `state_terminals`.
-        matches.sort_by(|a, b| {
-            a.0.cmp(&b.0)
-                .then(b.1.cmp(&a.1))
-                .then(b.2.next_start.cmp(&a.2.next_start))
+        // Stable, so that equal matches keep the order of the table.
+        matches.sort_by(|(_, a), (_, b)| {
+            a.is_empty()
+                .cmp(&b.is_empty())
+                .then(b.priority.cmp(&a.priority))
+                .then(b.next_start.cmp(&a.next_start))
         });
-        let first_empty = matches.partition_point(|(is_empty, ..)| !is_empty);
-        let mut tokens: Vec<TokenMatch> = matches.into_iter().map(|(.., token)| token).collect();
+        let first_empty = matches.partition_point(|(_, probe)| !probe.is_empty());
+        let mut tokens: Vec<Lookahead> = matches
+            .iter()
+            .map(|(terminal, probe)| self.lookahead(tokenizer, *terminal, probe))
+            .collect();
         if tokenizer.at_end() {
-            tokens.insert(first_empty, sentinel(get_last_symbol()));
+            tokens.insert(first_empty, self.sentinel(END));
         }
         tokens
     }
@@ -607,32 +576,25 @@ impl LrParser {
         &self,
         stacks: &mut SharedStacks,
         mut stack: usize,
-        terminal: &Arc<Symbol>,
+        terminal: usize,
         max_steps: usize,
         steps: &mut usize,
     ) -> Advance {
         while *steps <= max_steps {
             *steps += 1;
             let state = stacks.state(stack);
-            let Some(action) = self
-                .action
-                .get(&(state, terminal.clone()))
-                .and_then(|actions| self.get_next_action(actions))
-            else {
-                return Advance::Failed;
-            };
-            match action {
-                ParseAction::Accepted => return Advance::Accepted,
-                ParseAction::Shift(state) => return Advance::Shifted(stacks.push(stack, *state)),
-                ParseAction::Reduce(rule) => {
-                    let rule = &self.rules[*rule];
-                    let below = stacks.pop(stack, rule.expansion.len());
-                    let Some(state) = self.goto.get(&(stacks.state(below), rule.origin.clone()))
-                    else {
+            match self.table.action(state, terminal) {
+                Cell::Accept => return Advance::Accepted,
+                Cell::Shift(state) => return Advance::Shifted(stacks.push(stack, state as usize)),
+                Cell::Reduce(rule) => {
+                    let rule = rule as usize;
+                    let below = stacks.pop(stack, self.rules[rule].expansion.len());
+                    let Some(state) = self.table.goto(stacks.state(below), rule) else {
                         return Advance::Failed;
                     };
-                    stack = stacks.push(below, *state);
+                    stack = stacks.push(below, state);
                 }
+                Cell::Conflict | Cell::Error => return Advance::Failed,
             }
         }
         Advance::Failed
@@ -642,68 +604,68 @@ impl LrParser {
     fn run(
         &self,
         tokenizer: &mut Tokenizer,
-        mut next_token: impl FnMut(&mut Tokenizer, usize) -> Result<TokenMatch, SwiftletError>,
+        mut next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
     ) -> Result<Ast, SwiftletError> {
         let mut stack_states = vec![0usize];
         let mut stack_symbols = Vec::new();
-        let mut lookahead = next_token(tokenizer, 0)?;
+        let mut lookahead = next_token(tokenizer, 0);
         let mut reductions = 0;
         let mut max_reductions = MAX_REDUCTIONS;
 
         loop {
             let state = *stack_states.last().unwrap();
-            if reductions <= max_reductions
-                && let Some(lr_table) = self.action.get(&(state, lookahead.token.terminal.clone()))
-            {
-                #[cfg(feature = "debug")]
-                if self.parser_conf.debug {
-                    println!("\nstate: {:?} | lookahead: {:?}", state, lookahead);
-                    println!("lr_table: {:?}", lr_table);
-                }
-                // Check SR & RR conflict
-                match self.get_next_action(lr_table) {
-                    Some(action) => match action {
-                        ParseAction::Accepted => break,
-                        ParseAction::Shift(pos) => {
-                            stack_states.push(*pos);
-                            stack_symbols.push(Ast::Token(lookahead.token.clone()));
-                            reductions = 0;
-                            max_reductions = MAX_REDUCTIONS + stack_states.len() * self.rules.len();
-                            lookahead = next_token(tokenizer, *pos)?;
-                        }
-                        ParseAction::Reduce(pos) => {
-                            reductions += 1;
-                            self.reduce_action(*pos, &mut stack_states, &mut stack_symbols)?;
-                        }
-                    },
-                    None => return Err(self.conflict(&lookahead.token.terminal, lr_table)),
-                }
+            // A rule that keeps matching nothing counts as an error.
+            let action = if reductions <= max_reductions {
+                self.table.action(state, lookahead.terminal)
             } else {
-                let (line, column) = tokenizer.get_line_column();
-                let location = tokenizer.get_start();
-                let expected = self
-                    .state_terminals
-                    .get(&state)
-                    .map(|sym| {
-                        sym.iter()
-                            .filter_map(|s| tokenizer.get_terminal_def(s))
-                            .map(|td| td.value.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let text = tokenizer.get_text().to_string();
-                let caret = tokenizer.caret();
-                // The nodes built so far may be deeply nested.
-                drop_all(std::mem::take(&mut stack_symbols));
-                return Err(ParseError::FailedToParse {
-                    location,
-                    line,
-                    column,
-                    expected,
-                    text,
-                    caret,
+                Cell::Error
+            };
+            #[cfg(feature = "debug")]
+            if self.parser_conf.debug && action != Cell::Error {
+                println!("\nstate: {:?} | lookahead: {:?}", state, lookahead.found);
+                println!("action: {:?}", action);
+            }
+            match action {
+                Cell::Accept => break,
+                Cell::Shift(next) => {
+                    let next = next as usize;
+                    stack_states.push(next);
+                    stack_symbols.push(Ast::Token(lookahead.found.token));
+                    reductions = 0;
+                    max_reductions = MAX_REDUCTIONS + stack_states.len() * self.rules.len();
+                    lookahead = next_token(tokenizer, next);
                 }
-                .into());
+                Cell::Reduce(rule) => {
+                    reductions += 1;
+                    self.reduce_action(rule as usize, &mut stack_states, &mut stack_symbols)?;
+                }
+                Cell::Conflict => {
+                    let actions = self.table.conflict(state, lookahead.terminal);
+                    return Err(self.conflict(self.table.symbol(lookahead.terminal), actions));
+                }
+                Cell::Error => {
+                    let (line, column) = tokenizer.get_line_column();
+                    let location = tokenizer.get_start();
+                    let expected = self
+                        .table
+                        .expected(state)
+                        .iter()
+                        .map(|(_, def)| def.value.clone())
+                        .collect();
+                    let text = tokenizer.get_text().to_string();
+                    let caret = tokenizer.caret();
+                    // The nodes built so far may be deeply nested.
+                    drop_all(std::mem::take(&mut stack_symbols));
+                    return Err(ParseError::FailedToParse {
+                        location,
+                        line,
+                        column,
+                        expected,
+                        text,
+                        caret,
+                    }
+                    .into());
+                }
             }
         }
         if let Some(ast) = stack_symbols.pop() {
@@ -723,31 +685,6 @@ impl LrParser {
         }
         .into())
     }
-}
-
-/// Lists the terminals that have an action in each state, in matching order.
-fn state_terminals(
-    parser_frontend: &GrammarRuntime,
-    action: &Action,
-) -> FxHashMap<usize, Vec<Arc<Symbol>>> {
-    let lexer = parser_frontend.get_lexer();
-    let mut state_terminals: FxHashMap<usize, Vec<Arc<Symbol>>> = FxHashMap::default();
-    for (state, symbol) in action.keys() {
-        let terminals = state_terminals.entry(*state).or_default();
-        if lexer.get_terminal_def(symbol).is_some() {
-            terminals.push(symbol.clone());
-        }
-    }
-    for terminals in state_terminals.values_mut() {
-        terminals.sort_by(|a, b| {
-            let da = lexer.get_terminal_def(a).unwrap();
-            let db = lexer.get_terminal_def(b).unwrap();
-            db.priority
-                .cmp(&da.priority)
-                .then(da.tie_break().cmp(&db.tie_break()))
-        });
-    }
-    state_terminals
 }
 
 /// Prints the ACTION and GOTO tables for debug tracing.

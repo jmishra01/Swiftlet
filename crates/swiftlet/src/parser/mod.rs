@@ -8,6 +8,7 @@ pub mod clr;
 pub mod earley;
 pub mod lalr;
 mod lr;
+mod lr_table;
 mod utils;
 
 /// Common interface implemented by concrete parser backends.

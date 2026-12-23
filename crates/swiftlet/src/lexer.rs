@@ -561,7 +561,11 @@ impl Tokenizer {
     /// The skip trajectory (post-ignore probe positions) is computed once per cursor position
     /// and shared all terminals peeked there.
     pub(crate) fn peek_probe(&self, next_symbols: &Arc<Symbol>) -> Option<TokenProbe> {
-        let terminal = self.sym_terminal_def.get(next_symbols)?;
+        self.probe(self.sym_terminal_def.get(next_symbols)?)
+    }
+
+    /// Like [`peek_probe`](Self::peek_probe), for a terminal that was already looked up.
+    pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
         self.with_trajectory(|trajectory| {
             trajectory.iter().find_map(|&(start, line)| {
                 let (length, _) = terminal.capture(&self.text[start..])?;
