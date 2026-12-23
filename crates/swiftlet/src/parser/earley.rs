@@ -409,7 +409,8 @@ impl EarleyParser {
 
     /// Runs the Earley algorithm, committing to the best token at each position.
     ///
-    /// Sets `has_alternatives` if another token was possible somewhere.
+    /// Sets `has_alternatives` if another token was possible somewhere, or if the text could have
+    /// ended before a token that was used.
     fn parse_preferred(
         &self,
         tokenizer: &mut Tokenizer,
@@ -457,7 +458,10 @@ impl EarleyParser {
                         && other.probe.next_start == best.probe.next_start
                 })
                 .count();
-            *has_alternatives |= used < candidates.len();
+            // The rest may be ignored text that starts like a token, such as `//` after `a` if `/`
+            // could follow.
+            *has_alternatives |= used < candidates.len()
+                || (tokenizer.at_end() && self.accepted_item(&chart).is_some());
 
             chart.start_column();
             for candidate in &candidates[..used] {
