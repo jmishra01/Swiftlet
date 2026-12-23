@@ -1,0 +1,12 @@
+WHITESPACE = _{ " " | "\t" | "\r" | "\n" }
+file = _{ SOI ~ value ~ EOI }
+value = _{ object | array | string | number | tru | fals | null }
+object = { "{" ~ (pair ~ ("," ~ pair)*)? ~ "}" }
+pair = { string ~ ":" ~ value }
+array = { "[" ~ (value ~ ("," ~ value)*)? ~ "]" }
+string = ${ "\"" ~ inner ~ "\"" }
+inner = @{ (!("\"" | "\\") ~ ANY | "\\" ~ ANY)* }
+number = @{ "-"? ~ ASCII_DIGIT+ ~ ("." ~ ASCII_DIGIT+)? ~ (^"e" ~ ("+"|"-")? ~ ASCII_DIGIT+)? }
+tru = { "true" }
+fals = { "false" }
+null = { "null" }

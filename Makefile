@@ -8,7 +8,7 @@ ROUNDS ?= 200
 REPETITIONS ?= 50
 ALGORITHM ?= earley
 
-.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust bench-python compare-benchmarks clean-python-artifacts
+.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust compare-parsers bench-python compare-benchmarks clean-python-artifacts
 
 check-rust: format-check-rust lint-rust test-rust doc-rust
 
@@ -32,6 +32,9 @@ test-rust:
 
 bench-rust:
 	cargo bench -p swiftlet -q
+
+compare-parsers:
+	cd benchmarks && cargo run --release -- $(PARSER)
 
 coverage-rust:
 	cargo llvm-cov

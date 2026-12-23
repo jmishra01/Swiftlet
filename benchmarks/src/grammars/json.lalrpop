@@ -1,0 +1,17 @@
+use crate::value::Value as V;
+grammar;
+match {
+  r"[ \t\r\n]+" => {},
+  r#""([^"\\]|\\.)*""# => STR,
+  r"-?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?" => NUM,
+  "{","}","[","]",":",",","true","false","null"
+}
+Comma<T>: Vec<T> = { <v:(<T> ",")*> <e:T> => { let mut v=v; v.push(e); v } };
+S: &'input str = <s:STR> => &s[1..s.len()-1];
+pub Value: V<&'input str> = {
+  "null" => V::Null, "true" => V::Bool(true), "false" => V::Bool(false),
+  <s:S> => V::Str(s), <n:NUM> => V::Num(n.parse().unwrap()),
+  "[" "]" => V::Arr(vec![]), "[" <v:Comma<Value>> "]" => V::Arr(v),
+  "{" "}" => V::Obj(vec![]), "{" <v:Comma<Pair>> "}" => V::Obj(v),
+};
+Pair: (&'input str, V<&'input str>) = <k:S> ":" <v:Value> => (k,v);
