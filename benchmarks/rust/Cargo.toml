@@ -1,0 +1,22 @@
+[package]
+name = "swiftlet-comparison"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# On its own, so that the libraries compared here are not dependencies of the workspace.
+[workspace]
+
+[dependencies]
+swiftlet = { path = "../../crates/swiftlet" }
+pest = "2.9"
+pest_derive = "2.9"
+lalrpop-util = { version = "0.23", features = ["lexer"] }
+chumsky = "0.14"
+
+[build-dependencies]
+lalrpop = "0.23"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1

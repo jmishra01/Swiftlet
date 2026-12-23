@@ -33,6 +33,14 @@ test-rust:
 bench-rust:
 	cargo bench -p swiftlet -q
 
+# Compares Swiftlet with other Rust parsing libraries.
+compare-benchmarks:
+	cd benchmarks/rust && cargo run --release
+
+# Compares Swiftlet with Lark. Needs `make build-python-extension` and benchmarks/python/requirements.txt.
+bench-python:
+	$(PYTHON) benchmarks/python/compare_lark.py
+
 coverage-rust:
 	cargo llvm-cov
 
