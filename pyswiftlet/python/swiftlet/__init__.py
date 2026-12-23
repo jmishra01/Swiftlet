@@ -102,23 +102,20 @@ class Transformer(ABC):
 
     def _transform_tree(self, ast):
         """Transform one tree node by visiting and rewriting its children first."""
-        children = list(self._transform_children(ast.get_children()))
+        callbacks = self.token_callback or {}
+        children = []
+        for child in ast.get_children():
+            if isinstance(child, Tree):
+                children.append(self._transform_tree(child))
+            elif isinstance(child, Token):
+                word = child.get_word()
+                callback = callbacks.get(child.get_terminal())
+                children.append(word if callback is None else callback(word))
         method = getattr(self, ast.get_name(), None)
         if method is None:
             ast.set_children(children)
             return ast
         return method(children)
-
-    def _transform_children(self, children):
-        """Yield transformed child values for a tree node."""
-        for child in children:
-            if isinstance(child, Tree):
-                yield self._transform_tree(child)
-            elif isinstance(child, Token):
-                c = child.get_word()
-                if self.token_callback and child.get_terminal() in self.token_callback:
-                    c = self.token_callback[child.get_terminal()](c)
-                yield c
 
 class Visitor(ABC):
     """

@@ -628,3 +628,37 @@ fn rule_priority_works_in_cyclic_grammars() {
         parser.parse(text).unwrap();
     }
 }
+
+#[test]
+fn hidden_rules_are_inlined_in_order() {
+    accepts(
+        "start: _l \"x\" _r _l\n_l: \"a\" \"b\"\n_r: \"c\" _l \"d\"",
+        &[("abxcabdab", "start(a b x c a b d a b)")],
+    );
+    accepts(
+        "start: _E _l _l\n_l: \"a\"? \"b\"\n_E: \"e\"",
+        &[("ebab", "start(b a b)"), ("eabb", "start(a b b)")],
+    );
+    accepts(
+        "start: \"[\" x (\",\" x)* \"]\"\nx: A+\nA: \"a\"",
+        &[("[aa,a,aaa]", "start([ x(a a) , x(a) , x(a a a) ])")],
+    );
+}
+
+/// Takes minutes if every item copies the ones before it.
+#[test]
+fn long_repetitions_take_linear_time() {
+    let count = 200_000;
+    let text = "ab".repeat(count);
+    for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+        let parser = parser(
+            "start: (A B)+\nA: \"a\"\nB: \"b\"",
+            algorithm,
+            Ambiguity::Resolve,
+        );
+        let ast = parser.parse(&text).unwrap();
+        let words: String = ast.tokens().map(|token| token.word()).collect();
+        assert_eq!(ast.children().map(<[_]>::len), Some(2 * count));
+        assert_eq!(words, text);
+    }
+}

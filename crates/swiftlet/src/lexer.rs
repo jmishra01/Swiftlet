@@ -333,9 +333,9 @@ pub(crate) struct TokenMatch {
 /// Allocation-free result of a token peek: just the offsets and metadata needed to
 /// rank candidates and, for the winner, build the `Token` afterward.
 ///
-/// In the Earley parser many terminals are peeked at one position but only the
-/// priority-sort winner is consumed, so deferring the `Arc<Token>` allocation until
-/// after selection avoids building tokens that are immediately discarded.
+/// Many terminals are peeked at one position but only the winner is consumed, so
+/// deferring the `Arc<Token>` allocation until after selection avoids building tokens
+/// that are immediately discarded.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TokenProbe {
     /// Byte offset where the match starts (after skipping ignored terminals).
@@ -577,20 +577,13 @@ impl Tokenizer {
         })
     }
 
-    /// Probes for `next_symbols` at the current cursor, returning a full `TokenMatch` on success.
-    ///
-    /// Unlike [`peek_probe`](Self::peek_probe), this allocates the `Arc<Token>` and bundles it with
-    /// cursor metadata. Prefer `peek_probe` in hot paths where only the winning terminal will be
-    /// committed.
-    pub(crate) fn peek_token_with_next_symbol(
-        &self,
-        next_symbols: &Arc<Symbol>,
-    ) -> Result<Option<TokenMatch>, SwiftletError> {
-        Ok(self.peek_probe(next_symbols).map(|probe| TokenMatch {
-            token: self.build_token(probe.start, probe.next_start, probe.line, next_symbols),
+    /// Builds the token that `probe` found for `terminal`, with the cursor position after it.
+    pub(crate) fn token_match(&self, terminal: &Arc<Symbol>, probe: &TokenProbe) -> TokenMatch {
+        TokenMatch {
+            token: self.build_token(probe.start, probe.next_start, probe.line, terminal),
             next_start: probe.next_start,
             next_line: probe.next_line,
-        }))
+        }
     }
 }
 
