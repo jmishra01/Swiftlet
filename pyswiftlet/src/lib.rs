@@ -1,7 +1,9 @@
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::PyList;
+use pyo3::types::{PyList, PyString};
+use std::collections::HashMap;
 use std::ffi::CString;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use swiftlet::{
@@ -9,6 +11,7 @@ use swiftlet::{
     ast::Ast,
     error::{ParseError, SwiftletError},
     grammar::Algorithm as RustAlgorithm,
+    lexer::Token as RustToken,
 };
 
 // ---------------------------------------------------------------------------
@@ -94,6 +97,22 @@ fn build_parser(
 // Token
 // ---------------------------------------------------------------------------
 
+/// The text of a token.
+enum Word {
+    /// Borrowed from the parsed text, which the token keeps alive.
+    Parsed(Arc<RustToken>),
+    Owned(String),
+}
+
+impl Word {
+    fn as_str(&self) -> &str {
+        match self {
+            Word::Parsed(token) => token.word(),
+            Word::Owned(word) => word,
+        }
+    }
+}
+
 /// A matched terminal token with its source span.
 ///
 /// Attributes:
@@ -102,36 +121,43 @@ fn build_parser(
 ///     end (int):       End offset in the source, in characters.
 ///     line (int):      Zero-based source line.
 ///     terminal (str):  Terminal name from the grammar.
-#[pyclass(frozen, module = "swiftlet._core", skip_from_py_object, eq, hash)]
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[pyclass(frozen, module = "swiftlet._core", skip_from_py_object)]
 pub struct Token {
-    pub word: String,
-    pub start: usize,
-    pub end: usize,
-    pub line: usize,
-    pub terminal: String,
+    word: Word,
+    start: usize,
+    end: usize,
+    line: usize,
+    /// Shared by all tokens of a parse that have the same terminal.
+    terminal: Py<PyString>,
 }
 
 #[pymethods]
 impl Token {
     #[new]
     #[pyo3(signature = (word, start, end, line, terminal))]
-    fn new(word: String, start: usize, end: usize, line: usize, terminal: String) -> Self {
+    fn new(
+        py: Python<'_>,
+        word: String,
+        start: usize,
+        end: usize,
+        line: usize,
+        terminal: String,
+    ) -> Self {
         Self {
-            word,
+            word: Word::Owned(word),
             start,
             end,
             line,
-            terminal,
+            terminal: PyString::new(py, &terminal).unbind(),
         }
     }
 
     fn get_word(&self) -> &str {
-        &self.word
+        self.word.as_str()
     }
 
-    fn get_terminal(&self) -> &str {
-        &self.terminal
+    fn get_terminal(&self, py: Python<'_>) -> Py<PyString> {
+        self.terminal.clone_ref(py)
     }
 
     fn get_start(&self) -> usize {
@@ -147,26 +173,46 @@ impl Token {
     }
 
     fn __len__(&self) -> usize {
-        self.word.chars().count()
+        self.word.as_str().chars().count()
     }
 
-    fn __str__(&self) -> String {
-        if self.terminal.starts_with("__") {
-            self.word.clone()
+    fn __eq__(&self, py: Python<'_>, other: &Self) -> PyResult<bool> {
+        Ok(self.start == other.start
+            && self.end == other.end
+            && self.line == other.line
+            && self.word.as_str() == other.word.as_str()
+            && self.terminal.to_str(py)? == other.terminal.to_str(py)?)
+    }
+
+    fn __hash__(&self, py: Python<'_>) -> PyResult<u64> {
+        let mut hasher = DefaultHasher::new();
+        self.word.as_str().hash(&mut hasher);
+        self.start.hash(&mut hasher);
+        self.end.hash(&mut hasher);
+        self.line.hash(&mut hasher);
+        self.terminal.to_str(py)?.hash(&mut hasher);
+        Ok(hasher.finish())
+    }
+
+    fn __str__(&self, py: Python<'_>) -> PyResult<String> {
+        let (word, terminal) = (self.word.as_str(), self.terminal.to_str(py)?);
+        Ok(if terminal.starts_with("__") {
+            word.to_string()
         } else {
-            format!("Token({}, \"{}\")", self.terminal, self.word)
-        }
+            format!("Token({terminal}, \"{word}\")")
+        })
     }
 
-    fn __repr__(&self) -> String {
-        if self.terminal.starts_with("__") {
-            self.word.clone()
+    fn __repr__(&self, py: Python<'_>) -> PyResult<String> {
+        let (word, terminal) = (self.word.as_str(), self.terminal.to_str(py)?);
+        Ok(if terminal.starts_with("__") {
+            word.to_string()
         } else {
             format!(
-                "Token(Type: {}, Word: \"{}\", Start: {}, End: {}, Line: {})",
-                self.terminal, self.word, self.start, self.end, self.line
+                "Token(Type: {terminal}, Word: \"{word}\", Start: {}, End: {}, Line: {})",
+                self.start, self.end, self.line
             )
-        }
+        })
     }
 }
 
@@ -181,7 +227,8 @@ impl Token {
 ///     children (list): Child ``Tree`` / ``Token`` nodes.
 #[pyclass(module = "swiftlet._core")]
 pub struct Tree {
-    name: String,
+    /// Shared by all trees of a parse that have the same name.
+    name: Py<PyString>,
     children: Vec<Py<PyAny>>,
 }
 
@@ -189,8 +236,11 @@ pub struct Tree {
 impl Tree {
     #[new]
     #[pyo3(signature = (name, children))]
-    pub fn new(name: String, children: Vec<Py<PyAny>>) -> Self {
-        Self { name, children }
+    pub fn new(py: Python<'_>, name: String, children: Vec<Py<PyAny>>) -> Self {
+        Self {
+            name: PyString::new(py, &name).unbind(),
+            children,
+        }
     }
 
     fn get_children(&self) -> &Vec<Py<PyAny>> {
@@ -201,29 +251,40 @@ impl Tree {
         self.children = children;
     }
 
-    fn get_name(&self) -> &str {
-        &self.name
+    fn get_name(&self, py: Python<'_>) -> Py<PyString> {
+        self.name.clone_ref(py)
     }
 
     /// Returns `True` if this node is suppressed (``_name`` but not ``__name``).
-    fn is_suppressed(&self) -> bool {
-        self.name.starts_with('_') && !self.name.starts_with("__")
+    fn is_suppressed(&self, py: Python<'_>) -> PyResult<bool> {
+        let name = self.name.to_str(py)?;
+        Ok(name.starts_with('_') && !name.starts_with("__"))
     }
 
     /// Returns `True` if this is a raw/anonymous terminal (``__name`` prefix).
-    fn is_anonymous(&self) -> bool {
-        self.name.starts_with("__")
+    fn is_anonymous(&self, py: Python<'_>) -> PyResult<bool> {
+        Ok(self.name.to_str(py)?.starts_with("__"))
     }
 
     /// Returns `True` if any descendant tree node has the given name.
-    fn contains_tree(slf: PyRef<'_, Self>, tree_name: &str) -> bool {
-        Self::descend(slf, |tree| (tree.name == tree_name).then_some(())).is_some()
+    fn contains_tree(slf: PyRef<'_, Self>, tree_name: &str) -> PyResult<bool> {
+        let py = slf.py();
+        Self::descend(slf, |tree| match tree.is_named(py, tree_name) {
+            Ok(false) => None,
+            found => Some(found),
+        })
+        .unwrap_or(Ok(false))
     }
 
     /// Returns the first descendant tree with the given name (depth-first).
     fn find_tree(slf: PyRef<'_, Self>, tree_name: &str) -> PyResult<Option<Py<PyAny>>> {
         let py = slf.py();
-        Self::descend(slf, |tree| (tree.name == tree_name).then(|| tree.copy(py))).transpose()
+        Self::descend(slf, |tree| match tree.is_named(py, tree_name) {
+            Ok(false) => None,
+            Ok(true) => Some(tree.copy(py)),
+            Err(error) => Some(Err(error)),
+        })
+        .transpose()
     }
 
     /// Returns all descendant trees with the given name (depth-first).
@@ -231,8 +292,10 @@ impl Tree {
         let py = slf.py();
         let mut results = Vec::new();
         Self::descend(slf, |tree| {
-            if tree.name == tree_name {
-                results.push(tree.copy(py));
+            match tree.is_named(py, tree_name) {
+                Ok(false) => {}
+                Ok(true) => results.push(tree.copy(py)),
+                Err(error) => results.push(Err(error)),
             }
             None::<()>
         });
@@ -286,10 +349,14 @@ impl Tree {
 
 // Trees can be nested deeper than the stack allows recursion for, so none of this recurses.
 impl Tree {
+    fn is_named(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
+        Ok(self.name.to_str(py)? == name)
+    }
+
     /// Returns a new tree with the same name and children.
     fn copy(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let tree = Tree {
-            name: self.name.clone(),
+            name: self.name.clone_ref(py),
             children: self.children.iter().map(|c| c.clone_ref(py)).collect(),
         };
         Ok(Py::new(py, tree)?.into_any())
@@ -342,9 +409,14 @@ impl Tree {
             Text(&'static str),
         }
 
-        fn open(tree: &Tree, py: Python<'_>, text: &mut String, pending: &mut Vec<Part>) {
+        fn open(
+            tree: &Tree,
+            py: Python<'_>,
+            text: &mut String,
+            pending: &mut Vec<Part>,
+        ) -> PyResult<()> {
             text.push_str("Tree(");
-            text.push_str(&tree.name);
+            text.push_str(tree.name.to_str(py)?);
             text.push_str(", [");
             pending.push(Part::Text("])"));
             for (i, child) in tree.children.iter().enumerate().rev() {
@@ -353,16 +425,17 @@ impl Tree {
                     pending.push(Part::Text(", "));
                 }
             }
+            Ok(())
         }
 
         let mut text = String::new();
         let mut pending = Vec::new();
-        open(self, py, &mut text, &mut pending);
+        open(self, py, &mut text, &mut pending)?;
         while let Some(part) = pending.pop() {
             match part {
                 Part::Text(part) => text.push_str(part),
                 Part::Node(node) => match node.bind(py).cast::<Tree>() {
-                    Ok(tree) => open(&tree.borrow(), py, &mut text, &mut pending),
+                    Ok(tree) => open(&tree.borrow(), py, &mut text, &mut pending)?,
                     Err(_) => text.push_str(&leaf(node.bind(py))?),
                 },
             }
@@ -419,6 +492,19 @@ impl CharOffsets {
     }
 }
 
+/// Python strings for the rule and terminal names of one tree, each created only once.
+#[derive(Default)]
+struct Names<'a>(HashMap<&'a str, Py<PyString>>);
+
+impl<'a> Names<'a> {
+    fn get(&mut self, py: Python<'_>, name: &'a str) -> Py<PyString> {
+        self.0
+            .entry(name)
+            .or_insert_with(|| PyString::new(py, name).unbind())
+            .clone_ref(py)
+    }
+}
+
 fn convert_to_py(py: Python<'_>, ast: &Ast, offsets: &CharOffsets) -> PyResult<Py<PyAny>> {
     enum Task<'a> {
         Visit(&'a Ast),
@@ -428,15 +514,16 @@ fn convert_to_py(py: Python<'_>, ast: &Ast, offsets: &CharOffsets) -> PyResult<P
 
     let mut tasks = vec![Task::Visit(ast)];
     let mut nodes: Vec<Py<PyAny>> = Vec::new();
+    let mut names = Names::default();
     while let Some(task) = tasks.pop() {
         match task {
             Task::Visit(Ast::Token(token)) => {
                 let token = Token {
-                    word: token.word().to_string(),
+                    word: Word::Parsed(Arc::clone(token)),
                     start: offsets.get(token.start()),
                     end: offsets.get(token.end()),
                     line: token.line(),
-                    terminal: token.terminal.get_value(),
+                    terminal: names.get(py, token.terminal()),
                 };
                 nodes.push(Py::new(py, token)?.into_any());
             }
@@ -446,7 +533,7 @@ fn convert_to_py(py: Python<'_>, ast: &Ast, offsets: &CharOffsets) -> PyResult<P
             }
             Task::Build(name, count) => {
                 let children = nodes.split_off(nodes.len() - count);
-                let name = name.to_string();
+                let name = names.get(py, name);
                 nodes.push(Py::new(py, Tree { name, children })?.into_any());
             }
         }

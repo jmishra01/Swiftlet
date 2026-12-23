@@ -1,8 +1,8 @@
 from typing import Callable, Dict
 from abc import ABC
+from collections import deque
 
 from ._swiftlet import *
-import queue
 
 # ---------------------------------------------------------------------------------------------------------
 # ---------------------------
@@ -13,14 +13,13 @@ import queue
 
 def _iter_subtree(self):
     """Yield this tree and all descendant `Tree` nodes in breadth-first order."""
-    _queue = queue.Queue()
-    _queue.put(self)
-    while _queue.qsize() > 0:
-        item = _queue.get()
+    pending = deque([self])
+    while pending:
+        item = pending.popleft()
         yield item
         for tree in item.get_children():
             if isinstance(tree, Tree):
-                _queue.put(tree)
+                pending.append(tree)
 
 def _find_pred(self, pred: Callable):
     """Return an iterator over subtree nodes that satisfy `pred`."""
