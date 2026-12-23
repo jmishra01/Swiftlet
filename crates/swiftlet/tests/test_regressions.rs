@@ -381,6 +381,19 @@ fn errors_point_at_the_unexpected_text() {
     }
 }
 
+#[test]
+fn leftover_input_is_named_in_the_error() {
+    for parser in backends("start: \"a\"") {
+        let message = parser.parse("ab").unwrap_err().to_string();
+        assert!(
+            message.contains("Expected the end of the input."),
+            "{message}"
+        );
+        let message = parser.parse("b").unwrap_err().to_string();
+        assert!(message.contains("Expected one of: [\"a\"]"), "{message}");
+    }
+}
+
 /// Lark #1746.
 #[test]
 fn deep_nesting_does_not_overflow_the_stack() {

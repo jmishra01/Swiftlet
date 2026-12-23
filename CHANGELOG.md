@@ -15,6 +15,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 ### Fixed
 - `/a|b/` could skip text before `b`, and alternation leaked out of its part of a terminal (`/a|b/ "c"`).
 - Errors show only the line they are on, with the caret under the unexpected text rather than under the last line of the input.
+- Errors about leftover input say "Expected the end of the input" instead of listing nothing.
 - Rules can match nothing (`start: A?` on empty input).
 - Alternatives inside `[...]`, `(...)+` and aliases were joined into one sequence.
 - `+`, `*` and `?` in terminals apply to the whole operand, and strings such as `"+"` match literally.
