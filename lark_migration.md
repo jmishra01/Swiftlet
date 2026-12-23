@@ -1,0 +1,301 @@
+# Migrating from Lark
+
+This guide is for Python projects that use [Lark](https://github.com/lark-parser/lark) and want to try Swiftlet. The
+grammar languages are close, and many rules work unchanged. The API and the trees differ in ways you need to know about.
+
+It was checked with Lark 1.3.1 and Swiftlet 0.4.0.
+
+## Check this first
+
+Stay with Lark if you depend on one of these, because Swiftlet has no equivalent:
+
+- Indentation-based languages, through `Indenter` or `postlex`
+- Custom lexers, `lexer_callbacks` or parsing something other than text
+- `%import` from other grammar files, `%extend`, `%override` or `%declare`
+- The interactive parser, or carrying on after a syntax error with `on_error`
+- Stand-alone generated parsers, or the CYK algorithm
+- More than one start rule in the same parser
+
+## A complete example
+
+A calculator in Lark:
+
+```python
+from lark import Lark, Transformer, v_args
+
+GRAMMAR = r"""
+?start: sum
+?sum: product
+    | sum "+" product -> add
+    | sum "-" product -> sub
+?product: atom
+    | product "*" atom -> mul
+    | product "/" atom -> div
+?atom: NUMBER -> number
+    | "-" atom -> neg
+    | "(" sum ")"
+
+%import common.NUMBER
+%import common.WS
+%ignore WS
+"""
+
+@v_args(inline=True)
+class Calculate(Transformer):
+    def number(self, token): return float(token)
+    def neg(self, value): return -value
+    def add(self, left, right): return left + right
+    def sub(self, left, right): return left - right
+    def mul(self, left, right): return left * right
+    def div(self, left, right): return left / right
+
+parser = Lark(GRAMMAR, parser="lalr")
+result = Calculate().transform(parser.parse("2 * (3 + 4) - -1"))
+```
+
+The same calculator in Swiftlet:
+
+```python
+from swiftlet import Swiftlet, Transformer
+
+GRAMMAR = r"""
+?start: sum
+?sum: product
+    | sum _PLUS product -> add
+    | sum _MINUS product -> sub
+?product: atom
+    | product _STAR atom -> mul
+    | product _SLASH atom -> div
+?atom: NUMBER -> number
+    | _MINUS atom -> neg
+    | _LPAR sum _RPAR
+
+_PLUS: "+"
+_MINUS: "-"
+_STAR: "*"
+_SLASH: "/"
+_LPAR: "("
+_RPAR: ")"
+NUMBER: /(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
+
+%import WS
+%ignore WS
+"""
+
+class Calculate(Transformer):
+    def number(self, children): return float(children[0])
+    def neg(self, children): return -children[0]
+    def add(self, children): return children[0] + children[1]
+    def sub(self, children): return children[0] - children[1]
+    def mul(self, children): return children[0] * children[1]
+    def div(self, children): return children[0] / children[1]
+
+parser = Swiftlet(GRAMMAR, algorithm="lalr")
+result = Calculate()(parser.parse("2 * (3 + 4) - -1"))
+```
+
+Three things changed: tokens to leave out have a name that starts with `_`, `NUMBER` is defined in the grammar, and the
+methods get a list. The next sections explain each of them.
+
+## Grammar
+
+### Swiftlet keeps all tokens
+
+This is the difference that affects most grammars. Lark leaves out strings such as `"("` unless you set
+`keep_all_tokens=True`. Swiftlet always keeps them:
+
+| Grammar | Text | Children in Lark | Children in Swiftlet |
+|---|---|---|---|
+| `pair: KEY ":" VALUE` | `a:1` | `a`, `1` | `a`, `:`, `1` |
+
+To leave a token out, define a terminal whose name starts with `_` and use that instead of the string:
+
+```
+pair: KEY _COLON VALUE
+_COLON: ":"
+```
+
+This matters most for rules that start with `?`. They are replaced by their child only if they have exactly one, and
+tokens count. With `?atom: NUMBER | "(" sum ")"`, Swiftlet keeps an `atom` with three children for `(1)`. With `_LPAR`
+and `_RPAR`, it returns the `sum` inside, as Lark does.
+
+Otherwise, you can keep the strings and change the positions in your transformer. For `sum "+" product`, the right side
+is then `children[2]`.
+
+### Imports
+
+Built-in terminals have no `common.` in front, and cannot be renamed with `->`:
+
+| Lark | Swiftlet |
+|---|---|
+| `%import common.INT` | `%import INT` |
+| `%import common (INT, WS)` | `%import (INT, WS)` |
+| `%import common.INT -> NUM` | `%import INT` and `NUM: INT` |
+
+`INT`, `CNAME`, `WORD`, `LCASE_LETTER`, `UCASE_LETTER`, `DIGIT`, `WS`, `WS_INLINE`, `NEWLINE`, `CR`, `LF` and
+`SH_COMMENT` have the same names. Be careful with these, which have the same name and a different meaning:
+
+| Terminal | Lark | Swiftlet |
+|---|---|---|
+| `SIGNED_INT` | the sign is optional | the sign is required |
+| `DECIMAL` | also matches `1.` and `.5` | needs digits on both sides |
+| `HEXDIGIT` | one digit | one or more digits |
+
+`ESCAPED_STRING` is called `STRING`. For the others, copy the definition into your grammar:
+
+```
+NUMBER: /(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
+SIGNED_NUMBER: /[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
+FLOAT: /(\d+\.\d*|\.\d+)([eE][+-]?\d+)?|\d+[eE][+-]?\d+/
+SIGNED_FLOAT: /[+-]?((\d+\.\d*|\.\d+)([eE][+-]?\d+)?|\d+[eE][+-]?\d+)/
+LETTER: /[a-zA-Z]/
+CPP_COMMENT: /\/\/[^\n]*/
+C_COMMENT: /\/\*(.|\n)*?\*\//
+SQL_COMMENT: /--[^\n]*/
+```
+
+### Syntax that needs rewriting
+
+| Lark | Swiftlet |
+|---|---|
+| `A~3` | `A A A` |
+| `A~1..3` | `A (A A?)?` |
+| `/b/~2` in a terminal | `/b{2}/` |
+| `x: \| B` (an empty alternative) | `x: B?` |
+| `!rule: "a"` | `rule: "a"`, since tokens are always kept |
+| `# comment` | `// comment` |
+| `sep{item, ","}` (a template) | write the rule out for each use |
+| `/(?<=a)b/` (looks behind the token) | not supported, change the grammar |
+
+These work as in Lark: `|`, `*`, `+`, `?`, `(...)`, `->`, `?rule`, `_rule`, `"a".."z"`, `"text"i`, the flags `imsux`,
+priorities such as `NAME.2` and `%ignore`.
+
+`[...]` accepts the same text, but Lark puts `None` in the tree if the part is missing, and Swiftlet puts nothing. That
+is what Lark does with `maybe_placeholders=False`. If your code relies on positions, write the two cases as separate
+alternatives with their own `->` name.
+
+### Keywords and names
+
+A string in a rule is preferred over a regex, even if the regex matches more text. With this grammar, Swiftlet reads
+`iffy` as `if` and `fy`, while Lark's LALR parser reads it as one name:
+
+```
+start: "if" NAME | NAME
+NAME: /[a-z]+/
+```
+
+Give the keyword a name, and the longer match is used:
+
+```
+start: IF NAME | NAME
+IF: "if"
+NAME: /[a-z]+/
+```
+
+## Creating a parser
+
+| Lark | Swiftlet |
+|---|---|
+| `Lark(grammar)` | `Swiftlet(grammar)` |
+| `Lark.open("file.lark")` | `Swiftlet.from_file("file.lark")` |
+| `parser="earley"` (the default) | `algorithm="earley"` (the default) |
+| `parser="lalr"` | `algorithm="lalr"`, or `"clr"` for a few more grammars |
+| `start="rule"` | `start="rule"` |
+| `ambiguity="resolve"` or `"explicit"` | the same |
+
+There are no options for the lexer. All algorithms only look for tokens that can come next, much like Lark's
+`contextual` lexer.
+
+**Conflicts.** When a grammar has a shift-reduce conflict, such as an `else` that could belong to two `if`s, Lark's LALR
+parser silently shifts. Swiftlet gives a `UserWarning` when you create the parser, and raises an error for a text that
+runs into the conflict. Rewrite the rule, or use `algorithm="earley"`.
+
+**Ambiguity.** With `ambiguity="explicit"`, Lark puts `_ambig` nodes where the trees differ. Swiftlet returns one
+`_ambiguity` node at the top with all complete trees. With `"resolve"`, the two libraries can choose different trees, so
+compare the results for ambiguous grammars.
+
+## Trees and tokens
+
+| Lark | Swiftlet |
+|---|---|
+| `tree.data` | `tree.get_name()` |
+| `tree.children` | `tree.get_children()` |
+| `print(tree.pretty())` | `tree.pretty_print()` |
+| `tree.find_data("name")` | `tree.find_data("name")` |
+| `tree.find_pred(f)` | `tree.find_pred(f)` |
+| `tree.iter_subtrees_topdown()` | `tree.iter_subtree()` |
+| `tree.scan_values(f)` | `tree.scan_values(f)` |
+| `token.type` | `token.get_terminal()` |
+| `token.value`, or the token itself | `token.get_word()` |
+| `token.start_pos`, `token.end_pos` | `token.get_start()`, `token.get_end()` |
+| `token.line` (starts at 1) | `token.get_line() + 1` |
+
+- **A token is not a string.** `token == "x"` is always false. Compare `token.get_word()`.
+- **Strings in a rule have other type names.** `"+"` has the type `+` in Swiftlet and `PLUS` in Lark. Keywords are the
+  same in both: `"if"` has the type `IF`.
+- **There is no column.** Calculate it from the text, starting at 1 as in Lark:
+  `token.get_start() - text.rfind("\n", 0, token.get_start())`
+- **Trees are only equal to themselves.** To compare two, for example in a test, compare `str(tree)`.
+- **Trees and parsers cannot be pickled.** Create the parser again in each process.
+
+## Transformers and visitors
+
+| Lark | Swiftlet |
+|---|---|
+| `T().transform(tree)` | `T()(tree)` |
+| `V().visit(tree)` | `V()(tree)` |
+| `@v_args(inline=True)` | not available, the method gets a list |
+| a method for a terminal, such as `def INT(self, token)` | `T({"INT": function})` |
+| `Discard` | not available, filter the list in the parent rule |
+
+- **Tokens arrive as plain strings,** without a type or a position. If you need those, work with the tree instead.
+- **`INT` and `DECIMAL` are converted** to `int` and `float` for you. This depends on the name of the terminal.
+- **The tree can change.** Rules without a method keep their node, and its children are replaced in the original tree.
+  Parse again if you still need the original.
+- **Your exceptions are not wrapped.** Lark raises a `VisitError` around them, and Swiftlet raises them as they are.
+- **Visitors start at the top.** Lark's `Visitor` starts at the bottom. Lark's `visit_topdown` has the same order for
+  parents and children.
+
+In versions after 0.4.0, you can pass the transformer to `parse`, as with Lark's `transformer` option. This is faster,
+because no tree is built:
+
+```
+result = parser.parse(text, transformer=Calculate())
+```
+
+## Errors
+
+| Problem | Lark | Swiftlet |
+|---|---|---|
+| The grammar is wrong | `GrammarError` | `ValueError` |
+| The text does not match | `UnexpectedInput` | `ValueError` |
+| An error inside your transformer | `VisitError` | your own exception |
+
+The message says where the text is wrong and what was expected, but the error has no `line` or `column` attributes.
+
+## Check the result
+
+While you migrate, run both libraries on your real inputs and compare the trees:
+
+```python
+import lark
+import swiftlet
+
+def shape(node):
+    if isinstance(node, lark.Tree):
+        return str(node.data), [shape(child) for child in node.children]
+    if isinstance(node, swiftlet.Tree):
+        return node.get_name(), [shape(child) for child in node.get_children()]
+    return node.get_word() if isinstance(node, swiftlet.Token) else str(node)
+
+def check(lark_parser, swiftlet_parser, texts):
+    for text in texts:
+        old, new = shape(lark_parser.parse(text)), shape(swiftlet_parser.parse(text))
+        assert old == new, f"{text!r}\n  Lark:     {old}\n  Swiftlet: {new}"
+```
+
+If you keep the strings in your Swiftlet grammar, create the Lark parser with `keep_all_tokens=True` for this check.
+Also try texts that should be rejected.
+
+The [grammar reference](grammar_reference.md) describes the full grammar language. If something that works in Lark is
+missing here, please [open an issue](https://github.com/jmishra01/Swiftlet/issues).
