@@ -8,7 +8,7 @@ ROUNDS ?= 200
 REPETITIONS ?= 50
 ALGORITHM ?= earley
 
-.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust compare-parsers bench-python compare-benchmarks clean-python-artifacts
+.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust compare-parsers bench-python clean-python-artifacts
 
 check-rust: format-check-rust lint-rust test-rust doc-rust
 
@@ -33,8 +33,13 @@ test-rust:
 bench-rust:
 	cargo bench -p swiftlet -q
 
+# Compares Swiftlet with other Rust parsers.
 compare-parsers:
 	cd benchmarks && cargo run --release -- $(PARSER)
+
+# Compares Swiftlet with Lark. Needs `make build-python-extension` and benchmarks/python/requirements.txt.
+bench-python:
+	$(PYTHON) benchmarks/python/compare_lark.py
 
 coverage-rust:
 	cargo llvm-cov

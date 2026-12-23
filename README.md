@@ -1,4 +1,5 @@
 # <img src="images/Swiftlet-Icon.png" width=80 height=80/> Swiftlet - Text parsing library
+[![CI](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
 [![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
 
@@ -19,6 +20,48 @@ transformation, or code generation.
 
 Designed with Rust’s performance, and safety in mind, Swiftlet aims to provide a robust, extensible, 
 and developer-friendly framework for building custom parsers, interpreters, and compilers with minimal boilerplate.
+
+**[Try it in your browser](https://jmishra01.github.io/Swiftlet/playground/)**, without installing anything.
+
+## Installation
+
+```bash
+cargo add swiftlet          # Rust
+pip install swiftlet        # Python
+npm install swiftlet-wasm   # JavaScript
+```
+
+## When to use it
+
+Swiftlet reads the grammar while your program runs. It is a good fit if you
+* want one grammar to work in Rust, Python and JavaScript,
+* load or change grammars without compiling again,
+* need to parse an ambiguous grammar, or
+* use Lark in Python and need more speed.
+
+Another library is a better fit if
+* the grammar is fixed, your program is in Rust and speed matters most. [LALRPOP](https://crates.io/crates/lalrpop),
+  [pest](https://crates.io/crates/pest) and [chumsky](https://crates.io/crates/chumsky) build the grammar into your
+  program and are about 2 to 5 times faster.
+* you parse a common format such as JSON, which has its own fast parsers.
+* you need an API that no longer changes. Until version 1.0, a new minor version can contain breaking changes. The
+  [changelog](https://github.com/jmishra01/Swiftlet/blob/main/CHANGELOG.md) lists them.
+
+## Performance
+
+How much faster than [Lark](https://github.com/lark-parser/lark) Swiftlet parses in Python, for arithmetic, JSON and SQL:
+
+| Algorithm | Text | Swiftlet 0.5.0 | `main` branch |
+|---|---|--:|--:|
+| LALR | 25 KB | 6.2x to 6.9x | 7.2x to 8.3x |
+| Earley | 4 KB | 66x to 77x | 72x to 81x |
+
+Many parsers that are built into a Rust program are faster. For JSON, Swiftlet with LALR takes about 5 times as long as chumsky,
+and 11 times as long as winnow, the fastest of the 11 parsers it was compared with.
+
+These numbers are from one computer, an Apple M1 Pro. The
+[benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results, how they were
+measured and how to run them yourself.
 
 ## Features
 * Earley parser, capable to parse any context free grammar (CFG).
