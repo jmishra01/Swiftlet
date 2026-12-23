@@ -441,3 +441,31 @@ fn clr_stops_reducing_empty_rules() {
         let _ = parser.parse(text);
     }
 }
+
+#[test]
+fn other_tokens_are_tried_when_the_preferred_one_fails() {
+    accepts(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &[("abd", "start(a bd)"), ("abc", "start(ab c)")],
+    );
+    // The first token is only known to be wrong at the end of the text.
+    accepts(
+        "start: A B+ \"!\" | C B+ \"?\"\nA: \"xb\"\nB: \"b\"\nC: \"x\"",
+        &[("xbbb?", "start(x b b b ?)"), ("xbbb!", "start(xb b b !)")],
+    );
+    rejects(
+        "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"",
+        &["ab", "abe", "abcd"],
+    );
+    // Each terminal is only tried with its own longest match.
+    rejects("start: A \"b\"\nA: \"a\" \"b\"?", &["ab"]);
+}
+
+#[test]
+fn trying_other_tokens_works_in_explicit_mode() {
+    let grammar = "start: X Y | Z \"c\"\nX: \"a\"\nY: \"bd\"\nZ: \"ab\"";
+    let ast = parser(grammar, Algorithm::Earley, Ambiguity::Explicit)
+        .parse("abd")
+        .unwrap();
+    assert_eq!(show(&ast), "start(a bd)");
+}

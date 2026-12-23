@@ -259,6 +259,10 @@ order:
 
 This ensures deterministic token selection.
 
+If the text does not parse with the preferred tokens, the other matching tokens are
+tried. Each terminal is only tried with its own longest match. CLR limits how long it
+searches; Earley tries them all.
+
 ------------------------------------------------------------------------
 
 # 12. Grammar Directives

@@ -417,6 +417,11 @@ impl Tokenizer {
         self.empty_matches
     }
 
+    /// Returns the cursor as `(offset, line)`, in the form `commit_position` takes.
+    pub(crate) fn position(&self) -> (usize, usize) {
+        (self.start, self.line)
+    }
+
     /// Returns whether only ignored text remains.
     pub(crate) fn at_end(&self) -> bool {
         self.with_trajectory(|trajectory| {
