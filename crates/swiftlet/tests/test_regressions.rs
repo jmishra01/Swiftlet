@@ -73,6 +73,27 @@ fn trailing_input_is_an_error() {
     accepts(ints, &[("1 2 \n", "start(1 2)")]);
 }
 
+/// The ignored text starts like a token that could follow, but nothing comes after it.
+#[test]
+fn ignored_text_at_the_end_can_look_like_a_token() {
+    let names = "NAME: /[a-z]+/";
+    accepts(
+        &format!("start: NAME (\"/\" NAME)?\n{names}\n%ignore /\\/\\/[^\\n]*/"),
+        &[
+            ("a//", "start(a)"),
+            ("a/b//", "start(a / b)"),
+            ("a//b", "start(a)"),
+        ],
+    );
+    let lines =
+        format!("start: line (\"\\n\" line)*\nline: NAME+\n{names}\n%import WS\n%ignore WS");
+    accepts(&lines, &[("a\n", "start(line(a))")]);
+    rejects(
+        &format!("start: NAME \"/\" NAME\n{names}\n%ignore \"//\""),
+        &["a//", "a/"],
+    );
+}
+
 // ---------- Terminals ----------
 
 #[test]
