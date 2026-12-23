@@ -1,51 +1,75 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.3.0 & Python: v0.3.0 - 2026-12-23
 
-These fixes apply to both the Rust crate and the Python package.
+Changes in `v0.2.2..v0.3.0`
+
+This release fixes many cases where Swiftlet built a wrong tree, accepted invalid input or crashed. Unless a line says otherwise, it applies to both Rust and Python. Read **Changed** before you upgrade: some grammars need a small edit.
 
 ### Changed
-Some grammars and inputs that were accepted by mistake are now rejected:
+
+Grammars and inputs that were accepted by mistake are now rejected:
 - Input left over after a complete parse is an error. It used to be dropped silently.
-- `[...]` in a terminal means "optional", as it does in a rule. It used to be a character class; write `"b" | "c"` for that.
 - Undefined terminals, unknown `%import` names, duplicate terminals and self-referencing terminals are grammar errors.
+- Negative rule priorities are grammar errors. Terminals can have them.
+
+Some grammars now have a different meaning:
+- `[...]` in a terminal means "optional", as it does in a rule. It used to be a character class; write `"b" | "c"` for that.
 - String literals resolve escapes, so `"\n"` is a line break.
 - Repeating a rule adds alternatives instead of replacing the first definition.
-- Python: token and tree offsets, and `len(token)`, count characters instead of bytes, so `text[token.get_start():token.get_end()]` is the token's text.
+- `WS_INLINE` matches only spaces and tabs. It used to match line breaks too; use `WS` for that.
 
-### Fixed
-- `/a|b/` could skip text before `b`, and alternation leaked out of its part of a terminal (`/a|b/ "c"`).
-- Errors show only the line they are on, with the caret under the unexpected text rather than under the last line of the input.
-- Errors about leftover input say "Expected the end of the input" instead of listing nothing.
-- Rules can match nothing (`start: A?` on empty input).
-- Alternatives inside `[...]`, `(...)+` and aliases were joined into one sequence.
-- `+`, `*` and `?` in terminals apply to the whole operand, and strings such as `"+"` match literally.
-- Terminals that differ only in case (`"a"` and `"A"`) no longer collide, and an alias can be used more than once.
-- Inline regexes are Unicode-aware; `/.+/` used to panic.
-- Explicit mode builds the parts that trees have in common only once, which is about twice as fast on ambiguous text and much faster on long unambiguous text. The number of trees still grows exponentially.
-- `%ignore` accepts regexes, and matches strings literally.
-- Literals that start with an underscore, such as `"_"`, are no longer left out of the tree.
-- Ranges can be used in rules, and their endpoints are literal.
-- Invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
-- Python: a panic in the Rust core raises an exception instead of ending the process.
-- Python: an `AttributeError` raised inside a `Transformer` or `Visitor` method is no longer hidden, and rules without a method no longer print a message.
-- Cyclic grammars no longer overflow the stack in explicit mode, and terminals that match nothing no longer loop forever.
-- An alias with the same name as a rule no longer removes that rule's parent from the tree.
-- CLR follows the documented token order: longest match, then literals, then definition order. Earley now settles equally long matches the same way.
-- CLR no longer loops forever when a priority hides a conflict between rules that match nothing.
-- When the preferred token leads nowhere, the other matching tokens are tried.
+Some trees come out differently:
+- CLR follows the documented token order: priority, longest match, literals, then definition order. Earley now settles equally long matches the same way.
 - Earley takes rule priorities into account.
-- Building the tree for deeply nested input no longer overflows the stack.
-- Loading time no longer doubles with every optional in a rule.
-- Python: deeply nested results no longer crash the interpreter. Rust: `Ast::drop_deep` frees such a result without overflowing the stack, and printing or searching it no longer recurses.
-- Token line numbers count every line break, and the error caret lines up after full-width characters.
-- `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
-- `WS_INLINE` matches only spaces and tabs. It used to match line breaks too.
+- Literals that start with an underscore, such as `"_"`, are no longer left out of the tree.
+
+Rust API:
+- `ParseError::FailedToParse` has named fields for the position, the expected terminals and the text, instead of a single string.
+- The minimum supported Rust version is 1.88.
+
+Python API:
+- Token and tree offsets, and `len(token)`, count characters instead of bytes, so `text[token.get_start():token.get_end()]` is the token's text.
+- Creating a parser raises `ValueError` if the start rule is missing, and gives a `UserWarning` if the grammar has a CLR conflict. Both used to show up only while parsing.
+- An `AttributeError` raised inside a `Transformer` or `Visitor` method is no longer hidden, and rules without a method no longer print a message.
 
 ### Added
-- Python: wheels for Intel Macs, ARM Linux, Alpine and older Linux systems, and a source package for everything else.
 - Grammars can contain `//` comments, `\` line continuations and a byte order mark.
-- Rust: `Parser::check` reports a missing start rule or a CLR conflict without parsing anything. When a Python parser is created, a missing start rule raises an error and a conflict gives a warning.
+- Ranges such as `"a".."z"` can be used in rules, and terminals can have a negative priority.
+- Rust: `Parser::check` reports a missing start rule or a CLR conflict without parsing anything.
+- Rust: `Ast::drop_deep` frees a very deeply nested result without overflowing the stack.
+- Python: wheels for Intel Macs, ARM Linux, Alpine and older Linux systems, and a source package for everything else.
+
+### Fixed
+
+Grammars
+- `/a|b/` could skip text before `b`, and alternation leaked out of its part of a terminal (`/a|b/ "c"`).
+- Alternatives inside `[...]`, `(...)+` and aliases were joined into one sequence.
+- `+`, `*` and `?` in terminals apply to the whole operand, and strings such as `"+"` match literally. So do the endpoints of a range.
+- Terminals that differ only in case (`"a"` and `"A"`) no longer collide, and an alias can be used more than once.
+- An alias with the same name as a rule no longer removes that rule's parent from the tree.
+- `%ignore` accepts regexes, and matches strings literally.
+- Inline regexes are Unicode-aware.
+- `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
+
+Parsing
+- Rules can match nothing (`start: A?` on empty input).
+- When the preferred token leads nowhere, the other matching tokens are tried.
+- Terminals that match nothing no longer loop forever, and neither does CLR when a priority hides a conflict between rules that match nothing.
+
+Crashes
+- Inline `/.+/`, invalid regexes, reversed ranges, negative priorities and missing start rules no longer panic.
+- Cyclic grammars no longer overflow the stack in explicit mode, and neither does building the tree for deeply nested input.
+- Python: a panic in the Rust core raises an exception instead of ending the process, and deeply nested results no longer crash the interpreter.
+
+Errors
+- Errors show only the line they are on, with the caret under the unexpected text. The caret also lines up after tabs and full-width characters.
+- Errors about leftover input say "Expected the end of the input" instead of listing nothing.
+- Token line numbers count every line break.
+
+### Performance
+- Loading time no longer doubles with every optional in a rule.
+- Explicit mode builds the parts that trees have in common only once, which is about twice as fast on ambiguous text and much faster on long unambiguous text. The number of trees still grows exponentially.
 
 ### Rust: v0.2.3 & Python: v0.2.2 - 2026-06-17
 
