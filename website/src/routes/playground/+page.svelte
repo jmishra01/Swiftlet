@@ -1,7 +1,5 @@
 <script>
 	import Playground from '../../components/Playground.svelte';
-
-	let { data } = $props();
 </script>
 
 <svelte:head>
@@ -14,7 +12,7 @@
 		<h1>Playground</h1>
 		<p>Edit the grammar or the text and the tree follows. Everything runs in your browser.</p>
 	</div>
-	<Playground terminals={data.terminals} />
+	<Playground />
 </main>
 
 <style>

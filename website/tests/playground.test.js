@@ -4,7 +4,6 @@ import { test } from 'node:test';
 import { examples } from '../src/playground/examples.js';
 import { errorRange, highlightGrammar, ruleNames } from '../src/playground/highlight.js';
 import { decode, encode } from '../src/playground/share.js';
-import { addIgnore, addImport, readTerminals, used } from '../src/playground/terminals.js';
 import { layout, span, toText, visible } from '../src/playground/tree.js';
 import { initSync, parse } from '../src/wasm/swiftlet_wasm.js';
 
@@ -67,26 +66,10 @@ test('an error marks the character it was reported at', () => {
 	assert.equal(text.slice(start, end), 'x');
 });
 
-test('every common terminal in the reference can be imported and ignored', () => {
-	const reference = readFileSync(new URL('../../grammar_reference.md', import.meta.url), 'utf8');
-	const source = readFileSync(new URL('../../crates/swiftlet/src/common.rs', import.meta.url), 'utf8');
-	const defined = [...source.matchAll(/terminal_def!\(\s*"([A-Z_]+)"/g)].map((match) => match[1]);
-	const names = readTerminals(reference).map((terminal) => terminal.name);
-	assert.deepEqual(names.toSorted(), [...new Set(defined)].toSorted());
-
-	let grammar = 'start: "?"';
-	for (const name of names) {
-		assert.ok(run({ ...examples[0], grammar: addIgnore('start: "?"', name), text: '?' }).rows, name);
-		grammar = addImport(grammar, name);
-	}
-	assert.ok(run({ ...examples[0], grammar, text: '?' }).rows);
-});
-
-test('imports join an existing list and are not repeated', () => {
-	const grammar = 'start: INT\n%import (WS, INT)\n%ignore WS\n';
-	const next = addIgnore(grammar, 'SH_COMMENT');
-	assert.equal(next, 'start: INT\n%import (WS, INT, SH_COMMENT)\n%ignore WS\n%ignore SH_COMMENT\n');
-	assert.equal(addIgnore(next, 'SH_COMMENT'), next);
-	assert.equal(addImport('start: "a"', 'INT'), 'start: "a"\n%import INT\n');
-	assert.ok(used(next).ignored.has('WS'));
+test('the grammar reference lists every common terminal', () => {
+	const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
+	const table = read('grammar_reference.md').split('**List of Common Terminals**')[1].split('\nExample')[0];
+	const listed = [...table.matchAll(/^\| ([A-Z_]+) /gm)].map(([, name]) => name);
+	const defined = [...read('crates/swiftlet/src/common.rs').matchAll(/terminal_def!\(\s*"([A-Z_]+)"/g)];
+	assert.deepEqual(listed.toSorted(), [...new Set(defined.map(([, name]) => name))].toSorted());
 });
