@@ -4,7 +4,7 @@ The project site and playground, built with [SvelteKit](https://svelte.dev/docs/
 to GitHub Pages by [`website.yml`](../.github/workflows/website.yml) on every push to `main`.
 
 The playground runs the Rust parser from this repository, compiled to WebAssembly by
-[`crates/swiftlet-wasm`](../crates/swiftlet-wasm). The grammar reference page is made from
+[`crates/swiftlet-playground`](../crates/swiftlet-playground). The grammar reference page is made from
 [`grammar_reference.md`](../grammar_reference.md).
 
 ## Develop

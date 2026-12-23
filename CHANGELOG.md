@@ -1,6 +1,6 @@
 # Changelog
 
-### Rust: v0.4.0 & Python: v0.4.0 & WebAssembly: v0.4.0 - 2026-12-23
+### Rust: v0.4.0 & Python: v0.4.0 & npm: v0.4.0 - 2026-12-23
 
 Changes in `v0.3.0..v0.4.0`
 
@@ -13,7 +13,7 @@ This release adds a third parsing algorithm, LALR(1). Unless a line says otherwi
 
 ### Added
 - LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, so the parser is quicker to create, most of all for larger grammars. A few grammars that work with CLR have a conflict with LALR.
-- WebAssembly bindings, `swiftlet-wasm`, which run the parser in the browser with any of the three algorithms. They power the playground on the website, and are built from the repository with `wasm-pack`.
+- New npm package `swiftlet-wasm`, which runs Swiftlet in browsers and Node.js through WebAssembly, with any of the three algorithms. It returns nested trees, reports where a text is wrong, and includes TypeScript types.
 
 ### Fixed
 - When parsing runs into a conflict, the error names the rules and the token involved instead of just saying "Shift-Reduce conflict". Rules and tokens are written as in the grammar, without generated names.
