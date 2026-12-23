@@ -27,7 +27,7 @@ pip install swiftlet
 
 ## Performance
 
-With LALR, Swiftlet 0.5.0 parses arithmetic, JSON and SQL 6.2x to 6.9x as fast as
+With LALR, Swiftlet 0.6.0 parses arithmetic, JSON and SQL 7.2x to 8.3x as fast as
 [Lark](https://github.com/lark-parser/lark) on texts of 25 KB. The
 [benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results and how to run them
 yourself.
