@@ -34,6 +34,7 @@ Some grammars and inputs that were accepted by mistake are now rejected:
 - Earley takes rule priorities into account.
 - Building the tree for deeply nested input no longer overflows the stack.
 - Loading time no longer doubles with every optional in a rule.
+- Python: deeply nested results no longer crash the interpreter. Rust: `Ast::drop_deep` frees such a result without overflowing the stack, and printing or searching it no longer recurses.
 - Token line numbers count every line break, and the error caret lines up after full-width characters.
 - `CNAME` matches one-character names, and `STRING` and `QUOTE` handle escaped quotes.
 

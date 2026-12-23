@@ -34,13 +34,13 @@ def _find_data(self, data: str):
 
 def _scan_values(self, pred: Callable):
     """Yield descendant tokens for which `pred` returns `True`."""
-    for child in self.get_children():
-        if isinstance(child, Tree):
-            for t in child.scan_values(pred):
-                yield t
-        else:
-            if pred(child):
-                yield child
+    pending = [self]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, Tree):
+            pending.extend(reversed(node.get_children()))
+        elif pred(node):
+            yield node
 
 
 def _find_token(self, token_type: str):
