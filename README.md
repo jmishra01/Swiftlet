@@ -42,7 +42,7 @@ Swiftlet reads the grammar while your program runs. It is a good fit if you
 Another library is a better fit if
 * the grammar is fixed, your program is in Rust and speed matters most. [LALRPOP](https://crates.io/crates/lalrpop),
   [pest](https://crates.io/crates/pest) and [chumsky](https://crates.io/crates/chumsky) build the grammar into your
-  program and are several times faster.
+  program and are about 2 to 5 times faster.
 * you parse a common format such as JSON, which has its own fast parsers.
 * you need an API that no longer changes. Until version 1.0, a new minor version can contain breaking changes. The
   [changelog](https://github.com/jmishra01/Swiftlet/blob/main/CHANGELOG.md) lists them.
@@ -51,12 +51,13 @@ Another library is a better fit if
 
 How much faster than [Lark](https://github.com/lark-parser/lark) Swiftlet parses in Python, for arithmetic, JSON and SQL:
 
-| Algorithm | Text | Swiftlet 0.4.0 | `main` branch |
+| Algorithm | Text | Swiftlet 0.5.0 | `main` branch |
 |---|---|--:|--:|
-| LALR | 25 KB | 3.7x to 3.9x | 5.9x to 6.6x |
-| Earley | 4 KB | 20x to 26x | 65x to 71x |
+| LALR | 25 KB | 6.2x to 6.9x | 7.2x to 8.3x |
+| Earley | 4 KB | 66x to 77x | 72x to 81x |
 
-In Rust, Swiftlet takes about 7 times as long as the fastest of LALRPOP, pest and chumsky to parse 25 KB of JSON with LALR.
+Many parsers that are built into a Rust program are faster. For JSON, Swiftlet with LALR takes about 5 times as long as chumsky,
+and 11 times as long as winnow, the fastest of the 11 parsers it was compared with.
 
 These numbers are from one computer, an Apple M1 Pro. The
 [benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results, how they were
@@ -68,6 +69,7 @@ measured and how to run them yourself.
 * Canonical LR (CLR) parser is less powerful than an Earley parser, but it is fast and memory-efficient.
 * LALR(1) parser builds much smaller tables than CLR, so it is quicker to create. It rejects a few grammars that CLR accepts.
 * EBNF base grammar
+* Operator precedence and associativity with `%left` and `%right`.
 * Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 * Builds a parse-tree (AST) based on the grammar.
 * Display each step of parser, when debug set true.
@@ -148,3 +150,6 @@ To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swift
 
 ## Grammar reference
 Click [here](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md)
+
+## Coming from Lark?
+The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your Python code.

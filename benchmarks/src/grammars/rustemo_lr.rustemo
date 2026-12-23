@@ -1,0 +1,16 @@
+Value: Object | Array | Str | Num | True | False | Null;
+Object: OBrace Pair*[Comma] CBrace;
+Pair: Str Colon Value;
+Array: OBracket Value*[Comma] CBracket;
+terminals
+Str: /"([^"\\]|\\.)*"/;
+Num: /-?\d+(\.\d+)?([eE][+-]?\d+)?/;
+True: 'true';
+False: 'false';
+Null: 'null';
+OBrace: '{';
+CBrace: '}';
+OBracket: '[';
+CBracket: ']';
+Colon: ':';
+Comma: ',';

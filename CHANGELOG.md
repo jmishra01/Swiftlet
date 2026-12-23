@@ -1,5 +1,59 @@
 # Changelog
 
+### Unreleased
+
+### Changed
+
+Some grammars now give different trees:
+- A string in a rule has the same priority as other terminals, so a keyword does not split a longer name. With `start: "if" NAME | NAME`, `iffy` is one `NAME`; it used to be `if` and `fy`. If both match the same text, the keyword is still used.
+- The same goes for any terminal that matches more text than the string. With `"-" e | NUM` and `NUM: /-?[0-9]+/`, `-5` is one `NUM`. To get the old tree, use a named terminal with a priority instead of the string, such as `MINUS.1: "-"`.
+- A terminal with priority 1 wins over a string in a rule. They used to have the same priority.
+- A token that matches right away comes before one that only matches after ignored text. So a named terminal can win over an ignored comment that starts with the same text, as a string in a rule already did. With `SLASH: "/"` and `//` comments ignored, a `///` comment can be read as a `SLASH` and a `//` comment.
+
+### Added
+- `%left` and `%right` set the precedence and associativity of operators, so `e: e "+" e | e "*" e` no longer needs one rule per level. They work the same way with Earley, CLR and LALR.
+
+### Fixed
+- A named terminal such as `NL: "\n"` was skipped if `%ignore WS` also matches it and another token could follow, so `line: NAME+ NL` joined several lines into one. Strings in a rule did not have this problem.
+- Earley rejected some texts that end in ignored text, if that starts like a token that could follow. With `NAME ("/" NAME)?` and `//` comments ignored, `a//` now parses, as it does with CLR and LALR.
+- Earley merged nested nodes of a `?rule` that is declared on several lines, such as `?e: e "+" N` and `?e: N`. It now keeps them apart, as CLR and LALR do.
+
+### Rust: v0.5.0 & Python: v0.5.0 & npm: v0.5.0 - 2026-12-23
+
+Changes in `v0.4.0..v0.5.0`
+
+This release makes parsing faster, most of all for long texts. Grammars, trees and error messages stay the same. Unless a line says otherwise, it applies to Rust, Python and npm.
+
+Times from Python for a JSON text, on one Linux machine:
+
+| Task | 0.4.0 | 0.5.0 | Speedup |
+|---|---|---|---|
+| LALR, 63 KB | 10.5 ms | 6.1 ms | 1.7x |
+| LALR, 1 MB | 552 ms | 158 ms | 3.5x |
+| Earley, 63 KB | 54.5 ms | 9.9 ms | 5.5x |
+| Earley, 1 MB | 1170 ms | 272 ms | 4.3x |
+| LALR parse and `Transformer`, 63 KB | 17.9 ms | 6.8 ms | 2.6x |
+| Earley parse and `Transformer`, 63 KB | 62.7 ms | 9.9 ms | 6.3x |
+
+CLR gains as much as LALR. The last two rows use the new `transformer` option.
+
+### Changed
+- Rust: `EarleyItem` and `Backpointer` in `parser::earley` are no longer public. No public function used them.
+- Rust and Python: with debug output on, CLR and LALR print `action:` instead of `lr_table:` for each step.
+- Python: a `Token` from a parse keeps the whole text in memory for as long as it exists. To keep a few tokens from many large texts, store `token.get_word()` instead.
+
+### Added
+- Python: `parser.parse(text, transformer=...)` returns what a `Transformer` makes of the text, without building the tree in between.
+
+### Fixed
+- CLR and LALR took quadratic time for long repetitions such as `("," value)*`.
+- Python: a `Transformer` can handle trees of any depth. Deep ones used to raise `RecursionError`.
+
+### Performance
+- CLR and LALR look up their tables by number instead of by name.
+- Earley no longer searches for the items that a completed rule belongs to, and needs less than a third of the memory.
+- Python: `Transformer` takes about half the time, and `iter_subtree`, `find_pred` and `find_data` are several times faster.
+
 ### Rust: v0.4.0 & Python: v0.4.0 & npm: v0.4.0 - 2026-12-23
 
 Changes in `v0.3.0..v0.4.0`

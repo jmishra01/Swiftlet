@@ -73,6 +73,27 @@ fn trailing_input_is_an_error() {
     accepts(ints, &[("1 2 \n", "start(1 2)")]);
 }
 
+/// The ignored text starts like a token that could follow, but nothing comes after it.
+#[test]
+fn ignored_text_at_the_end_can_look_like_a_token() {
+    let names = "NAME: /[a-z]+/";
+    accepts(
+        &format!("start: NAME (\"/\" NAME)?\n{names}\n%ignore /\\/\\/[^\\n]*/"),
+        &[
+            ("a//", "start(a)"),
+            ("a/b//", "start(a / b)"),
+            ("a//b", "start(a)"),
+        ],
+    );
+    let lines =
+        format!("start: line (\"\\n\" line)*\nline: NAME+\n{names}\n%import WS\n%ignore WS");
+    accepts(&lines, &[("a\n", "start(line(a))")]);
+    rejects(
+        &format!("start: NAME \"/\" NAME\n{names}\n%ignore \"//\""),
+        &["a//", "a/"],
+    );
+}
+
 // ---------- Terminals ----------
 
 #[test]
@@ -555,6 +576,76 @@ fn longest_token_wins_then_the_literal_then_the_first_defined() {
             assert_eq!(token.terminal(), terminal, "{text:?}\n{grammar}");
         }
     }
+}
+
+#[test]
+fn keywords_in_rules_do_not_split_longer_names() {
+    let names = "NAME: /[a-z]+/\n%import WS\n%ignore WS";
+    accepts(
+        &format!("start: \"if\" NAME | NAME\n{names}"),
+        &[("iffy", "start(iffy)"), ("if y", "start(if y)")],
+    );
+    accepts(
+        &format!("start: \"if\"i NAME | NAME\n{names}"),
+        &[("iffy", "start(iffy)"), ("IF y", "start(IF y)")],
+    );
+    accepts(
+        &format!("start: item+\nitem: \"not\" NAME -> no | NAME -> yes\n{names}"),
+        &[("nothing not a", "start(yes(nothing) no(not a))")],
+    );
+    // A keyword still wins if both match the same text, whatever the order of the rules.
+    for rules in ["assign | when", "when | assign"] {
+        accepts(
+            &format!("start: {rules}\nassign: NAME NAME\nwhen: \"if\" NAME\n{names}"),
+            &[
+                ("if x", "start(when(if x))"),
+                ("iffy x", "start(assign(iffy x))"),
+            ],
+        );
+    }
+    let grammar = format!("start: NAME NAME -> assign | \"if\" NAME -> when\n{names}");
+    let ast = parser(&grammar, Algorithm::Earley, Ambiguity::Explicit).parse("if x");
+    assert_eq!(show(&ast.unwrap()), "when(if x)");
+    // The shorter token is used where the longer one does not fit.
+    accepts(
+        &format!("start: \"if\" NAME \"!\" | NAME\n{names}"),
+        &[("iffy!", "start(if fy !)")],
+    );
+    // A priority still comes before the length.
+    accepts(
+        "start: IF NAME | NAME\nIF.1: \"if\"\nNAME: /[a-z]+/",
+        &[("iffy", "start(if fy)")],
+    );
+}
+
+/// `NAME` also matches after the line break, if that is skipped as ignored text.
+#[test]
+fn tokens_are_not_skipped_as_ignored_text() {
+    let names = "NAME: /[a-z]+/\n%import WS\n%ignore WS";
+    let trees = [
+        ("a b\nc d\n", "start(line(a b \n) line(c d \n))"),
+        ("a\n  b\n", "start(line(a \n) line(b \n))"),
+    ];
+    accepts(
+        &format!("start: line+\nline: NAME+ \"\\n\"\n{names}"),
+        &trees,
+    );
+    accepts(
+        &format!("start: line+\nline: NAME+ NL\nNL: \"\\n\"\n{names}"),
+        &trees,
+    );
+    accepts(
+        &format!("start: line (\"\\n\" line)*\nline: NAME+\n{names}"),
+        &[("a b\nc", "start(line(a b) \n line(c))")],
+    );
+    // The same order applies when other tokens have to be tried.
+    accepts(
+        &format!("start: line+\nline: \"if\" NAME \"!\" \"\\n\" | NAME+ \"\\n\"\n{names}"),
+        &[(
+            "a b\niffy!\nc\n",
+            "start(line(a b \n) line(if fy ! \n) line(c \n))",
+        )],
+    );
 }
 
 /// A priority can hide the conflict that lets an empty rule be reduced forever.
