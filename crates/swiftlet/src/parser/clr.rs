@@ -620,6 +620,10 @@ impl ClrParser {
     }
 }
 
+/// How often rules may be reduced in a row, besides once per rule for every stack entry. Rules
+/// that match nothing can otherwise be reduced forever if a priority hides their conflict.
+const MAX_REDUCTIONS: usize = 10_000;
+
 impl ParserBackend for ClrParser {
     /// Returns a reference to the parser frontend (no Arc clone).
     fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
@@ -635,10 +639,14 @@ impl ParserBackend for ClrParser {
         let mut stack_states = vec![0usize];
         let mut stack_symbols = Vec::new();
         let mut lookahead = self.get_lookahead(tokenizer, 0)?;
+        let mut reductions = 0;
+        let mut max_reductions = MAX_REDUCTIONS;
 
         loop {
             let state = *stack_states.last().unwrap();
-            if let Some(lr_table) = self.action.get(&(state, lookahead.token.terminal.clone())) {
+            if reductions <= max_reductions
+                && let Some(lr_table) = self.action.get(&(state, lookahead.token.terminal.clone()))
+            {
                 #[cfg(feature = "debug")]
                 if self.parser_conf.debug {
                     println!("\nstate: {:?} | lookahead: {:?}", state, lookahead);
@@ -656,8 +664,11 @@ impl ParserBackend for ClrParser {
                                 &lookahead,
                                 tokenizer,
                             )?;
+                            reductions = 0;
+                            max_reductions = MAX_REDUCTIONS + stack_states.len() * self.rules.len();
                         }
                         ParseAction::Reduce(pos) => {
+                            reductions += 1;
                             self.reduce_action(*pos, &mut stack_states, &mut stack_symbols)?;
                         }
                     },
