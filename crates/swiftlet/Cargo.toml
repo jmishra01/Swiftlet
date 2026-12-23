@@ -13,6 +13,7 @@ readme = "../../README.md"
 
 [dependencies]
 fancy-regex = {workspace = true}
+regex-syntax = {workspace = true}
 indexmap = {workspace = true}
 thiserror = {workspace = true}
 re-parser = {path = "../re-parser", version = "0.1.0"}
