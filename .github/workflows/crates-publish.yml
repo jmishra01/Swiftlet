@@ -1,0 +1,82 @@
+# Tests and packages the Rust crates, and uploads new versions to crates.io when a release is
+# published. Pull requests that change the packaging run the same checks, but never upload.
+#
+# Uploading uses trusted publishing, so there is no token to store. Each crate has to name this
+# repository and this file (crates-publish.yml) under Settings > Trusted Publishing on crates.io.
+
+name: Publish Rust Crates
+
+on:
+  workflow_dispatch:
+  release:
+    types:
+      - published
+  pull_request:
+    paths:
+      - .github/workflows/crates-publish.yml
+      - .github/scripts/new-crates.sh
+      - "**/Cargo.toml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Test and package crates
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check versions
+        run: .github/scripts/new-crates.sh ${{ github.event_name != 'pull_request' && '--strict' || '' }}
+
+      - name: Run tests
+        run: cargo test -p re-parser -p swiftlet --all-features
+
+      - name: Package crates and build the result
+        run: cargo package -p re-parser -p swiftlet
+
+  publish:
+    name: Publish to crates.io
+    needs: check
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Find new versions
+        id: new
+        run: |
+          crates=$(.github/scripts/new-crates.sh --strict)
+          echo "crates=$crates" >> "$GITHUB_OUTPUT"
+
+      - name: Get a crates.io token
+        if: steps.new.outputs.crates != ''
+        id: auth
+        uses: rust-lang/crates-io-auth-action@v1
+
+      # Cargo uploads the crates in the order they depend on each other.
+      - name: Publish new versions
+        if: steps.new.outputs.crates != ''
+        run: cargo publish ${{ steps.new.outputs.crates }}
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
