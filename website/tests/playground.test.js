@@ -89,8 +89,8 @@ test('an error marks the character it was reported at', () => {
 
 test('the grammar reference lists every common terminal', () => {
 	const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
-	const table = read('grammar_reference.md').split('**List of Common Terminals**')[1].split('\nExample')[0];
-	const listed = [...table.matchAll(/^\| ([A-Z_]+) /gm)].map(([, name]) => name);
+	const table = read('grammar_reference.md').split('. Common Terminals\n')[1].split('\n---')[0];
+	const listed = [...table.matchAll(/^\| `([A-Z_]+)` /gm)].map(([, name]) => name);
 	const defined = [...read('crates/swiftlet/src/common.rs').matchAll(/terminal_def!\(\s*"([A-Z_]+)"/g)];
 	assert.deepEqual(listed.toSorted(), [...new Set(defined.map(([, name]) => name))].toSorted());
 });

@@ -22,7 +22,10 @@ export function load() {
 				return `<h${level} id="${id}">${label}</h${level}>\n`;
 			},
 			link({ href, tokens }) {
-				const url = /^https?:/.test(href) ? href : REPOSITORY + href;
+				// GitHub's heading ids keep the section number, and this page's do not.
+				const url = href.startsWith('#')
+					? href.replace(/^#\d+-/, '#')
+					: /^https?:/.test(href) ? href : REPOSITORY + href;
 				return `<a href="${url}">${this.parser.parseInline(tokens)}</a>`;
 			}
 		}
