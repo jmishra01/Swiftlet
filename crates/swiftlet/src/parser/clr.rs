@@ -162,7 +162,14 @@ impl ClrParser {
 
         let (action, goto) = action_and_goto_tables(&canonical_items, &transitions);
         ClrParser {
-            lr: LrParser::new(parser_frontend, parser_conf, grammar.rules, action, goto),
+            lr: LrParser::new(
+                parser_frontend,
+                parser_conf,
+                grammar.rules,
+                action,
+                goto,
+                true,
+            ),
         }
     }
 }

@@ -1,6 +1,6 @@
 use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{GrammarError, SwiftletError};
-use crate::grammar::{Rule, RuleMeta};
+use crate::grammar::{Associativity, Precedence, Rule, RuleMeta};
 use crate::lexer::{RegexFlag, Symbol, TerminalDef};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -333,6 +333,8 @@ pub struct RuleCompiler {
     /// Names of the alias rules created for the rule being compiled.
     aliases: Vec<String>,
     count: usize,
+    /// Write the alternatives of a group out in place, so that each has a precedence of its own.
+    inline_choices: bool,
     helpers: HashMap<(&'static str, Vec<Alternative>), Arc<Symbol>>,
     rules: HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
 }
@@ -350,9 +352,15 @@ impl RuleCompiler {
             rule_names: HashSet::new(),
             aliases: Vec::new(),
             count: 0,
+            inline_choices: false,
             helpers: HashMap::new(),
             rules: HashMap::new(),
         }
+    }
+
+    /// Prepares for rules whose operators have a precedence. Must be called before `compile`.
+    pub(crate) fn expect_precedence(&mut self) {
+        self.inline_choices = true;
     }
 
     /// Returns the compiled rules after checking that every referenced rule exists.
@@ -507,7 +515,7 @@ impl RuleCompiler {
         Ok(result)
     }
 
-    /// Moves `|` alternatives into a helper rule.
+    /// Moves `|` alternatives into a helper rule, unless they are written out in place.
     fn choice(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
         if let [node] = nodes {
             return self.alternatives(node);
@@ -519,6 +527,7 @@ impl RuleCompiler {
 
         let mut result = match alternatives.len() {
             0 | 1 => alternatives,
+            _ if self.inline_choices => alternatives,
             _ => vec![vec![self.helper("_or_expr", alternatives)]],
         };
         if nullable {
@@ -565,6 +574,51 @@ impl RuleCompiler {
             alternatives,
             RuleMeta::alias(),
         )]])
+    }
+
+    /// Reads `%left` and `%right` lines, which must come in grammar order, and gives every rule
+    /// the precedence of its last terminal. Returns the precedence of the terminals.
+    pub(crate) fn precedence(
+        &mut self,
+        declarations: &[&Ast],
+    ) -> Result<HashMap<Arc<Symbol>, Precedence>> {
+        let mut terminals = HashMap::new();
+        for (level, declaration) in declarations.iter().enumerate() {
+            let directive = leaf_text(declaration);
+            let precedence = Precedence {
+                level,
+                associativity: match directive {
+                    "%left" => Associativity::Left,
+                    _ => Associativity::Right,
+                },
+            };
+            // The first child is the directive itself.
+            for operator in children(declaration).iter().skip(1) {
+                let text = leaf_text(operator);
+                let symbol = match operator.tree_name() {
+                    Some("string") => self.anonymous_terminal(operator)?,
+                    _ => Some(Arc::new(Symbol::Terminal(text.to_string()))),
+                };
+                let Some(symbol) = symbol else {
+                    return grammar_error(format!("{directive} needs text to match, not {text}."));
+                };
+                if terminals.insert(symbol, precedence).is_some() {
+                    return grammar_error(format!("{text} has more than one precedence."));
+                }
+            }
+        }
+        if terminals.is_empty() {
+            return Ok(terminals);
+        }
+
+        let known = self.rules.clone();
+        for rule in self.rules.values_mut().flatten() {
+            let last = last_terminal(&rule.expansion, &known, &terminals, &mut Vec::new());
+            if let LastTerminal::Found(precedence) = last {
+                Arc::make_mut(rule).precedence = precedence;
+            }
+        }
+        Ok(terminals)
     }
 
     /// Returns the terminal for a literal, regex or range written outside a terminal definition.
@@ -674,6 +728,49 @@ impl RuleCompiler {
         self.anonymous.insert(key, symbol.clone());
         Ok(symbol)
     }
+}
+
+/// The last terminal of a production, as far as precedence is concerned.
+#[derive(Clone, Copy, PartialEq)]
+enum LastTerminal {
+    /// There is no terminal.
+    Missing,
+    /// There is one, with this precedence.
+    Found(Option<Precedence>),
+}
+
+/// Finds the last terminal of `expansion`. Generated rules, such as the one for `("+" e)+`, count
+/// as if they were written in place. Alternatives that disagree give no precedence.
+fn last_terminal<'a>(
+    expansion: &'a [Arc<Symbol>],
+    rules: &'a HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
+    terminals: &HashMap<Arc<Symbol>, Precedence>,
+    active: &mut Vec<&'a Arc<Symbol>>,
+) -> LastTerminal {
+    for symbol in expansion.iter().rev() {
+        if symbol.is_terminal() {
+            return LastTerminal::Found(terminals.get(symbol).copied());
+        }
+        // A repetition refers to itself, which adds nothing new.
+        let productions = rules.get(symbol).map(Vec::as_slice).unwrap_or_default();
+        if active.contains(&symbol) || !productions.iter().any(|rule| rule.rule_option.is_helper())
+        {
+            continue;
+        }
+        active.push(symbol);
+        let mut found = productions
+            .iter()
+            .map(|rule| last_terminal(&rule.expansion, rules, terminals, active));
+        let first = found.next().unwrap_or(LastTerminal::Missing);
+        let agree = found.all(|other| other == first);
+        active.pop();
+        match first {
+            _ if !agree => return LastTerminal::Found(None),
+            LastTerminal::Missing => continue,
+            found => return found,
+        }
+    }
+    LastTerminal::Missing
 }
 
 #[cfg(test)]

@@ -315,6 +315,77 @@ Example: [gr_ignore.rs](crates/swiftlet/examples/gr_ignore.rs)
 
 ------------------------------------------------------------------------
 
+## Precedence
+
+`%left` and `%right` say how operators group, so that one rule can hold all of them:
+
+    start: expr
+    expr: expr "+" expr
+        | expr "-" expr
+        | expr "*" expr
+        | expr "^" expr
+        | INT
+
+    %left "+" "-"
+    %left "*"
+    %right "^"
+
+    %import INT
+
+Each line is a level. **Later lines bind tighter**, so `1+2*3` is `1+(2*3)`. Operators on the
+same line group by its direction:
+
+| Directive | Groups | Input | Result |
+|---|---|---|---|
+| `%left` | From the left | `8-3-2` | `(8-3)-2` |
+| `%right` | From the right | `2^3^2` | `2^(3^2)` |
+
+A line lists string literals or terminals, written as in the rules. Parentheses and commas
+work too: `%left ("+", MINUS)`. An operator can only be on one line, and some rule must use it.
+
+### How it works
+
+The parser has read `expr "+" expr` and `"*"` comes next. It can finish the rule or read on:
+
+-   The rule has the precedence of its **last terminal**, here `"+"`.
+-   If the rule's level is higher, the parser finishes it. If the next token's level is
+    higher, it reads on.
+-   On the same level, `%left` finishes the rule and `%right` reads on.
+-   If either has no precedence, the directives do not decide. CLR and LALR report a conflict
+    as usual.
+
+A group works as if its choices were written out: `expr ("+" | "*") expr` is the same as
+`expr "+" expr | expr "*" expr`. Terminals inside a named rule, such as `op: "+" | "-"`, do not
+count.
+
+CLR and LALR decide as soon as they see the next token, and do not go back. If the preferred way
+turns out not to fit, they reject the text, while Earley still finds another way to parse it.
+
+When all three algorithms accept a text, they build the same tree. Two things are special about Earley:
+
+-   With `Ambiguity::Explicit`, it still returns every tree.
+-   It is fast as long as precedence settles all ambiguities that a text runs into. If others
+    remain, or if the grammar has rule priorities, it compares all trees, which is slow for
+    long expressions.
+
+### Unary minus
+
+`-` has one level, but a sign usually binds tighter than a subtraction. Give the sign a rule
+of its own:
+
+    ?expr: expr "-" expr
+         | expr "*" expr
+         | unary
+    ?unary: "-" unary
+          | INT
+
+    %left "-"
+    %left "*"
+
+Example: [gr_precedence.rs](crates/swiftlet/examples/gr_precedence.rs)
+
+------------------------------------------------------------------------
+
 ## Import
 
 The `%import` directive imports grammar definitions from other modules.
@@ -434,6 +505,8 @@ Input:
 
 The parse tree correctly reflects multiplication having higher
 precedence than addition.
+
+With [`%left` and `%right`](#precedence), a single rule is enough.
 
 ------------------------------------------------------------------------
 

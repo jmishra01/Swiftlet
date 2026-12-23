@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock};
 use crate::common::get_common_terminals;
 use crate::engine::ParserEngine;
 use crate::error::{GrammarError, SwiftletError};
-use crate::grammar::{Algorithm, Rule, create_rules};
+use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
@@ -53,6 +53,12 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
         terminal_def!("_TO", "->", 15),
         terminal_def!("_IGNORE", r"%ignore", 14),
         terminal_def!("_IMPORT", r"%import", 13),
+        terminal_def!(
+            "ASSOCIATIVITY",
+            r"%(left|right)(?![a-z])",
+            RegexFlag::default(),
+            13
+        ),
         terminal_def!("NUMBER", r"[+-]?\d+", RegexFlag::default(), 12),
         terminal_def!("TILDE", "~", RegexFlag::default(), 11),
         terminal_def!("_COMMA", ",", RegexFlag::default(), 10),
@@ -74,7 +80,10 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
     create_rules([
         ("start", vec!["_list", "_NL _list"]),
         ("_list", vec!["_item", "_item _list"]),
-        ("_item", vec!["rule", "term", "ignore", "import"]),
+        (
+            "_item",
+            vec!["rule", "term", "ignore", "import", "precedence"],
+        ),
         (
             "rule",
             vec![
@@ -127,6 +136,14 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             "import",
             vec!["_IMPORT terminal _NL", "_IMPORT _LPAR _terminal _RPAR _NL"],
         ),
+        ("_operators", vec!["_term_str", "_operators _term_str"]),
+        (
+            "precedence",
+            vec![
+                "ASSOCIATIVITY _operators _NL",
+                "ASSOCIATIVITY _LPAR _terminal _RPAR _NL",
+            ],
+        ),
     ])
 }
 
@@ -139,6 +156,34 @@ pub(crate) fn grammar_runtime() -> Arc<GrammarRuntime> {
     let lexer_conf = Arc::new(LexerConf::new(grammar_terminals()));
 
     Arc::new(GrammarRuntime::new(lexer_conf, parser_conf))
+}
+
+/// Rejects `%left` and `%right` terminals that cannot have an effect, which are likely typos.
+fn check_precedence(
+    precedence: &HashMap<Arc<Symbol>, Precedence>,
+    rules: &HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
+    defined: &HashSet<&Arc<Symbol>>,
+) -> Result<(), SwiftletError> {
+    let used: HashSet<&Arc<Symbol>> = rules
+        .values()
+        .flatten()
+        .flat_map(|rule| &rule.expansion)
+        .collect();
+    // The smallest name keeps the message the same on every run.
+    let Some(symbol) = precedence
+        .keys()
+        .filter(|name| !used.contains(name))
+        .min_by_key(|name| name.as_str())
+    else {
+        return Ok(());
+    };
+    let name = symbol.as_str();
+    Err(GrammarError::Parse(if defined.contains(symbol) {
+        format!("'{name}' has a precedence, but no rule uses it.")
+    } else {
+        undefined_terminal(name)
+    })
+    .into())
 }
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
@@ -191,7 +236,11 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         .into());
     }
 
+    let declarations: Vec<_> = tree.iter_trees("precedence").collect();
     let mut compiler = RuleCompiler::new(&terminals);
+    if !declarations.is_empty() {
+        compiler.expect_precedence();
+    }
     compiler.compile(&rules)?;
 
     let mut ignores = Vec::new();
@@ -206,6 +255,8 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         }
     }
 
+    let precedence = compiler.precedence(&declarations)?;
+
     let rules = compiler.get_grammar()?;
     terminals.extend(compiler.get_terminal());
     for (order, terminal) in terminals.iter_mut().enumerate() {
@@ -218,6 +269,8 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
             return Err(GrammarError::Parse(undefined_terminal(symbol.as_str())).into());
         }
     }
+
+    check_precedence(&precedence, &rules, &defined)?;
 
     terminals.sort_by(|first, second| {
         second
@@ -235,7 +288,7 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
             && first.min_width == second.min_width
     });
 
-    let parser_conf = Arc::new(GrammarRules::new(rules, ignores));
+    let parser_conf = Arc::new(GrammarRules::new(rules, ignores).with_precedence(precedence));
     let lexer_conf = Arc::new(LexerConf::new(terminals));
 
     Ok(Arc::new(GrammarRuntime::new(lexer_conf, parser_conf)))
