@@ -4,6 +4,7 @@
 
 - New LALR(1) parser: `Algorithm::LALR` in Rust, `algorithm="lalr"` in Python. It builds much smaller tables than CLR, but a few grammars that work with CLR have a conflict with LALR. In Rust, a `match` on `Algorithm` without a wildcard needs a new arm.
 - When parsing runs into a conflict, the error names the rules and the token involved instead of just saying "Shift-Reduce conflict".
+- New npm package `swiftlet-wasm`, which runs Swiftlet in browsers and Node.js.
 
 ### Rust: v0.3.0 & Python: v0.3.0 - 2026-12-23
 

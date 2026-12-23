@@ -1,0 +1,117 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { Swiftlet, SwiftletError } from 'swiftlet-wasm';
+
+const GRAMMAR = `
+start: expr
+expr: expr "+" INT -> add
+    | INT
+%import (WS, INT)
+%ignore WS
+`;
+
+const token = (name, text, start) => ({
+	type: 'token',
+	name,
+	text,
+	start,
+	end: start + text.length,
+	line: 1,
+	column: start + 1
+});
+
+for (const algorithm of ['earley', 'clr', 'lalr']) {
+	test(`${algorithm} builds a nested tree`, async () => {
+		const parser = await Swiftlet.create(GRAMMAR, { algorithm });
+		assert.deepEqual(parser.parse('1 + 23'), {
+			type: 'tree',
+			name: 'start',
+			children: [
+				{
+					type: 'tree',
+					name: 'add',
+					children: [
+						{ type: 'tree', name: 'expr', children: [token('INT', '1', 0)] },
+						token('+', '+', 2),
+						token('INT', '23', 4)
+					]
+				}
+			]
+		});
+	});
+
+	test(`${algorithm} handles deep trees`, async () => {
+		const parser = await Swiftlet.create('start: "(" start ")" | "x"', { algorithm });
+		const depth = 5000;
+		let node = parser.parse('('.repeat(depth) + 'x' + ')'.repeat(depth));
+		let count = 0;
+		for (; node.children?.length === 3; node = node.children[1]) count++;
+		assert.equal(count, depth);
+	});
+}
+
+test('one parser handles many texts, also after an error', async () => {
+	const parser = await Swiftlet.create(GRAMMAR);
+	assert.throws(() => parser.parse('1 +'), SwiftletError);
+	for (let i = 0; i < 100; i++) assert.equal(parser.parse(`${i}`).name, 'start');
+});
+
+test('syntax errors say where and what', async () => {
+	const parser = await Swiftlet.create(GRAMMAR);
+	assert.throws(() => parser.parse('1 +\n x'), {
+		name: 'SwiftletError',
+		kind: 'syntax',
+		message: "Unexpected 'x' at line 2, column 2. Expected \\d+",
+		offset: 5,
+		line: 2,
+		column: 2,
+		expected: ['\\d+']
+	});
+	assert.throws(() => parser.parse('1 +'), /Unexpected end of the text/);
+});
+
+test('grammar errors reject', async () => {
+	await assert.rejects(Swiftlet.create('start: ('), { name: 'SwiftletError', kind: 'grammar' });
+	await assert.rejects(Swiftlet.create(GRAMMAR, { start: 'nope' }), /no rule named "nope"/);
+});
+
+test('conflicts are reported by check', async () => {
+	const grammar = 'start: "(" name ")" | "[" name "]" | "(" number "]" | "[" number ")"\nname: "x"\nnumber: "x"';
+	const clr = await Swiftlet.create(grammar, { algorithm: 'clr' });
+	clr.check();
+	assert.equal(clr.parse('(x]').children[1].name, 'number');
+	const lalr = await Swiftlet.create(grammar, { algorithm: 'lalr' });
+	assert.throws(() => lalr.check(), { kind: 'grammar', message: /conflict.*name.*number/ });
+	assert.throws(() => lalr.parse('(x]'), { kind: 'grammar', message: /conflict/ });
+});
+
+test('explicit ambiguity lists every tree', async () => {
+	const parser = await Swiftlet.create('start: e\ne: e "-" e | "1"', { ambiguity: 'explicit' });
+	const tree = parser.parse('1-1-1');
+	assert.equal(tree.name, '_ambiguity');
+	assert.equal(tree.children.length, 2);
+});
+
+test('offsets work with emoji', async () => {
+	const text = '😀 é';
+	const parser = await Swiftlet.create('start: WORD+\nWORD: /[^ ]+/\n%ignore " "');
+	for (const { text: word, start, end } of parser.parse(text).children) {
+		assert.equal(text.slice(start, end), word);
+	}
+});
+
+test('wrong arguments are type errors', async () => {
+	await assert.rejects(Swiftlet.create(1), TypeError);
+	await assert.rejects(Swiftlet.create(GRAMMAR, { algorithm: 'CLR' }), /earley, clr, lalr/);
+	const parser = await Swiftlet.create(GRAMMAR);
+	assert.throws(() => parser.parse(undefined), TypeError);
+	assert.throws(() => new Swiftlet(), /Swiftlet.create/);
+});
+
+test('a freed parser says so, and others keep working', async () => {
+	const [first, second] = await Promise.all([Swiftlet.create(GRAMMAR), Swiftlet.create(GRAMMAR)]);
+	first.free();
+	first.free();
+	assert.throws(() => first.parse('1'), { kind: 'freed' });
+	assert.equal(second.parse('1').name, 'start');
+});

@@ -1,0 +1,101 @@
+# Builds and tests the swiftlet-wasm npm package, and uploads new versions when a release is
+# published. Pull requests that change the package run the same checks, but never upload.
+#
+# Uploading uses trusted publishing, so there is no token to store. The package has to name this
+# repository and this file (npm-publish.yml) as its trusted publisher in its settings on npmjs.com.
+# npm only offers that for packages that exist, so the first version is published by hand.
+
+name: Publish npm Package
+
+on:
+  workflow_dispatch:
+  release:
+    types:
+      - published
+  pull_request:
+    paths:
+      - .github/workflows/npm-publish.yml
+      - "swiftlet-js/**"
+      - "crates/swiftlet/**"
+      - "crates/re-parser/**"
+      - Cargo.toml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    working-directory: swiftlet-js
+
+jobs:
+  build:
+    name: Build and test npm package
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+
+      - name: Install wasm-pack
+        uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Also builds the WebAssembly file and runs the tests.
+      - name: Pack
+        run: npm pack
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v7
+        with:
+          name: npm-package
+          path: swiftlet-js/*.tgz
+
+  publish:
+    name: Publish to npm
+    needs: build
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+
+      - name: Download the package
+        uses: actions/download-artifact@v8
+        with:
+          name: npm-package
+          path: swiftlet-js
+
+      - name: Publish if the version is new
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if npm view "swiftlet-wasm@$version" version 2>/dev/null | grep -q .; then
+            echo "swiftlet-wasm $version is already on npm"
+          else
+            npm publish ./*.tgz --access public
+          fi

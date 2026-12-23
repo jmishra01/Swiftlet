@@ -1,0 +1,97 @@
+export interface SwiftletOptions {
+	/** The rule to start from. Default: `"start"`. */
+	start?: string;
+	/**
+	 * - `"earley"` (default) handles any context-free grammar.
+	 * - `"clr"` is faster, but some grammars have conflicts.
+	 * - `"lalr"` is like `"clr"` with smaller tables, and slightly more conflicts.
+	 */
+	algorithm?: 'earley' | 'clr' | 'lalr';
+	/**
+	 * What Earley does with a text that can be read in several ways: pick one tree (`"resolve"`,
+	 * the default), or list all of them under a tree named `_ambiguity` (`"explicit"`).
+	 */
+	ambiguity?: 'resolve' | 'explicit';
+}
+
+/** What a rule matched. */
+export interface Tree {
+	type: 'tree';
+	/** The name of the rule, or its alias. */
+	name: string;
+	children: Node[];
+}
+
+/** A piece of the text. */
+export interface Token {
+	type: 'token';
+	/** The name of the terminal. */
+	name: string;
+	text: string;
+	/** Where the token starts, so that `input.slice(start, end)` is its text. */
+	start: number;
+	end: number;
+	/** Counted from 1. */
+	line: number;
+	/** Counted from 1, in UTF-16 code units like `start`. */
+	column: number;
+}
+
+export type Node = Tree | Token;
+
+/**
+ * - `"grammar"`: the grammar is wrong, or has a conflict.
+ * - `"syntax"`: the text does not match the grammar. Only this kind has a position.
+ * - `"freed"`: the parser was used after `free()`.
+ * - `"crash"`: Swiftlet failed, and stays unusable until the page or worker is reloaded.
+ */
+export type SwiftletErrorKind = 'grammar' | 'syntax' | 'freed' | 'crash';
+
+export class SwiftletError extends Error {
+	private constructor();
+	name: 'SwiftletError';
+	kind: SwiftletErrorKind;
+	/** Where the unexpected text starts, as an index into the input. */
+	offset?: number;
+	/** Counted from 1. */
+	line?: number;
+	/** Counted from 1. */
+	column?: number;
+	/** Patterns that could have come next. Empty if the text should have ended. */
+	expected?: string[];
+}
+
+/** A parser for one grammar. */
+export class Swiftlet {
+	private constructor();
+
+	/**
+	 * Loads a grammar, and the WebAssembly file on first use.
+	 * @throws {SwiftletError} If the grammar is not valid.
+	 */
+	static create(grammar: string, options?: SwiftletOptions): Promise<Swiftlet>;
+
+	/**
+	 * Parses a text.
+	 * @throws {SwiftletError} If the text does not match the grammar, or runs into a conflict.
+	 */
+	parse(text: string): Node;
+
+	/**
+	 * Reports conflicts that `parse` only shows for texts that run into them.
+	 * @throws {SwiftletError} If the grammar has a conflict that CLR or LALR cannot settle.
+	 */
+	check(): void;
+
+	/** Releases the parser's memory now, instead of when it is garbage collected. */
+	free(): void;
+}
+
+/**
+ * Loads the WebAssembly file ahead of time, or from somewhere else. Only the first call counts,
+ * and `Swiftlet.create` does this by itself.
+ * @param source A URL, a response, the bytes of the file, or a compiled module.
+ */
+export function init(
+	source?: string | URL | Request | Response | ArrayBuffer | ArrayBufferView | WebAssembly.Module
+): Promise<void>;

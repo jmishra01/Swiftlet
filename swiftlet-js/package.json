@@ -1,0 +1,33 @@
+{
+	"name": "swiftlet-wasm",
+	"version": "0.1.0",
+	"description": "Parse text with an EBNF grammar and get its syntax tree. Earley, CLR and LALR parsers, written in Rust and compiled to WebAssembly.",
+	"keywords": ["parser", "grammar", "ebnf", "ast", "earley", "lalr", "lr", "wasm"],
+	"license": "MIT",
+	"homepage": "https://jmishra01.github.io/Swiftlet/",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/jmishra01/Swiftlet.git",
+		"directory": "swiftlet-js"
+	},
+	"type": "module",
+	"sideEffects": false,
+	"exports": {
+		".": {
+			"types": "./js/index.d.ts",
+			"node": "./js/node.js",
+			"default": "./js/browser.js"
+		},
+		"./swiftlet.wasm": "./wasm/swiftlet_bg.wasm"
+	},
+	"types": "./js/index.d.ts",
+	"files": ["js", "wasm/swiftlet.js", "wasm/swiftlet_bg.wasm"],
+	"engines": {
+		"node": ">=20"
+	},
+	"scripts": {
+		"build": "wasm-pack build . --release --target web --no-pack --no-typescript --out-name swiftlet --out-dir wasm && node -e \"fs.rmSync('wasm/.gitignore', { force: true })\"",
+		"test": "node --test",
+		"prepack": "npm run build && npm test"
+	}
+}

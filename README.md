@@ -93,5 +93,8 @@ Total: 11
 
 **For more examples, please check examples folder.**
 
+## JavaScript
+To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swiftlet-js/README.md).
+
 ## Grammar reference
 Click [here](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md)

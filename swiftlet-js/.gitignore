@@ -1,0 +1,4 @@
+node_modules
+# Built with `npm run build`
+/wasm
+*.tgz

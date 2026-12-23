@@ -1,0 +1,120 @@
+# swiftlet-wasm
+
+Parse text with an EBNF grammar and get its syntax tree, in the browser or Node.js. This is
+[Swiftlet](https://github.com/jmishra01/Swiftlet), a parsing library written in Rust and inspired
+by Python's Lark, compiled to WebAssembly.
+
+Try grammars in the [playground](https://jmishra01.github.io/Swiftlet/playground/), and see the
+[grammar reference](https://jmishra01.github.io/Swiftlet/grammar/) for the syntax.
+
+```bash
+npm install swiftlet-wasm
+```
+
+## Use
+
+```js
+import { Swiftlet } from 'swiftlet-wasm';
+
+const parser = await Swiftlet.create(`
+  start: expr
+  expr: expr "+" INT -> add
+      | expr "-" INT -> sub
+      | INT
+  %import (WS, INT)
+  %ignore WS
+`);
+
+function calculate(node) {
+  if (node.type === 'token') return Number(node.text);
+  const [left, , right] = node.children;
+  switch (node.name) {
+    case 'add': return calculate(left) + calculate(right);
+    case 'sub': return calculate(left) - calculate(right);
+    default: return calculate(left);
+  }
+}
+
+calculate(parser.parse('10 - 2 + 5')); // 13
+```
+
+Create a parser once and use it for many texts: loading the grammar is the slow part.
+
+A tree is made of plain objects:
+
+```js
+{ type: 'tree', name: 'add', children: [...] }
+{ type: 'token', name: 'INT', text: '10', start: 0, end: 2, line: 1, column: 1 }
+```
+
+`start` and `end` are string indexes, so `input.slice(start, end)` is the token's text.
+
+## Options
+
+```js
+await Swiftlet.create(grammar, { start: 'start', algorithm: 'earley', ambiguity: 'resolve' });
+```
+
+| Option | Values |
+|---|---|
+| `start` | The rule to start from. Default: `'start'` |
+| `algorithm` | `'earley'` (default) handles any grammar. `'clr'` is faster, but some grammars have conflicts. `'lalr'` is like `'clr'` with smaller tables and slightly more conflicts |
+| `ambiguity` | For Earley: `'resolve'` (default) picks one tree, `'explicit'` lists all of them under `_ambiguity` |
+
+`parser.check()` throws if the grammar has a conflict that `'clr'` or `'lalr'` cannot settle.
+`parser.free()` releases memory early; otherwise that happens on garbage collection.
+
+## Errors
+
+```js
+import { SwiftletError } from 'swiftlet-wasm';
+
+try {
+  parser.parse('10 - x');
+} catch (error) {
+  if (error instanceof SwiftletError && error.kind === 'syntax') {
+    console.log(error.message); // Unexpected 'x' at line 1, column 6. Expected \d+
+    console.log(error.offset, error.line, error.column, error.expected);
+  }
+}
+```
+
+`error.kind` is `'syntax'` for a text that does not match, and `'grammar'` for a problem in the
+grammar. After the rare `'crash'`, reload the page or worker before parsing again.
+
+## Bundlers
+
+The WebAssembly file (about 1.6 MB, or 0.6 MB compressed) loads on the first `Swiftlet.create`.
+
+**Vite 8** and **webpack 5** need no setup. **Vite 7** needs this in `vite.config.js`, because its dev
+server otherwise moves the JavaScript away from the WebAssembly file:
+
+```js
+export default { optimizeDeps: { exclude: ['swiftlet-wasm'] } };
+```
+
+**Anything else**, or a file on your own server: copy `swiftlet-wasm/swiftlet.wasm` and say where it
+is before creating a parser.
+
+```js
+import { init } from 'swiftlet-wasm';
+
+await init('/assets/swiftlet.wasm');
+```
+
+## Grammars from users
+
+Parsing runs on the calling thread, and some grammars are very slow on some texts. If people can
+enter their own grammars, parse in a
+[web worker](https://developer.mozilla.org/en-US/docs/Web/API/Web_Workers_API) and terminate it when
+it takes too long.
+
+## Develop
+
+You need Rust with the `wasm32-unknown-unknown` target,
+[`wasm-pack`](https://drager.github.io/wasm-pack/) and Node.js 22 or later.
+
+```bash
+npm run build
+npm test
+```
