@@ -96,10 +96,10 @@ impl Expected {
     }
 
     /// Returns the terminals that may match at the positions of `ahead`.
-    fn matching<'a>(
+    fn matching<'a, 'b>(
         &'a self,
-        ahead: LookAhead<'a>,
-    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> {
+        ahead: LookAhead<'b>,
+    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> + use<'a, 'b> {
         let words = self.terminals.len().div_ceil(64);
         let bits_of = move |word: usize| {
             ahead.union_next_bytes(|byte| {
@@ -268,11 +268,11 @@ impl LrTable {
     }
 
     /// Like `expected`, but leaves out terminals that cannot match what comes next.
-    pub(crate) fn expected_next<'a>(
+    pub(crate) fn expected_next<'a, 'b>(
         &'a self,
         state: usize,
-        ahead: LookAhead<'a>,
-    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> {
+        ahead: LookAhead<'b>,
+    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> + use<'a, 'b> {
         self.expected[self.expected_in[state]].matching(ahead)
     }
 

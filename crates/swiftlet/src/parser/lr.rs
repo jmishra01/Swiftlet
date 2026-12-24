@@ -526,6 +526,27 @@ enum Advance {
     Failed,
 }
 
+/// An entry of the stack that `find_failure` works on.
+struct Matched<'p> {
+    symbol: &'p Arc<Symbol>,
+    state: usize,
+    /// Cursor of the tokenizer before the text that the symbol matches.
+    start: (usize, usize),
+    /// Whether the symbol matches no tokens.
+    is_empty: bool,
+}
+
+/// Where an Earley parser that uses its preferred tokens gets stuck.
+pub(crate) struct Failure<'p> {
+    /// What the tokens so far were reduced to, without symbols that match nothing: each symbol
+    /// with the cursor of the tokenizer before it.
+    pub(crate) symbols: Vec<(&'p Arc<Symbol>, (usize, usize))>,
+    /// Cursor of the tokenizer after the last token.
+    pub(crate) end: (usize, usize),
+    /// Whether another token was possible somewhere, or the text could have ended before a token.
+    pub(crate) has_alternatives: bool,
+}
+
 /// Limits the search for another way to split a text into tokens, whose cost could otherwise
 /// grow exponentially: this many steps, plus as many again per 100 bytes of text.
 const TOKEN_SEARCH_STEPS: usize = 10_000;
@@ -641,6 +662,150 @@ impl LrParser {
             }
             // The last one pushed is tried first.
             pending.extend(next.into_iter().rev());
+        }
+        None
+    }
+
+    /// Finds out where an Earley parser that uses its preferred tokens gets stuck in a text that
+    /// `parse_unique` rejects. There must be no conflicts in the tables.
+    ///
+    /// Returns `None` if that is not certain, because the tables chose a token that an Earley
+    /// parser would not, several tokens are equally good, or a token matches nothing.
+    pub(crate) fn find_failure(&self, tokenizer: &mut Tokenizer) -> Option<Failure<'_>> {
+        let mut stack: Vec<Matched> = Vec::new();
+        let mut above = Vec::new();
+        let mut matches: Vec<(usize, &TerminalDef, TokenProbe)> = Vec::new();
+        let mut has_alternatives = false;
+        loop {
+            let state = stack.last().map_or(0, |entry| entry.state);
+            let cursor = tokenizer.position();
+            matches.clear();
+            let can_start = |byte| self.table.expects(state, byte);
+            let only_terminal = |byte| self.table.only_expected(state, byte);
+            let only = tokenizer.probe_only(can_start, only_terminal);
+            let is_only = only.is_some();
+            let next = if let Some((terminal, probe)) = only {
+                self.offer(&stack, &mut above, cursor, terminal)
+                    .map(|(kept, state)| (terminal, probe, kept, state))
+            } else {
+                tokenizer.look_ahead(|ahead| {
+                    for (terminal, def) in self.table.expected_next(state, ahead) {
+                        if let Some(probe) = ahead.probe(def) {
+                            matches.push((*terminal, def, probe));
+                        }
+                    }
+                });
+                // The tables may expect a terminal that cannot follow. Reducing shows that.
+                matches.retain(|(terminal, ..)| {
+                    let offered = self.offer(&stack, &mut above, cursor, *terminal);
+                    offered.is_some()
+                });
+                // The same order as in the Earley parser.
+                matches.sort_by(|(_, a_def, a), (_, b_def, b)| {
+                    a.is_empty()
+                        .cmp(&b.is_empty())
+                        .then(b.priority.cmp(&a.priority))
+                        .then(a.start.cmp(&b.start))
+                        .then(b.next_start.cmp(&a.next_start))
+                        .then_with(|| a_def.tie_break().cmp(&b_def.tie_break()))
+                });
+                let mut matches = matches.drain(..);
+                if let Some((terminal, def, probe)) = matches.next() {
+                    if probe.is_empty() {
+                        return None;
+                    }
+                    if let Some((_, other_def, other)) = matches.next() {
+                        if other.priority == probe.priority
+                            && other.start == probe.start
+                            && other.next_start == probe.next_start
+                            && other_def.is_in_rule == def.is_in_rule
+                        {
+                            return None;
+                        }
+                        has_alternatives = true;
+                    }
+                    self.offer(&stack, &mut above, cursor, terminal)
+                        .map(|(kept, state)| (terminal, probe, kept, state))
+                } else {
+                    None
+                }
+            };
+
+            // A text cannot end where its only terminal matches.
+            if !is_only
+                && (next.is_none() || !has_alternatives)
+                && tokenizer.at_end()
+                && self.offer(&stack, &mut Vec::new(), cursor, END).is_some()
+            {
+                // Otherwise the text parses after all.
+                next.as_ref()?;
+                has_alternatives = true;
+            }
+
+            let Some((terminal, probe, kept, state)) = next else {
+                let symbols = stack.iter().filter(|entry| !entry.is_empty);
+                return Some(Failure {
+                    symbols: symbols.map(|entry| (entry.symbol, entry.start)).collect(),
+                    end: cursor,
+                    has_alternatives,
+                });
+            };
+            stack.truncate(kept);
+            stack.append(&mut above);
+            stack.push(Matched {
+                symbol: self.table.symbol(terminal),
+                state,
+                start: cursor,
+                is_empty: false,
+            });
+            tokenizer.commit_position(probe.next_start, probe.next_line);
+        }
+    }
+
+    /// Applies the reductions that `terminal` leads to, without changing `stack`: the result is
+    /// its first entries, as many as returned, followed by those in `above`.
+    ///
+    /// Also returns the state after shifting `terminal`, or `None` if it cannot follow.
+    fn offer<'p>(
+        &'p self,
+        stack: &[Matched<'p>],
+        above: &mut Vec<Matched<'p>>,
+        cursor: (usize, usize),
+        terminal: usize,
+    ) -> Option<(usize, usize)> {
+        above.clear();
+        let mut kept = stack.len();
+        for _ in 0..=MAX_REDUCTIONS + stack.len() * self.rules.len() {
+            let top = above.last().or(stack[..kept].last());
+            match self
+                .table
+                .action(top.map_or(0, |entry| entry.state), terminal)
+            {
+                Cell::Shift(state) => return Some((kept, state as usize)),
+                Cell::Accept => return Some((kept, 0)),
+                Cell::Reduce(rule) => {
+                    let rule = rule as usize;
+                    let count = self.rules[rule].expansion.len();
+                    let from_above = count.min(above.len());
+                    let below = kept - (count - from_above);
+                    let children = stack[below..kept]
+                        .iter()
+                        .chain(&above[above.len() - from_above..]);
+                    let start = children.clone().next().map_or(cursor, |entry| entry.start);
+                    let is_empty = children.clone().all(|entry| entry.is_empty);
+                    above.truncate(above.len() - from_above);
+                    kept = below;
+                    let top = above.last().or(stack[..kept].last());
+                    let state = self.table.goto(top.map_or(0, |entry| entry.state), rule)?;
+                    above.push(Matched {
+                        symbol: &self.rules[rule].origin,
+                        state,
+                        start,
+                        is_empty,
+                    });
+                }
+                Cell::Conflict | Cell::Error => return None,
+            }
         }
         None
     }

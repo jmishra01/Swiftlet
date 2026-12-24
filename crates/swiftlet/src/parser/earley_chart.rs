@@ -187,6 +187,13 @@ impl DottedRules {
         &self.rules[self.rule_of[place as usize] as usize]
     }
 
+    /// Returns the symbol after `place`, or `None` at the end of a rule.
+    fn symbol_after(&self, place: u32) -> Option<&Arc<Symbol>> {
+        let rule = self.rule_of[place as usize];
+        let start = self.rule_of.partition_point(|other| *other < rule);
+        self.rule(place).expansion.get(place as usize - start)
+    }
+
     pub(crate) fn terminal(&self, id: u32) -> &(Arc<Symbol>, Option<Arc<TerminalDef>>) {
         &self.terminals[id as usize]
     }
@@ -693,6 +700,27 @@ impl<'g> Chart<'g> {
         if self.is_live(item.place + 1) {
             let backpointer = Backpointer::Complete { parent, completer };
             self.insert(item.advance(backpointer));
+        }
+    }
+
+    /// Starts a new column with the items of the last one that wait for `symbol`, advanced over it.
+    ///
+    /// This skips the columns within a non-terminal. `ahead` is what follows it. The items have no
+    /// derivation, so there can be no tree.
+    pub(crate) fn start_column_after(&mut self, symbol: &Arc<Symbol>, ahead: LookAhead) {
+        let rules = self.rules;
+        let waits = |item: &u32| rules.symbol_after(self.items[*item].place) == Some(symbol);
+        let waiting: Vec<u32> = self.column().filter(waits).collect();
+        self.start_column();
+        if !symbol.is_terminal() {
+            // Completing the non-terminal would leave out the same items.
+            self.look_ahead(ahead);
+        }
+        for item in waiting {
+            let item = &self.items[item];
+            if self.is_live(item.place + 1) {
+                self.insert(item.advance(Backpointer::Init));
+            }
         }
     }
 
