@@ -1,11 +1,11 @@
 use crate::ast::{Ast, drop_all};
-use crate::error::{LexerError, SwiftletError};
+use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, DottedRules, Item, Step};
 use crate::parser::lalr::LalrParser;
-use crate::parser::lr::LrParser;
+use crate::parser::lr::{Failure, LrParser};
 use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
@@ -414,8 +414,19 @@ impl ParserBackend for EarleyParser {
         }
         if let Some(tables) = self.tables(token_iter.get_text()) {
             let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
-            if let Ok(ast) = tables.parse_unique(&mut tokenizer) {
-                return Ok(ast);
+            match tables.parse_unique(&mut tokenizer) {
+                Ok(ast) => return Ok(ast),
+                Err(SwiftletError::Parse(ParseError::FailedToParse { .. })) => {
+                    let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
+                    match tables.find_failure(&mut tokenizer) {
+                        Some(failure) if failure.has_alternatives => {
+                            return self.parse_all_tokens(token_iter);
+                        }
+                        Some(failure) => return self.explain(&failure, &mut tokenizer),
+                        None => {}
+                    }
+                }
+                Err(_) => {}
             }
         }
         let mut has_alternatives = false;
@@ -492,6 +503,31 @@ impl EarleyParser {
                 .then_with(|| a.terminal.tie_break().cmp(&b.terminal.tie_break()))
         });
         Ok(())
+    }
+
+    /// Returns the error that `parse_preferred` ends with at `failure`.
+    ///
+    /// What can follow only depends on the symbols that the text so far was reduced to, so this
+    /// needs a column for each of them instead of one for each token.
+    fn explain(&self, failure: &Failure, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        let mut chart = self.new_chart();
+        let mut candidates = Vec::new();
+        tokenizer.commit_position(0, 0);
+        let ends = failure.symbols.iter().skip(1).map(|(_, start)| *start);
+        for ((symbol, _), (end, line)) in failure.symbols.iter().zip(ends.chain([failure.end])) {
+            let from = chart.column_start();
+            self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
+            tokenizer.commit_position(end, line);
+            tokenizer.look_ahead(|ahead| chart.start_column_after(symbol, ahead));
+        }
+        let from = chart.column_start();
+        self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
+        if chart.skips_dead() {
+            chart.restart_column_with_all_items();
+            let from = chart.column_start();
+            self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
+        }
+        self.unexpected(&chart, tokenizer)
     }
 
     /// Runs the Earley algorithm, committing to the best token at each position.
@@ -1305,6 +1341,79 @@ mod tests {
             let has_tables = parser.tables("").is_some();
             assert_eq!(has_tables, case.has_tables, "{}", case.grammar);
         });
+    }
+
+    /// Errors have to stay the same, whether they are found with the tables or not. This includes
+    /// the order of what could follow.
+    #[test]
+    fn tables_change_no_result_with_random_grammars() {
+        const TERMINALS: [&str; 9] = [
+            "\"a\"", "\"b\"", "\"c\"", "\"ab\"", "\"a\"?", "\"b\"*", "WORD", "HIGH", "\"/\"",
+        ];
+        const RULES: [&str; 5] = ["start", "v", "w", "?x", "_y"];
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let (mut with_columns, mut with_all_tokens, mut unknown) = (0, 0, 0);
+
+        for _ in 0..3000 {
+            let mut grammar = String::new();
+            for name in RULES {
+                let choices: Vec<String> = (0..1 + random(3))
+                    .map(|_| {
+                        let symbols = (0..usize::from(random(8) > 0) * (1 + random(3))).map(|_| {
+                            if random(5) < 2 {
+                                RULES[1 + random(4)].trim_start_matches('?')
+                            } else {
+                                TERMINALS[random(TERMINALS.len())]
+                            }
+                        });
+                        symbols.collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                grammar += &format!("{name}: {}\n", choices.join(" | "));
+            }
+            grammar += "WORD: /[a-c]+/\nHIGH.2: /c[ab]/\n%ignore \" \"\n%ignore /\\/\\/a*/\n";
+            let Ok(frontend) = load_grammar(&grammar) else {
+                continue;
+            };
+            let parser = with_tables(&frontend, &Ambiguity::Resolve);
+            let Some(tables) = parser.tables("") else {
+                continue;
+            };
+            let explicit = with_tables(&frontend, &Ambiguity::Explicit);
+            let other = without_tables(&frontend, &Ambiguity::Resolve);
+            let other_explicit = without_tables(&frontend, &Ambiguity::Explicit);
+            for _ in 0..40 {
+                let length = [4, 9, 25][random(3)];
+                let text: String = (0..random(length))
+                    .map(|_| ["a", "b", "c", "a", "b", "c", " ", "/", "//", "d"][random(10)])
+                    .collect();
+                assert_eq!(
+                    outcome(&parser, &text),
+                    outcome(&other, &text),
+                    "{text:?}\n{grammar}"
+                );
+                assert_eq!(
+                    outcome(&explicit, &text),
+                    outcome(&other_explicit, &text),
+                    "explicit {text:?}\n{grammar}"
+                );
+                if tables.parse_unique(&mut frontend.tokenizer(&text)).is_err() {
+                    match tables.find_failure(&mut frontend.tokenizer(&text)) {
+                        Some(failure) if failure.has_alternatives => with_all_tokens += 1,
+                        Some(_) => with_columns += 1,
+                        None => unknown += 1,
+                    }
+                }
+            }
+        }
+        let counts = (with_columns, with_all_tokens, unknown);
+        assert!(with_columns > 5000 && with_all_tokens > 500, "{counts:?}");
     }
 
     #[test]
