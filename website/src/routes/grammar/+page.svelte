@@ -50,6 +50,10 @@
 	nav a:hover {
 		text-decoration: underline;
 	}
+	article :global(h2) {
+		padding-bottom: 10px;
+		border-bottom: 1px solid var(--line);
+	}
 	@media (max-width: 820px) {
 		.columns {
 			grid-template-columns: minmax(0, 1fr);
