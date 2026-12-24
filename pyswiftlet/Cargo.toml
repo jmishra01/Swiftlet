@@ -1,6 +1,6 @@
 [package]
 name = "pyswiftlet"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 rust-version = "1.88"
 
@@ -10,4 +10,4 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.28.3", features = ["extension-module", "abi3-py310"] }
-swiftlet = {path="../crates/swiftlet", version = "0.6.0", features = ["debug"]}
+swiftlet = {path="../crates/swiftlet", version = "0.6.1", features = ["debug"]}

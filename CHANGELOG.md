@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.6.1 & Python: v0.6.1 & npm: v0.6.1 - 2026-12-24
+
+Changes in `v0.6.0..v0.6.1`
+
+This release makes parsing faster, most of all with CLR and LALR. Grammars, trees and error messages stay the same. Everything applies to Rust, Python and npm.
 
 ### Performance
 - CLR and LALR hardly slow down with the number of keywords in a grammar, because they only try terminals that can start with the next character. In Rust, 5,000 tokens parse 2.5 times faster with 20 keywords, and 6 times faster with 150.
