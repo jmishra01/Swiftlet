@@ -14,11 +14,11 @@ categories = ["parser-implementations", "parsing"]
 proc-macro = true
 
 [dependencies]
-swiftlet = { path = "../swiftlet", version = "0.8.0" }
-proc-macro2 = "1.0.106"
-quote = "1.0.45"
-regex-automata = { version = "0.4.13", default-features = false, features = ["std", "syntax", "unicode", "hybrid"] }
-syn = { version = "2.0.117", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
+swiftlet = { workspace = true }
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+regex-automata = { version = "0.4.19", default-features = false, features = ["std", "syntax", "unicode", "hybrid"] }
+syn = { version = "2.0.119", default-features = false, features = ["derive", "parsing", "printing", "proc-macro"] }
 
 [dev-dependencies]
 fancy-regex = { workspace = true }

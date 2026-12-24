@@ -4,13 +4,15 @@ resolver = "3"
 
 [workspace.dependencies]
 swiftlet = {path="crates/swiftlet"}
-pyo3 = { version = "0.28.3", features = ["extension-module", "pyo3-macros"] }
-fancy-regex = { version = "0.18.0" }
-regex-syntax = { version = "0.8.10" }
-indexmap = { version = "2.14.0" }
-thiserror = { version = "2.0.18" }
-chrono = {version="0.4.45"}
-rustc-hash = {version = "2.1.2"}
+swiftlet-macros = {path="crates/swiftlet-macros"}
+re-parser = {path="crates/re-parser"}
+pyo3 = { version = "0.30.1", features = ["extension-module", "pyo3-macros"] }
+fancy-regex = { version = "0.22.0" }
+regex-syntax = { version = "0.8.12" }
+indexmap = { version = "2.15.0" }
+thiserror = { version = "2.0.24" }
+chrono = {version="0.4.46"}
+rustc-hash = {version = "2.1.5"}
 
 # DEV
 # Fast iteration: light optimization of your own code, full optimization of
