@@ -31,7 +31,7 @@ pub(crate) fn seq_in_rule_alias(rule: &Rule, seq: &[Ast]) -> bool {
     if seq.len() == 1
         && let Some(Ast::Tree(name, _)) = seq.first()
         && let Some(alias) = rule.rule_option.alias_rule()
-        && alias.contains(name)
+        && alias.iter().any(|alias| *name == alias.as_str())
     {
         return true;
     }

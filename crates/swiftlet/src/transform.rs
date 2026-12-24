@@ -416,7 +416,7 @@ impl RuleCompiler {
         alternatives: Vec<Alternative>,
         meta: RuleMeta,
     ) -> Arc<Symbol> {
-        let origin = Arc::new(Symbol::NonTerminal(name.to_string()));
+        let origin = Arc::new(Symbol::NonTerminal(name.into()));
         let meta = Arc::new(meta);
         let rules = self.rules.entry(origin.clone()).or_default();
         for expansion in alternatives {
@@ -442,7 +442,7 @@ impl RuleCompiler {
         let mut productions = Vec::new();
         for alternative in &key.1 {
             if kind == "_expr_+" {
-                let mut repeated = vec![Arc::new(Symbol::NonTerminal(name.clone()))];
+                let mut repeated = vec![Arc::new(Symbol::NonTerminal(name.as_str().into()))];
                 repeated.extend(alternative.iter().cloned());
                 productions.push(repeated);
             }
@@ -463,7 +463,7 @@ impl RuleCompiler {
                 leaf_text(ast).to_string(),
             ))]]),
             "non_terminal" => Ok(vec![vec![Arc::new(Symbol::NonTerminal(
-                leaf_text(ast).to_string(),
+                leaf_text(ast).into(),
             ))]]),
             "string" | "regex" | "range" => {
                 Ok(vec![self.anonymous_terminal(ast)?.into_iter().collect()])

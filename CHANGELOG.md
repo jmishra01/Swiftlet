@@ -2,9 +2,14 @@
 
 ### Unreleased
 
+### Changed
+- Rust: the name in `Ast::Tree` and `Symbol::NonTerminal` is a `NodeName` instead of a `String`. `name.as_str()` and comparisons with a string literal work as before. Write `"expr".into()` to create a name, and `name.to_string()` to get a `String`.
+- `max_memory` no longer counts the name of every tree node, because nodes share their names. The same limit allows slightly larger trees.
+
 ### Performance
 - Earley finds errors faster in texts that it parses with LALR tables: it no longer parses the text again from the start to tell what could have followed. In Rust, a 7 KB JSON text with an error takes about 40% less time than in 0.7.1, and 25% less than in 0.6.0. Error messages stay the same. Texts that are nested thousands of levels deep where the error is take 10% to 20% longer than in 0.7.1.
 - Parsing with LALR or CLR tables, which Earley also uses for grammars without conflicts, allocates no memory for tokens that are left out of the tree. In Rust, a 1 MB JSON text takes about 17% less time with `keep_all_tokens` set to false. With the default, it takes as long as before.
+- Tree nodes share the name of their rule instead of each having a copy. In Rust, parsing a 1 MB JSON text with LALR, reading the tree and freeing it takes about 5% less time. With `keep_all_tokens` set to false, parsing it and freeing the tree takes about 9% less.
 
 ### Rust: v0.7.1 & Python: v0.7.1 & npm: v0.7.1 - 2026-12-24
 
