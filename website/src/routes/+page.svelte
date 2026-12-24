@@ -184,7 +184,7 @@ pip install swiftlet</code></pre>
 		margin: 0 0 20px;
 		padding: 18px;
 		border-radius: 12px;
-		background: light-dark(#eaf7ff, #0a1650);
+		background: var(--code-bg);
 		font: 15px/1.65 var(--mono);
 	}
 	.steps {
@@ -216,8 +216,8 @@ pip install swiftlet</code></pre>
 		grid-template-columns: repeat(3, minmax(0, 1fr));
 	}
 	.deep {
-		background: #0040e0;
-		color: #fff;
+		background: var(--deep);
+		color: var(--deep-ink);
 	}
 	.deep h3 {
 		font-size: 28px;
