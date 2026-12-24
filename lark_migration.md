@@ -176,7 +176,7 @@ alternatives with their own `->` name.
 
 ### Keywords and names
 
-In versions after 0.5.0, a keyword does not split a longer name, as with Lark's LALR parser. With this grammar, both
+Since 0.6.0, a keyword does not split a longer name, as with Lark's LALR parser. With this grammar, both
 read `iffy` as one name, and `if y` as the keyword and a name:
 
 ```
@@ -259,7 +259,7 @@ compare the results for ambiguous grammars.
 - **Visitors start at the top.** Lark's `Visitor` starts at the bottom. Lark's `visit_topdown` has the same order for
   parents and children.
 
-In versions after 0.4.0, you can pass the transformer to `parse`, as with Lark's `transformer` option. This is faster,
+Since 0.5.0, you can pass the transformer to `parse`, as with Lark's `transformer` option. This is faster,
 because no tree is built:
 
 ```
