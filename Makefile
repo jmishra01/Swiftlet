@@ -33,6 +33,14 @@ test-rust:
 bench-rust:
 	cargo bench -p swiftlet -q
 
+rust-example:
+	for f in crates/swiftlet/examples/*.rs; do \
+		echo "-------------------------------------------"; \
+		echo  "$$(basename "$${f%.rs}")"; \
+		echo "-------------------------------------------"; \
+		cargo run -p swiftlet --example "$$(basename "$${f%.rs}")" -q; \
+	done
+
 # Compares Swiftlet with other Rust parsers.
 compare-parsers:
 	cd benchmarks && cargo run --release -- $(PARSER)
@@ -62,3 +70,4 @@ clean-python-artifacts:
 	find pyswiftlet -type d -name __pycache__ -prune -exec rm -rf {} +
 	rm -rf pyswiftlet/python/swiftlet/libpyswiftlet*
 	rm -f $(PY_EXTENSION_GLOB)
+

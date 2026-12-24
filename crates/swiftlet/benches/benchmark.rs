@@ -1,4 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
+use std::hint::black_box;
 use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
 use swiftlet::{ParserConfig, Swiftlet};
@@ -72,54 +73,51 @@ const GRAMMAR_AND_TEXT: [(&str, &str); 4] = [
     ),
 ];
 
-fn bench_func(c: &mut Criterion) {
-    for (i, (grammar, text)) in GRAMMAR_AND_TEXT.iter().enumerate() {
-        // ------- CLR -------- //
-        let clr_bench_name = format!("Grammar {} | CLR Parser", i);
-        let conf = Arc::new(ParserConfig {
-            algorithm: Algorithm::CLR,
-            ..Default::default()
-        });
-        c.bench_function(clr_bench_name.as_str(), move |b| {
-            b.iter(|| {
-                if let Ok(clr_parser) =
-                    Swiftlet::from_str(grammar).map(|grammar| grammar.parser(conf.clone()))
-                {
-                    let _ = clr_parser.parse(text);
-                }
-            })
-        });
+const ALGORITHMS: [(&str, Algorithm); 3] = [
+    ("CLR", Algorithm::CLR),
+    ("LALR", Algorithm::LALR),
+    ("EARLEY", Algorithm::Earley),
+];
 
-        // ------- LALR -------- //
-        let lalr_bench_name = format!("Grammar {} | LALR Parser", i);
-        let conf = Arc::new(ParserConfig {
-            algorithm: Algorithm::LALR,
-            ..Default::default()
-        });
-        c.bench_function(lalr_bench_name.as_str(), move |b| {
-            b.iter(|| {
-                if let Ok(lalr_parser) =
-                    Swiftlet::from_str(grammar).map(|grammar| grammar.parser(conf.clone()))
-                {
-                    let _ = lalr_parser.parse(text);
-                }
-            })
-        });
-
-        // ------- EARLEY -------- //
-        let earley_bench_name = format!("Grammar {} | EARLEY Parser", i);
-        let conf = Arc::new(ParserConfig::default());
-        c.bench_function(earley_bench_name.as_str(), move |b| {
-            b.iter(|| {
-                if let Ok(parser) =
-                    Swiftlet::from_str(grammar).map(|grammar| grammar.parser(conf.clone()))
-                {
-                    let _ = parser.parse(text);
-                }
-            })
-        });
-    }
+fn config(algorithm: &Algorithm) -> Arc<ParserConfig> {
+    Arc::new(ParserConfig {
+        algorithm: algorithm.clone(),
+        ..Default::default()
+    })
 }
 
-criterion_group!(benches, bench_func);
+/// Measures creating a parser from a loaded grammar, which includes the CLR and LALR tables.
+fn bench_build(c: &mut Criterion) {
+    let mut group = c.benchmark_group("build");
+    for (i, (grammar, _)) in GRAMMAR_AND_TEXT.iter().enumerate() {
+        let grammar = Swiftlet::from_str(grammar).unwrap();
+        for (name, algorithm) in &ALGORITHMS {
+            let conf = config(algorithm);
+            group.bench_function(format!("Grammar {i} | {name}"), |b| {
+                b.iter(|| grammar.parser(conf.clone()))
+            });
+        }
+    }
+    group.finish();
+}
+
+/// Measures parsing with a parser that is reused.
+///
+/// Earley creates LALR tables once it has parsed enough text, if the grammar has no conflicts.
+/// The warm-up is long enough for that, so its numbers include that shortcut.
+fn bench_parse(c: &mut Criterion) {
+    let mut group = c.benchmark_group("parse");
+    for (i, (grammar, text)) in GRAMMAR_AND_TEXT.iter().enumerate() {
+        let grammar = Swiftlet::from_str(grammar).unwrap();
+        for (name, algorithm) in &ALGORITHMS {
+            let parser = grammar.parser(config(algorithm));
+            group.bench_function(format!("Grammar {i} | {name}"), |b| {
+                b.iter(|| parser.parse(black_box(text)).unwrap())
+            });
+        }
+    }
+    group.finish();
+}
+
+criterion_group!(benches, bench_build, bench_parse);
 criterion_main!(benches);
