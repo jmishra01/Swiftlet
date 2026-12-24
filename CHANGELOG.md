@@ -5,6 +5,8 @@
 ### Added
 - Rust: `Parser::parse_with` parses a text directly into your own values. It calls your code for every token and rule instead of building a tree. A 1 MB JSON text takes about 40% less time with LALR than parsing it, converting the tree and freeing it. Earley still builds a tree first for grammars with conflicts, so it is not faster there. See the example `parse_with_actions`.
 - Rust: the `grammar!` macro in the new crate `swiftlet-macros` checks a grammar when your program compiles. Invalid grammars, missing start rules, and conflicts with CLR or LALR become compiler errors. The parser itself is still created at runtime, on first use.
+- Rust: with `actions = Name`, `grammar!` also generates a trait for `parse_with` that has a method for every rule and alias. A missing or misspelled one is a compiler error, instead of a rule name that no `match` arm handles.
+- Rust: `Parser::node_names` returns the names that the nodes of a tree can have.
 
 ### Changed
 - Rust: the name in `Ast::Tree` and `Symbol::NonTerminal` is a `NodeName` instead of a `String`. `name.as_str()` and comparisons with a string literal work as before. Write `"expr".into()` to create a name, and `name.to_string()` to get a `String`.

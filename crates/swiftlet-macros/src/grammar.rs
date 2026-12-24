@@ -4,7 +4,7 @@ use proc_macro2::{Span, TokenStream};
 use quote::quote;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Error, Expr, Ident, LitBool, LitStr, Result, Token, Visibility};
 
@@ -23,6 +23,8 @@ struct Options {
     ambiguity: Option<Ident>,
     keep_all_tokens: Option<LitBool>,
     max_memory: Option<Expr>,
+    /// Name of the trait to generate.
+    actions: Option<Ident>,
 }
 
 impl Parse for Grammar {
@@ -60,17 +62,18 @@ impl Options {
             "ambiguity" => set(&mut self.ambiguity, &name, input),
             "keep_all_tokens" => set(&mut self.keep_all_tokens, &name, input),
             "max_memory" => set(&mut self.max_memory, &name, input),
+            "actions" => set(&mut self.actions, &name, input),
             _ => Err(Error::new(
                 name.span(),
                 format!(
                     "unknown option `{name}`, expected `algorithm`, `start`, `ambiguity`, \
-                     `keep_all_tokens` or `max_memory`"
+                     `keep_all_tokens`, `max_memory` or `actions`"
                 ),
             )),
         }
     }
 
-    /// Returns the options that decide whether the grammar is valid.
+    /// Returns the options that matter at compile time: all but `max_memory`.
     fn config(&self) -> Result<ParserConfig> {
         let mut config = ParserConfig::default();
         if let Some(algorithm) = &self.algorithm {
@@ -100,6 +103,9 @@ impl Options {
         }
         if let Some(start) = &self.start {
             config.start = start.value();
+        }
+        if let Some(keep_all_tokens) = &self.keep_all_tokens {
+            config.keep_all_tokens = keep_all_tokens.value;
         }
         Ok(config)
     }
@@ -133,11 +139,14 @@ fn set<T: Parse>(option: &mut Option<T>, name: &Ident, input: ParseStream) -> Re
 
 impl Grammar {
     /// Creates the parser once, to report what is wrong with the grammar.
-    fn check(&self) -> Result<()> {
+    fn check(&self) -> Result<Parser> {
         let config = self.options.config()?;
         let text = self.text.value();
         Swiftlet::from_str(&text)
-            .and_then(|grammar| grammar.parser(config).check())
+            .and_then(|grammar| {
+                let parser = grammar.parser(config);
+                parser.check().map(|()| parser)
+            })
             .map_err(|error| self.describe(&error))
     }
 
@@ -161,10 +170,114 @@ impl Grammar {
     }
 }
 
+/// Name of the method for tokens in the generated trait.
+const TOKEN_METHOD: &str = "token";
+
+/// Returns the trait called `actions` with a method for each of `rules`, and the function of the
+/// type called `name` that parses with it.
+fn expand_actions(
+    visibility: &Visibility,
+    name: &Ident,
+    actions: &Ident,
+    rules: &[String],
+) -> Result<TokenStream> {
+    let methods = rules
+        .iter()
+        .map(|rule| {
+            if rule == TOKEN_METHOD {
+                return Err(Error::new(
+                    actions.span(),
+                    "the rule `token` needs another name, because the trait has a method `token` \
+                     for tokens",
+                ));
+            }
+            // Raw, because a rule can be named like a keyword.
+            syn::parse_str::<Ident>(&format!("r#{rule}")).map_err(|_| {
+                Error::new(
+                    actions.span(),
+                    format!("the rule `{rule}` needs another name, because no method can have it"),
+                )
+            })
+        })
+        .collect::<Result<Vec<Ident>>>()?;
+    let rule_docs = rules
+        .iter()
+        .map(|rule| format!("Turns a `{rule}` into a value."));
+    let trait_doc = format!(
+        "Builds values while [`{name}::parse_with`] parses.\n\n\
+         There is a method for each rule and alias that the tree can have a node for. They are \
+         called for children first, from left to right. See [`swiftlet::actions::Actions`] for \
+         when a value may be dropped again."
+    );
+    Ok(quote! {
+        #[doc = #trait_doc]
+        #[allow(dead_code)]
+        #visibility trait #actions<'t> {
+            /// What a token or a rule is turned into.
+            type Value;
+            /// What the actions fail with. An error stops the parse.
+            type Error: ::std::convert::From<::swiftlet::error::SwiftletError>;
+
+            /// Turns a token into a value.
+            fn token(
+                &mut self,
+                terminal: &str,
+                token: ::swiftlet::actions::Lexeme<'t>,
+            ) -> ::std::result::Result<Self::Value, Self::Error>;
+
+            #(
+                #[doc = #rule_docs]
+                fn #methods(
+                    &mut self,
+                    children: ::swiftlet::actions::Children<'_, Self::Value>,
+                ) -> ::std::result::Result<Self::Value, Self::Error>;
+            )*
+        }
+
+        #[allow(dead_code)]
+        impl #name {
+            /// Parses `text` into the value that `actions` builds, without a tree in between if
+            /// possible.
+            pub fn parse_with<'t, A: #actions<'t>>(
+                text: &'t str,
+                actions: &mut A,
+            ) -> ::std::result::Result<A::Value, A::Error> {
+                struct ByName<'a, A>(&'a mut A);
+
+                impl<'t, A: #actions<'t>> ::swiftlet::actions::Actions<'t> for ByName<'_, A> {
+                    type Value = A::Value;
+                    type Error = A::Error;
+
+                    fn token(
+                        &mut self,
+                        terminal: &str,
+                        token: ::swiftlet::actions::Lexeme<'t>,
+                    ) -> ::std::result::Result<A::Value, A::Error> {
+                        <A as #actions<'t>>::token(self.0, terminal, token)
+                    }
+
+                    fn rule(
+                        &mut self,
+                        rule: &str,
+                        children: ::swiftlet::actions::Children<'_, A::Value>,
+                    ) -> ::std::result::Result<A::Value, A::Error> {
+                        match rule {
+                            #(#rules => <A as #actions<'t>>::#methods(self.0, children),)*
+                            _ => ::std::unreachable!("no tree has a node for the rule `{rule}`"),
+                        }
+                    }
+                }
+
+                Self::parser().parse_with(text, &mut ByName(actions))
+            }
+        }
+    })
+}
+
 /// Checks the grammar and returns the code that `grammar!` stands for.
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let grammar: Grammar = syn::parse2(input)?;
-    grammar.check()?;
+    let parser = grammar.check()?;
 
     let Grammar {
         attributes,
@@ -174,6 +287,10 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         text,
     } = &grammar;
     let fields = options.fields();
+    let actions = match &options.actions {
+        Some(actions) => expand_actions(visibility, name, actions, &parser.node_names())?,
+        None => TokenStream::new(),
+    };
     Ok(quote! {
         #(#attributes)*
         #visibility struct #name;
@@ -199,6 +316,8 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
                 &PARSER
             }
         }
+
+        #actions
     })
 }
 
@@ -252,5 +371,18 @@ mod tests {
         assert_error(quote!(A, debug = true, #text), "unknown option `debug`");
         assert_error(quote!(A, start = "a", start = "b", #text), "given twice");
         assert_error(quote!(A, keep_all_tokens = 1, #text), "boolean");
+    }
+
+    #[test]
+    fn rules_that_cannot_be_methods_are_reported() {
+        let actions = |text: &str| expand(quote!(A, actions = B, #text));
+        for rule in ["token", "self", "super", "crate"] {
+            let error = actions(&format!("start: {rule} \"a\"\n{rule}: \"b\"")).unwrap_err();
+            let expected = format!("the rule `{rule}` needs another name");
+            assert!(error.to_string().contains(&expected), "{error}");
+        }
+        assert!(actions("start: match \"a\"\nmatch: \"b\"").is_ok());
+        // No node is ever made for this one.
+        assert!(actions("start: token \"a\"\n?token: \"b\"").is_ok());
     }
 }

@@ -166,6 +166,10 @@ let tree = Sum::parser().parse("1 + 2")?;
 
 The parser is still created while your program runs, by the first call of `Sum::parser()`. Later calls return the same one.
 
+With `actions = SumActions`, the macro also generates a trait with a method for every rule. `Sum::parse_with` calls these
+methods to turn a text directly into your own values, and the compiler tells you if one is missing or misspelled. The
+[documentation of the macro](https://docs.rs/swiftlet-macros) has an example.
+
 ## JavaScript
 To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swiftlet-js/README.md).
 

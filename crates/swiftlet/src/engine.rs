@@ -4,6 +4,7 @@ use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
+use crate::node_names::node_names;
 use crate::parser::lr::ActionBuilder;
 use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser, lalr::LalrParser};
 use crate::parser_frontends::GrammarRuntime;
@@ -31,7 +32,7 @@ pub struct ParserEngine {
     frontend: Arc<GrammarRuntime>,
     /// `None` when the configured start rule does not exist.
     parser: Option<Backend>,
-    start: String,
+    config: Arc<ParserConfig>,
     /// Whether some alias rules carry a suffix that must not show up in the tree.
     has_alias_suffixes: bool,
 }
@@ -43,10 +44,10 @@ impl ParserEngine {
         parser_conf: Arc<ParserConfig>,
     ) -> Self {
         let frontend = parser_frontend.clone();
-        let start = parser_conf.start.clone();
+        let config = parser_conf.clone();
         let has_start = frontend
             .get_parser()
-            .contains_rule(&Arc::new(Symbol::NonTerminal(start.as_str().into())));
+            .contains_rule(&Arc::new(Symbol::NonTerminal(config.start.as_str().into())));
         let parser = has_start.then(|| match parser_conf.algorithm {
             Algorithm::Earley => {
                 Backend::Earley(Box::new(EarleyParser::new(parser_frontend, parser_conf)))
@@ -62,7 +63,7 @@ impl ParserEngine {
         Self {
             frontend,
             parser,
-            start,
+            config,
             has_alias_suffixes,
         }
     }
@@ -71,8 +72,15 @@ impl ParserEngine {
     pub(crate) fn check(&self) -> Result<(), SwiftletError> {
         match &self.parser {
             Some(parser) => parser.as_parser().check(),
-            None => Err(ParseError::RuleNotFound(self.start.clone()).into()),
+            None => Err(ParseError::RuleNotFound(self.config.start.clone()).into()),
         }
+    }
+
+    /// Returns the names that the nodes of a tree can have, sorted.
+    pub(crate) fn node_names(&self) -> Vec<String> {
+        node_names(&self.frontend, &self.config)
+            .into_iter()
+            .collect()
     }
 
     /// Tokenizes input text using the parser frontend's cached ignore symbols.
@@ -86,7 +94,7 @@ impl ParserEngine {
     /// configured start rule.
     pub fn parse(&self, text: &str) -> Result<Ast, SwiftletError> {
         let Some(parser) = &self.parser else {
-            return Err(ParseError::RuleNotFound(self.start.clone()).into());
+            return Err(ParseError::RuleNotFound(self.config.start.clone()).into());
         };
         let mut tokens = self.tokenize(text);
         let mut ast = parser.as_parser().parse(&mut tokens)?;
@@ -103,7 +111,9 @@ impl ParserEngine {
         actions: &mut A,
     ) -> Result<A::Value, A::Error> {
         let Some(parser) = &self.parser else {
-            return Err(SwiftletError::from(ParseError::RuleNotFound(self.start.clone())).into());
+            return Err(
+                SwiftletError::from(ParseError::RuleNotFound(self.config.start.clone())).into(),
+            );
         };
         let mut tokens = self.tokenize(text);
         let tables = match parser {

@@ -1,0 +1,169 @@
+//! Tests for the trait that `actions = ...` generates.
+
+use swiftlet::actions::{Actions, Children, Lexeme};
+use swiftlet::error::SwiftletError;
+use swiftlet_macros::grammar;
+
+type Result<T> = std::result::Result<T, SwiftletError>;
+
+/// Writes down what is called, for grammars whose rules are given as a list.
+struct Describe;
+
+fn describe(rule: &str, children: Children<String>) -> Result<String> {
+    Ok(format!(
+        "{rule}({})",
+        children.collect::<Vec<_>>().join(" ")
+    ))
+}
+
+impl<'t> Actions<'t> for Describe {
+    type Value = String;
+    type Error = SwiftletError;
+
+    fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<String> {
+        Ok(token.text().to_string())
+    }
+
+    fn rule(&mut self, rule: &str, children: Children<String>) -> Result<String> {
+        describe(rule, children)
+    }
+}
+
+macro_rules! describe {
+    ($trait:ident: $($rule:ident)*) => {
+        impl<'t> $trait<'t> for Describe {
+            type Value = String;
+            type Error = SwiftletError;
+
+            fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<String> {
+                Ok(token.text().to_string())
+            }
+
+            $(fn $rule(&mut self, children: Children<String>) -> Result<String> {
+                describe(stringify!($rule).trim_start_matches("r#"), children)
+            })*
+        }
+    };
+}
+
+grammar! {
+    Calc, algorithm = LALR, keep_all_tokens = false, actions = CalcActions, r#"
+        start: sum
+        ?sum: sum "+" product -> add | sum "-" product -> add | product
+        ?product: product "*" atom -> mul | atom
+        ?atom: INT | "(" sum ")"
+        %import (WS, INT)
+        %ignore WS
+    "#
+}
+describe!(CalcActions: add mul start);
+
+mod inner {
+    swiftlet_macros::grammar! {
+        // The parentheses are children too.
+        pub Kept, actions = KeptActions, r#"
+            start: match
+            match: "(" match ")" | _list
+            _list: ("a" -> type)+
+        "#
+    }
+}
+use inner::KeptActions;
+describe!(KeptActions: r#match start r#type);
+
+grammar! {
+    Ambiguous, ambiguity = Explicit, actions = AmbiguousActions, r#"
+        start: e
+        e: e "-" e | "1"
+    "#
+}
+describe!(AmbiguousActions: _ambiguity e start);
+
+#[test]
+fn each_rule_calls_its_method() {
+    for (text, expected) in [
+        ("1 + 2 * 3", "start(add(1 mul(2 3)))"),
+        ("(1 - 2) * 3", "start(mul(add(1 2) 3))"),
+    ] {
+        assert_eq!(Calc::parse_with(text, &mut Describe).unwrap(), expected);
+    }
+    assert!(Calc::parse_with("1 +", &mut Describe).is_err());
+}
+
+#[test]
+fn methods_see_the_same_as_untyped_actions() {
+    for text in ["a", "aa", "(aa)", "((a))"] {
+        assert_eq!(
+            inner::Kept::parse_with(text, &mut Describe).unwrap(),
+            inner::Kept::parser()
+                .parse_with(text, &mut Describe)
+                .unwrap()
+        );
+    }
+    for text in ["1", "1-1", "1-1-1"] {
+        assert_eq!(
+            Ambiguous::parse_with(text, &mut Describe).unwrap(),
+            Ambiguous::parser().parse_with(text, &mut Describe).unwrap()
+        );
+    }
+}
+
+grammar! {
+    Words, algorithm = LALR, actions = WordsActions, "start: WORD+\nWORD: /[a-z]/\n%ignore \" \""
+}
+
+/// Borrows from the text, and has an error of its own.
+#[derive(Default)]
+struct Collect {
+    calls: usize,
+}
+
+#[derive(Debug)]
+enum WordError {
+    Forbidden(usize),
+    Syntax,
+}
+
+impl From<SwiftletError> for WordError {
+    fn from(_: SwiftletError) -> Self {
+        Self::Syntax
+    }
+}
+
+impl<'t> WordsActions<'t> for Collect {
+    type Value = Vec<&'t str>;
+    type Error = WordError;
+
+    fn token(
+        &mut self,
+        terminal: &str,
+        token: Lexeme<'t>,
+    ) -> std::result::Result<Vec<&'t str>, WordError> {
+        assert_eq!(terminal, "WORD");
+        self.calls += 1;
+        match token.text() {
+            "x" => Err(WordError::Forbidden(token.start())),
+            text => Ok(vec![text]),
+        }
+    }
+
+    fn start(
+        &mut self,
+        children: Children<Vec<&'t str>>,
+    ) -> std::result::Result<Vec<&'t str>, WordError> {
+        Ok(children.flatten().collect())
+    }
+}
+
+#[test]
+fn values_can_borrow_and_errors_can_be_custom() {
+    let mut actions = Collect::default();
+    let text = String::from("a b c");
+    let words = Words::parse_with(&text, &mut actions).unwrap();
+    assert_eq!(words, ["a", "b", "c"]);
+    assert_eq!(actions.calls, 3);
+
+    let mut parse = |text| Words::parse_with(text, &mut actions);
+    assert!(matches!(parse("a x"), Err(WordError::Forbidden(2))));
+    assert!(matches!(parse("1"), Err(WordError::Syntax)));
+}

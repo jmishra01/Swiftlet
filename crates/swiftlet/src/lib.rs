@@ -55,6 +55,7 @@ pub mod grammar;
 pub mod lexer;
 pub mod load_grammar;
 mod macros;
+mod node_names;
 pub mod parser;
 pub mod parser_frontends;
 pub mod preclude;
@@ -275,6 +276,24 @@ impl Parser {
         actions: &mut A,
     ) -> Result<A::Value, A::Error> {
         self.parser_engine.parse_with(text, actions)
+    }
+
+    /// Returns the names that the nodes of a tree can have, sorted.
+    ///
+    /// These are also the names that [`Actions::rule`] can be called with. Rules that never get a
+    /// node are left out, such as a `?rule` that always has a single child.
+    ///
+    /// ```
+    /// use swiftlet::{ParserConfig, Swiftlet};
+    ///
+    /// let grammar = Swiftlet::from_str(
+    ///     "start: sum\n?sum: sum \"+\" INT -> add | INT\n%import INT",
+    /// ).unwrap();
+    /// let parser = grammar.parser(ParserConfig::default());
+    /// assert_eq!(parser.node_names(), ["add", "start"]);
+    /// ```
+    pub fn node_names(&self) -> Vec<String> {
+        self.parser_engine.node_names()
     }
 
     /// Reports problems with the grammar that parsing only shows if the text runs into them.
