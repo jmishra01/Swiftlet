@@ -168,12 +168,24 @@ The first call of `Sum::parser()` creates the parser, and later calls return the
 tables are part of your program, so this takes well under a millisecond for most grammars. With Earley, the default, the
 grammar is still loaded while your program runs.
 
-With CLR and LALR, the macro also writes Rust code that finds the tokens, so parsing is faster than without the macro: a 1 MB
-JSON text takes about a quarter less time, and a third less with `parse_with`. The results are the same.
+With CLR and LALR, the macro also writes Rust code that finds the tokens, so parsing is faster than without the macro. With
+`keep_all_tokens = false`, a 1 MB JSON text takes about a quarter less time, and a third less with `parse_with`. If all
+tokens are kept, more of the time goes into the tree and the gain is smaller. The results are the same.
 
 With `actions = SumActions`, the macro also generates a trait with a method for every rule. `Sum::parse_with` calls these
 methods to turn a text directly into your own values, and the compiler tells you if one is missing or misspelled. The
 [documentation of the macro](https://docs.rs/swiftlet-macros) has an example.
+
+There are complete programs in the examples folders. Run them with `cargo run -p swiftlet-macros --example <name>`, or
+`-p swiftlet` for the last two:
+
+| Example | Shows |
+|---|---|
+| [`checked_grammar`](crates/swiftlet-macros/examples/checked_grammar.rs) | a grammar that is checked while the program compiles |
+| [`typed_actions`](crates/swiftlet-macros/examples/typed_actions.rs) | a method for every rule |
+| [`compiled_parser`](crates/swiftlet-macros/examples/compiled_parser.rs) | how much time the tables and the lexer in the program save |
+| [`parse_with_actions`](crates/swiftlet/examples/parse_with_actions.rs) | your own values without a tree, and without the macro |
+| [`node_names`](crates/swiftlet/examples/node_names.rs) | which nodes a tree can have |
 
 ## JavaScript
 To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swiftlet-js/README.md).
