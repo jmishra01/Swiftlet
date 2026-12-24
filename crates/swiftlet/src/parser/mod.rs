@@ -10,6 +10,7 @@ mod earley_chart;
 pub mod lalr;
 mod lr;
 mod lr_table;
+mod memory;
 mod utils;
 
 /// Common interface implemented by concrete parser backends.

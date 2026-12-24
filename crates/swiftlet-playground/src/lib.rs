@@ -123,6 +123,7 @@ fn run(
             Ambiguity::Resolve
         },
         debug: false,
+        max_memory: None,
     };
     let offsets = utf16_offsets(text);
     let ast = Swiftlet::from_str(grammar)

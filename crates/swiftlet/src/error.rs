@@ -71,6 +71,12 @@ Expected {}\n{}\n{caret}",
     },
     #[error("Didn't find any rule for word: \"{0}\" in the given grammar.")]
     RuleNotFound(String),
+    /// The parse was stopped by [`ParserConfig::max_memory`](crate::ParserConfig::max_memory).
+    #[error(
+        "Parsing needs more memory than the limit of {limit} bytes. \
+The text is too long, or the grammar allows too many ways to read it."
+    )]
+    MemoryLimit { limit: usize },
 }
 
 /// Public crate-level error type returned by Swiftlet APIs.

@@ -221,6 +221,7 @@ fn earley_explicit_ambiguity_returns_ambiguity_tree() {
         ambiguity: Ambiguity::Explicit,
         start: "start".to_string(),
         debug: false,
+        ..ParserConfig::default()
     });
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     let result = swiftlet.parser(config).parse("1 + 2 + 3");
@@ -348,6 +349,7 @@ fn earley_explicit_ambiguity_produces_ambiguity_node_for_ambiguous_input() {
         ambiguity: Ambiguity::Explicit,
         start: "start".to_string(),
         debug: false,
+        ..ParserConfig::default()
     });
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     // "1 + 2 + 3" is genuinely ambiguous: (1+2)+3 or 1+(2+3)
@@ -378,6 +380,7 @@ fn earley_explicit_ambiguity_with_expandable_rule() {
         ambiguity: Ambiguity::Explicit,
         start: "start".to_string(),
         debug: false,
+        ..ParserConfig::default()
     });
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     let result = swiftlet.parser(config).parse("1 + 2 + 3");

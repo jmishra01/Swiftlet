@@ -127,6 +127,7 @@ parser = Swiftlet(
     algorithm="earley",
     ambiguity="resolve",
     debug=False,
+    max_memory=None,
 )
 ```
 
@@ -150,6 +151,7 @@ print(tree.get_children()[0].get_children()[0].get_word())
 
 - `algorithm` accepts `earley`, `clr` or `lalr`.
 - `ambiguity` accepts `resolve` or `explicit`.
+- `max_memory` is about how many bytes one parse may use, such as `512 * 1024 * 1024`. A parse that needs more raises `ValueError`. Set it if you do not trust the text or the grammar: with `ambiguity="explicit"`, a short text can have billions of trees. It covers the parser and its tree, but not the Python objects made from it.
 - `parse()` returns a `Tree` on success and raises `ValueError` or `RuntimeError` on failure.
 
 **Coming from Lark?** The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your code.
