@@ -55,12 +55,14 @@ fn build_parser_config(
     algorithm: &str,
     ambiguity: &str,
     debug: bool,
+    max_memory: Option<usize>,
 ) -> PyResult<Arc<ParserConfig>> {
     Ok(Arc::new(ParserConfig {
         start: start.to_string(),
         algorithm: parse_algorithm(algorithm)?,
         ambiguity: parse_ambiguity(ambiguity)?,
         debug,
+        max_memory,
     }))
 }
 
@@ -73,8 +75,9 @@ fn build_parser(
     algorithm: &str,
     ambiguity: &str,
     debug: bool,
+    max_memory: Option<usize>,
 ) -> PyResult<RustParser> {
-    let config = build_parser_config(start, algorithm, ambiguity, debug)?;
+    let config = build_parser_config(start, algorithm, ambiguity, debug, max_memory)?;
     let parser = catch_unwind(|| make(config))
         .map_err(|p| PyRuntimeError::new_err(panic_payload_to_string(p)))?
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
@@ -753,6 +756,8 @@ enum ParseErr {
 ///                       fewer grammars).
 ///     ambiguity (str):  ``"resolve"`` (default) or ``"explicit"``.
 ///     debug (bool):     Print internal parse tables (default: ``False``).
+///     max_memory (int): About how many bytes one parse may use. A parse that
+///                       needs more raises ``ValueError`` (default: no limit).
 #[pyclass(frozen, module = "swiftlet._core")]
 pub struct Swiftlet {
     inner: Arc<Mutex<RustParser>>,
@@ -761,7 +766,7 @@ pub struct Swiftlet {
 #[pymethods]
 impl Swiftlet {
     #[new]
-    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
+    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None))]
     fn new(
         py: Python<'_>,
         grammar: &str,
@@ -769,6 +774,7 @@ impl Swiftlet {
         algorithm: &str,
         ambiguity: &str,
         debug: bool,
+        max_memory: Option<usize>,
     ) -> PyResult<Self> {
         let grammar = grammar.to_string();
         let parser = build_parser(
@@ -778,6 +784,7 @@ impl Swiftlet {
             algorithm,
             ambiguity,
             debug,
+            max_memory,
         )?;
         Ok(Self {
             inner: Arc::new(Mutex::new(parser)),
@@ -785,7 +792,7 @@ impl Swiftlet {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false))]
+    #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None))]
     /// Constructs a parser from a grammar file path.
     fn from_file(
         py: Python<'_>,
@@ -794,6 +801,7 @@ impl Swiftlet {
         algorithm: &str,
         ambiguity: &str,
         debug: bool,
+        max_memory: Option<usize>,
     ) -> PyResult<Self> {
         let file = file.to_string();
         let parser = build_parser(
@@ -803,6 +811,7 @@ impl Swiftlet {
             algorithm,
             ambiguity,
             debug,
+            max_memory,
         )?;
         Ok(Self {
             inner: Arc::new(Mutex::new(parser)),

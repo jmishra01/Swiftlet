@@ -94,6 +94,13 @@ pub struct ParserConfig {
     pub algorithm: Algorithm,
     pub ambiguity: Ambiguity,
     pub debug: bool,
+    /// About how many bytes one call to [`Parser::parse`] may use, or `None` for no limit.
+    ///
+    /// A parse that needs more fails with [`MemoryLimit`](error::ParseError::MemoryLimit). Set
+    /// this if you do not trust the text or the grammar: with [`Ambiguity::Explicit`], a text of
+    /// 40 characters can have billions of trees. This is an estimate of the parser's own data and
+    /// of the tree, so leave some room. It does not limit the time that a parse takes.
+    pub max_memory: Option<usize>,
 }
 
 impl Default for ParserConfig {
@@ -103,6 +110,7 @@ impl Default for ParserConfig {
             algorithm: Algorithm::Earley,
             ambiguity: Ambiguity::Resolve,
             debug: false,
+            max_memory: None,
         }
     }
 }
@@ -111,8 +119,8 @@ impl Display for ParserConfig {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {} }}",
-            self.start, self.algorithm, self.ambiguity, self.debug
+            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {}, max_memory: {:?} }}",
+            self.start, self.algorithm, self.ambiguity, self.debug, self.max_memory
         )
     }
 }

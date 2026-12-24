@@ -50,3 +50,11 @@ class ErrorTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Failed to read grammar file"):
             Swiftlet.from_file(str(missing_path), algorithm="clr")
+
+    def test_max_memory_stops_a_parse(self) -> None:
+        grammar = 'start: e\ne: e "-" e | "1"'
+        parser = Swiftlet(grammar, ambiguity="explicit", max_memory=2**24)
+
+        with self.assertRaisesRegex(ValueError, "limit of 16777216 bytes"):
+            parser.parse("-".join("1" * 20))
+        self.assertEqual(len(parser.parse("1-1-1").get_children()), 2)
