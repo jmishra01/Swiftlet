@@ -1,6 +1,7 @@
 //! Regression tests for grammar and parser bugs, many first reported against Python's Lark.
 //! Every case runs on every backend unless it is about one of them.
 
+use std::sync::Arc;
 use swiftlet::ast::Ast;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
@@ -736,6 +737,27 @@ fn hidden_rules_are_inlined_in_order() {
     );
 }
 
+/// The nodes of a hidden rule go to the rule that uses it, but no rule uses the start rule.
+#[test]
+fn lr_keeps_a_hidden_start_rule() {
+    for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+        let parser = Swiftlet::from_str("_start: _E x*\nx: A\n_E: \"e\"\nA: \"a\"")
+            .unwrap()
+            .parser(Arc::new(ParserConfig {
+                start: "_start".to_string(),
+                algorithm,
+                ..ParserConfig::default()
+            }));
+        for (text, expected) in [
+            ("e", "_start()"),
+            ("ea", "_start(x(a))"),
+            ("eaa", "_start(x(a) x(a))"),
+        ] {
+            assert_eq!(show(&parser.parse(text).unwrap()), expected);
+        }
+    }
+}
+
 /// Takes minutes if every item copies the ones before it.
 #[test]
 fn long_repetitions_take_linear_time() {
@@ -783,4 +805,33 @@ fn earley_handles_columns_of_any_size() {
             );
         }
     }
+}
+
+/// LR parsers keep the terminals that can match in groups of 64.
+#[test]
+fn many_terminals_can_be_expected_at_once() {
+    let words: Vec<String> = (0..150).map(|i| format!("k{i}")).collect();
+    let grammar = format!(
+        "start: (WORD | {})*\nWORD: /[a-z]+/\n%import WS\n%ignore WS",
+        words
+            .iter()
+            .map(|word| format!("{word:?}"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    let text = format!("{} abc", words.join(" "));
+    accepts(&grammar, &[(&text, &format!("start({text})"))]);
+    rejects(&grammar, &["k150 k", "-"]);
+}
+
+/// Ignoring case, one character can match others that take more bytes.
+#[test]
+fn one_character_strings_can_match_several_bytes() {
+    accepts(
+        "start: (\"k\"i | \"é\"i | \"x\")+",
+        &[
+            ("kK\u{212A}x", "start(k K \u{212A} x)"),
+            ("éÉx", "start(é É x)"),
+        ],
+    );
 }

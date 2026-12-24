@@ -6,7 +6,7 @@ use crate::lexer::{TokenMatch, TokenProbe};
 use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
 use crate::{
     ParserConfig,
-    ast::{ALIAS_SEPARATOR, Ast, drop_all},
+    ast::{ALIAS_SEPARATOR, Ast, drop_all, is_hidden_name},
     grammar::{Rule, RuleMeta},
     lexer::{Pattern, Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
@@ -112,7 +112,6 @@ fn apply_precedence(grammar: &GrammarRules, rules: &[Arc<Rule>], action: &mut Ac
 /// Runs an LR automaton described by ACTION and GOTO tables. State 0 is the initial state.
 pub(crate) struct LrParser {
     parser_frontend: Arc<GrammarRuntime>,
-    #[allow(dead_code)]
     parser_conf: Arc<ParserConfig>,
     rules: Vec<Arc<Rule>>,
     table: LrTable,
@@ -281,44 +280,36 @@ impl LrParser {
     fn reduce_action(
         &self,
         pos: usize,
-        stack_states: &mut Vec<usize>,
-        stack_symbols: &mut Vec<Ast>,
-    ) -> Result<bool, SwiftletError> {
-        let rule = self.rules.get(pos).unwrap();
+        stack: &mut Vec<StackEntry>,
+        nodes: &mut Vec<Ast>,
+    ) -> Result<(), SwiftletError> {
+        let rule = &self.rules[pos];
 
-        let count = rule.expansion.len();
-        stack_states.truncate(stack_states.len() - count);
-        let mut children = Vec::new();
-        for ast in stack_symbols.drain(stack_symbols.len() - count..) {
-            if ast.is_suppressed() {
-                match ast {
-                    // A repetition starts with everything it has matched so far. Copying that
-                    // for every item would take quadratic time.
-                    Ast::Tree(_, child) if children.is_empty() => children = child,
-                    Ast::Tree(_, child) => children.extend(child),
-                    Ast::Token(_) => continue,
-                }
-            } else {
-                children.push(ast);
-            }
+        let below = stack.len() - rule.expansion.len();
+        let first_node = stack
+            .get(below)
+            .map_or(nodes.len(), |entry| entry.first_node);
+        stack.truncate(below);
+
+        // The nodes of a hidden rule, and the only node of an expanded or aliased one, already
+        // are where the rule that uses them looks for its children.
+        let children = &nodes[first_node..];
+        let is_inlined = is_hidden_name(rule.origin.as_str())
+            || (rule.rule_option.is_expand() && children.len() == 1)
+            || seq_in_rule_alias(rule, children);
+        if !is_inlined {
+            let children = nodes.drain(first_node..).collect();
+            nodes.push(Ast::Tree(rule.origin.get_value(), children));
         }
 
-        if (rule.rule_option.is_expand() && children.len() == 1)
-            || seq_in_rule_alias(rule, &children)
+        if let Some(entry) = stack.last()
+            && let Some(state) = self.table.goto(entry.state, pos)
         {
-            stack_symbols.push(children.pop().unwrap());
+            stack.push(StackEntry { state, first_node });
+            Ok(())
         } else {
-            stack_symbols.push(Ast::Tree(rule.origin.get_value(), children));
+            Err(ParseError::Transition(rule.origin.as_str().to_string()).into())
         }
-
-        if let Some(index) = stack_states.last()
-            && let Some(goto_state) = self.table.goto(*index, pos)
-        {
-            stack_states.push(goto_state);
-        } else {
-            return Err(ParseError::Transition(rule.origin.as_str().to_string()).into());
-        }
-        Ok(true)
     }
 
     /// Scans for the next token in `state` by probing all terminals expected there,
@@ -329,41 +320,47 @@ impl LrParser {
     /// ignored text, then the longest; the order of the list breaks ties.
     /// A zero-width match is only used when no other terminal matches and the input cannot end.
     ///
-    /// The terminal list is pre-sorted at construction time so no allocation occurs here.
+    /// The terminal list is pre-sorted at construction time so no allocation occurs here. Only
+    /// terminals that can start with the next character are probed.
     fn get_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
-        let terminals = self.table.expected(state);
-
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
             println!();
             println!("state: {}", state);
             println!("terminal_def: ");
-            for (_, def) in terminals {
+            for (_, def) in self.table.expected(state) {
                 println!("\t{:?}", def);
             }
         }
 
         // Only the winner becomes a token.
         let mut empty_match = None;
-        let mut best: Option<(usize, TokenProbe)> = None;
-        for (terminal, def) in terminals {
-            if best
-                .as_ref()
-                .is_some_and(|(_, found)| found.priority > def.priority)
-            {
-                break;
-            }
-            if let Some(probe) = tokenizer.probe(def) {
-                if probe.is_empty() {
-                    empty_match.get_or_insert((*terminal, probe));
-                    continue;
+        let can_start = |byte| self.table.expects(state, byte);
+        let only_terminal = |byte| self.table.only_expected(state, byte);
+        // With a single candidate there is nothing to compare.
+        let mut best = tokenizer.probe_only(can_start, only_terminal);
+        if best.is_none() {
+            tokenizer.look_ahead(|ahead| {
+                for (terminal, def) in self.table.expected_next(state, ahead) {
+                    if best
+                        .as_ref()
+                        .is_some_and(|(_, found)| found.priority > def.priority)
+                    {
+                        break;
+                    }
+                    if let Some(probe) = ahead.probe(def) {
+                        if probe.is_empty() {
+                            empty_match.get_or_insert((*terminal, probe));
+                            continue;
+                        }
+                        if best.as_ref().is_none_or(|(_, found)| {
+                            (found.start, probe.next_start) > (probe.start, found.next_start)
+                        }) {
+                            best = Some((*terminal, probe));
+                        }
+                    }
                 }
-                if best.as_ref().is_none_or(|(_, found)| {
-                    (found.start, probe.next_start) > (probe.start, found.next_start)
-                }) {
-                    best = Some((*terminal, probe));
-                }
-            }
+            });
         }
         if let Some((terminal, probe)) = best {
             let lookahead = self.lookahead(tokenizer, terminal, &probe);
@@ -447,6 +444,16 @@ impl ParserBackend for LrParser {
         }
         result
     }
+}
+
+/// An entry of the parser stack: a state, and the symbol that led to it.
+///
+/// The nodes of all symbols are in one list, so that a symbol can stand for any number of them
+/// without a list of its own.
+struct StackEntry {
+    state: usize,
+    /// Index of the symbol's first node. Its nodes end where those of the next symbol start.
+    first_node: usize,
 }
 
 /// The next token, with the number of its terminal in the table.
@@ -647,14 +654,17 @@ impl LrParser {
         tokenizer: &mut Tokenizer,
         mut next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
     ) -> Result<Ast, SwiftletError> {
-        let mut stack_states = vec![0usize];
-        let mut stack_symbols = Vec::new();
+        let mut stack = vec![StackEntry {
+            state: 0,
+            first_node: 0,
+        }];
+        let mut nodes = Vec::new();
         let mut lookahead = next_token(tokenizer, 0);
         let mut reductions = 0;
         let mut max_reductions = MAX_REDUCTIONS;
 
         loop {
-            let state = *stack_states.last().unwrap();
+            let state = stack.last().unwrap().state;
             // A rule that keeps matching nothing counts as an error.
             let action = if reductions <= max_reductions {
                 self.table.action(state, lookahead.terminal)
@@ -670,15 +680,21 @@ impl LrParser {
                 Cell::Accept => break,
                 Cell::Shift(next) => {
                     let next = next as usize;
-                    stack_states.push(next);
-                    stack_symbols.push(Ast::Token(lookahead.found.token));
+                    stack.push(StackEntry {
+                        state: next,
+                        first_node: nodes.len(),
+                    });
+                    let token = lookahead.found.token;
+                    if !token.terminal_is_hidden {
+                        nodes.push(Ast::Token(token));
+                    }
                     reductions = 0;
-                    max_reductions = MAX_REDUCTIONS + stack_states.len() * self.rules.len();
+                    max_reductions = MAX_REDUCTIONS + stack.len() * self.rules.len();
                     lookahead = next_token(tokenizer, next);
                 }
                 Cell::Reduce(rule) => {
                     reductions += 1;
-                    self.reduce_action(rule as usize, &mut stack_states, &mut stack_symbols)?;
+                    self.reduce_action(rule as usize, &mut stack, &mut nodes)?;
                 }
                 Cell::Conflict => {
                     let actions = self.table.conflict(state, lookahead.terminal);
@@ -696,7 +712,7 @@ impl LrParser {
                     let text = tokenizer.get_text().to_string();
                     let caret = tokenizer.caret();
                     // The nodes built so far may be deeply nested.
-                    drop_all(std::mem::take(&mut stack_symbols));
+                    drop_all(std::mem::take(&mut nodes));
                     return Err(ParseError::FailedToParse {
                         location,
                         line,
@@ -709,7 +725,11 @@ impl LrParser {
                 }
             }
         }
-        if let Some(ast) = stack_symbols.pop() {
+        // A hidden start rule has no rule above it to take its nodes.
+        if is_hidden_name(&self.parser_conf.start) {
+            return Ok(Ast::Tree(self.parser_conf.start.clone(), nodes));
+        }
+        if let Some(ast) = nodes.pop() {
             return Ok(ast);
         }
         let (line, column) = tokenizer.get_line_column();

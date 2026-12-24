@@ -2,7 +2,7 @@
 //! looking up an entry is indexing into an array.
 
 use crate::grammar::Rule;
-use crate::lexer::{LexerConf, Symbol, TerminalDef};
+use crate::lexer::{LexerConf, LookAhead, OnlyTerminal, Symbol, TerminalDef};
 use crate::parser::lr::{Action, GoTo, ParseAction, get_last_symbol, unexpected_symbol};
 use indexmap::IndexSet;
 use rustc_hash::FxHashMap;
@@ -30,6 +30,100 @@ pub(crate) enum Cell {
     Conflict,
 }
 
+/// Entry of the table behind [`OnlyTerminal`].
+#[derive(Clone, Copy)]
+enum Only {
+    /// No terminal, or several.
+    None,
+    Byte(u32),
+    /// Index into the expected terminals.
+    Other(u32),
+}
+
+/// The terminals to look for in a state, in matching order.
+struct Expected {
+    terminals: Vec<(usize, Arc<TerminalDef>)>,
+    /// One row for each byte that the text can continue with, and one for the end of the text.
+    /// The bits of a row tell which terminals can match there.
+    rows: Vec<u64>,
+    /// The terminal for each byte that only one terminal can start with.
+    only: Box<[Only; 256]>,
+}
+
+impl Expected {
+    const ROWS: usize = 257;
+
+    fn new(terminals: Vec<(usize, Arc<TerminalDef>)>) -> Self {
+        let words = terminals.len().div_ceil(64);
+        let mut rows = vec![0_u64; Self::ROWS * words];
+        for (index, (_, def)) in terminals.iter().enumerate() {
+            for row in 0..Self::ROWS {
+                if def.can_start_with(u8::try_from(row).ok()) {
+                    rows[row * words + index / 64] |= 1 << (index % 64);
+                }
+            }
+        }
+        let mut only = Box::new([Only::None; 256]);
+        for (row, only) in only.iter_mut().enumerate() {
+            let mut matching = rows[row * words..(row + 1) * words]
+                .iter()
+                .enumerate()
+                .filter(|(_, bits)| **bits != 0);
+            if let (Some((word, bits)), None) = (matching.next(), matching.next())
+                && bits.is_power_of_two()
+            {
+                let index = word as u32 * 64 + bits.trailing_zeros();
+                let (id, def) = &terminals[index as usize];
+                *only = if def.is_plain_byte() {
+                    Only::Byte(*id as u32)
+                } else {
+                    Only::Other(index)
+                };
+            }
+        }
+        Self {
+            terminals,
+            rows,
+            only,
+        }
+    }
+
+    /// Returns whether any terminal can match where the text continues with `byte`.
+    fn has(&self, byte: Option<u8>) -> bool {
+        let words = self.terminals.len().div_ceil(64);
+        let row = byte.map_or(Self::ROWS - 1, usize::from) * words;
+        self.rows[row..row + words].iter().any(|bits| *bits != 0)
+    }
+
+    /// Returns the terminals that may match at the positions of `ahead`.
+    fn matching<'a>(
+        &'a self,
+        ahead: LookAhead<'a>,
+    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> {
+        let words = self.terminals.len().div_ceil(64);
+        let bits_of = move |word: usize| {
+            ahead.union_next_bytes(|byte| {
+                let row = byte.map_or(Self::ROWS - 1, usize::from);
+                self.rows[row * words + word]
+            })
+        };
+        let mut word = 0;
+        let mut bits = if words > 0 { bits_of(0) } else { 0 };
+        std::iter::from_fn(move || {
+            while bits == 0 {
+                word += 1;
+                if word >= words {
+                    return None;
+                }
+                bits = bits_of(word);
+            }
+            let index = word * 64 + bits.trailing_zeros() as usize;
+            bits &= bits - 1;
+            Some(&self.terminals[index])
+        })
+    }
+}
+
 pub(crate) struct LrTable {
     /// Terminals by number.
     terminals: Vec<Arc<Symbol>>,
@@ -43,9 +137,11 @@ pub(crate) struct LrTable {
     non_terminals: usize,
     /// Number of the non-terminal that each rule defines.
     origins: Vec<usize>,
-    /// Terminals expected in each state, sorted by priority, then literals before patterns, then
-    /// definition order.
-    expected: Vec<Vec<(usize, Arc<TerminalDef>)>>,
+    /// The different sets of expected terminals, sorted by priority, then literals before
+    /// patterns, then definition order.
+    expected: Vec<Expected>,
+    /// Index into `expected` for each state.
+    expected_in: Vec<usize>,
 }
 
 impl LrTable {
@@ -107,12 +203,21 @@ impl LrTable {
                 conflicts.insert((state, terminal), choices);
             }
         }
-        for terminals in &mut expected {
+        // Many states expect the same terminals.
+        let mut expected_ids: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
+        let mut expected_in = Vec::with_capacity(states);
+        let mut expected_sets = Vec::new();
+        for mut terminals in expected {
             terminals.sort_by(|(_, a): &(usize, Arc<TerminalDef>), (_, b)| {
                 b.priority
                     .cmp(&a.priority)
                     .then_with(|| a.tie_break().cmp(&b.tie_break()))
             });
+            let ids = terminals.iter().map(|(id, _)| *id).collect();
+            expected_in.push(*expected_ids.entry(ids).or_insert_with(|| {
+                expected_sets.push(Expected::new(terminals));
+                expected_sets.len() - 1
+            }));
         }
 
         Self {
@@ -122,7 +227,8 @@ impl LrTable {
             gotos,
             non_terminals,
             origins,
-            expected,
+            expected: expected_sets,
+            expected_in,
         }
     }
 
@@ -139,7 +245,35 @@ impl LrTable {
     /// Returns the terminals to look for in `state`, in matching order. There are none if the
     /// state only waits for a rule that can never be completed.
     pub(crate) fn expected(&self, state: usize) -> &[(usize, Arc<TerminalDef>)] {
-        &self.expected[state]
+        &self.expected[self.expected_in[state]].terminals
+    }
+
+    /// Returns whether a terminal expected in `state` can start with `byte`, or match at the end of
+    /// the text if it is `None`.
+    pub(crate) fn expects(&self, state: usize, byte: Option<u8>) -> bool {
+        self.expected[self.expected_in[state]].has(byte)
+    }
+
+    /// Returns the terminal expected in `state` that starts with `byte` if there is just one.
+    pub(crate) fn only_expected(&self, state: usize, byte: u8) -> Option<OnlyTerminal<'_>> {
+        let expected = &self.expected[self.expected_in[state]];
+        match expected.only[usize::from(byte)] {
+            Only::None => None,
+            Only::Byte(id) => Some(OnlyTerminal::Byte(id as usize)),
+            Only::Other(index) => {
+                let (id, def) = &expected.terminals[index as usize];
+                Some(OnlyTerminal::Other(*id, def))
+            }
+        }
+    }
+
+    /// Like `expected`, but leaves out terminals that cannot match what comes next.
+    pub(crate) fn expected_next<'a>(
+        &'a self,
+        state: usize,
+        ahead: LookAhead<'a>,
+    ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> {
+        self.expected[self.expected_in[state]].matching(ahead)
     }
 
     pub(crate) fn symbol(&self, terminal: usize) -> &Arc<Symbol> {

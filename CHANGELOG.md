@@ -1,5 +1,11 @@
 # Changelog
 
+### Unreleased
+
+### Performance
+- CLR and LALR hardly slow down with the number of keywords in a grammar, because they only try terminals that can start with the next character. In Rust, 5,000 tokens parse 2.5 times faster with 20 keywords, and 6 times faster with 150.
+- CLR and LALR allocate less memory for `*`, `+`, groups, `_rules` and `?rules`. All three algorithms match simple terminals, such as numbers, names and quoted strings, without a regex. Together with the change above, a 53 KB JSON text takes about half the time in Rust with CLR and LALR. Earley gains little.
+
 ### Rust: v0.6.0 & Python: v0.6.0 & npm: v0.6.0 - 2026-12-24
 
 Changes in `v0.5.0..v0.6.0`
