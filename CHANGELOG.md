@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.6.0 & Python: v0.6.0 & npm: v0.6.0 - 2026-12-24
+
+Changes in `v0.5.0..v0.6.0`
+
+This release adds operator precedence, stops keywords from splitting longer names, and makes parsing faster. Read **Changed** before you upgrade: some grammars now give different trees. Everything applies to Rust, Python and npm.
 
 ### Changed
 

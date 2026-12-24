@@ -23,8 +23,8 @@ python benchmarks/python/compare_lark.py
 - Lark is written in Python. Its optional `lark-cython` package makes it faster, and is not measured here.
 
 The numbers below were measured on 24 December 2026 on an Apple M1 Pro with macOS 27.3, Lark 1.3.1 and CPython 3.15.3.
-Other programs were running, so each time is the lowest of eight runs of the script with `--seconds 0.12`. Swiftlet was
-built from the `main` branch, which is newer than version 0.5.0: see [the published version](#the-published-version).
+Other programs were running, so each time is the lowest of eight runs of the script with `--seconds 0.12`. Swiftlet has
+the code of version 0.6.0. There are also numbers for [version 0.5.0](#version-050).
 
 #### LALR
 
@@ -68,7 +68,7 @@ built from the `main` branch, which is newer than version 0.5.0: see [the publis
 | SQL | parse 123 characters | 0.013 | 0.602 | 46.3x faster |
 | SQL | parse 4,058 characters | 0.361 | 23.046 | 63.8x faster |
 
-### The published version
+### Version 0.5.0
 
 The same comparison with the code of version 0.5.0, for the larger texts:
 
