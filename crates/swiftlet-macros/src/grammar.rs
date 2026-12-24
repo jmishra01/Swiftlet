@@ -1,5 +1,6 @@
 //! Reads, checks and expands the input of `grammar!`.
 
+use crate::lexer;
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::quote;
 use swiftlet::compiled;
@@ -174,14 +175,15 @@ impl Grammar {
 /// Name of the method for tokens in the generated trait.
 const TOKEN_METHOD: &str = "token";
 
-/// Returns the trait called `actions` with a method for each of `rules`, and the function of the
+/// Returns the trait called `actions` with a method for each rule that can have a node, and the function of the
 /// type called `name` that parses with it.
 fn expand_actions(
     visibility: &Visibility,
     name: &Ident,
     actions: &Ident,
-    rules: &[String],
+    parser: &Parser,
 ) -> Result<TokenStream> {
+    let rules = parser.node_names();
     let methods = rules
         .iter()
         .map(|rule| {
@@ -201,6 +203,33 @@ fn expand_actions(
             })
         })
         .collect::<Result<Vec<Ident>>>()?;
+    // The numbers of the rules behind each method.
+    let numbers = compiled::describe(parser).map(|description| {
+        let numbers = rules.iter().zip(&methods).filter_map(|(rule, method)| {
+            let names = description.rules.iter().enumerate();
+            let numbers: Vec<usize> = names
+                .filter(|(_, name)| *name == rule)
+                .map(|(number, _)| number)
+                .collect();
+            // A hidden start rule can also get a node as the root, which has no number.
+            (!numbers.is_empty())
+                .then(|| quote!(#(#numbers)|* => <A as #actions<'t>>::#method(self.0, children),))
+        });
+        quote! {
+            #[inline]
+            fn numbered_rule(
+                &mut self,
+                number: usize,
+                rule: &str,
+                children: ::swiftlet::actions::Children<'_, A::Value>,
+            ) -> ::std::result::Result<A::Value, A::Error> {
+                match number {
+                    #(#numbers)*
+                    _ => self.rule(rule, children),
+                }
+            }
+        }
+    });
     let rule_docs = rules
         .iter()
         .map(|rule| format!("Turns a `{rule}` into a value."));
@@ -267,6 +296,8 @@ fn expand_actions(
                             _ => ::std::unreachable!("no tree has a node for the rule `{rule}`"),
                         }
                     }
+
+                    #numbers
                 }
 
                 Self::parser().parse_with(text, &mut ByName(actions))
@@ -291,9 +322,16 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let create = match compiled::encode(&parser) {
         Some(tables) => {
             let tables = Literal::byte_string(&tables);
+            let lexer =
+                compiled::describe(&parser).and_then(|description| lexer::expand(&description));
+            let (lexer, function) = match lexer {
+                Some(code) => (code, quote!(::std::option::Option::Some(next_token))),
+                None => (TokenStream::new(), quote!(::std::option::Option::None)),
+            };
             quote! {
                 static TABLES: &[u8] = #tables;
-                ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config)
+                #lexer
+                ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function)
             }
         }
         // Earley has no tables that could be made in advance.
@@ -304,7 +342,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         },
     };
     let actions = match &options.actions {
-        Some(actions) => expand_actions(visibility, name, actions, &parser.node_names())?,
+        Some(actions) => expand_actions(visibility, name, actions, &parser)?,
         None => TokenStream::new(),
     };
     Ok(quote! {

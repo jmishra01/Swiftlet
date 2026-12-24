@@ -2,8 +2,9 @@
 //! build the ACTION and GOTO tables.
 
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
+use crate::compiled::{Found, Lexer};
 use crate::error::{ParseError, SwiftletError};
-use crate::lexer::TokenProbe;
+use crate::lexer::{TokenProbe, count_newlines};
 use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
 use crate::{
     ParserConfig,
@@ -243,8 +244,14 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
         rule: usize,
         children: Drain<Self::Node>,
     ) -> Result<Self::Node, Self::Error> {
-        self.actions
-            .rule(&parser.names[rule], Children::new(children))
+        let name = parser.names[rule].as_str();
+        let children = Children::new(children);
+        let value = if parser.is_generated {
+            self.actions.numbered_rule(rule, name, children)
+        } else {
+            self.actions.rule(name, children)
+        };
+        value
             .map(|value| Tagged {
                 value,
                 rule: Some(rule as u32),
@@ -292,6 +299,49 @@ pub(crate) struct LrParser {
     is_hidden: Vec<bool>,
     /// The name that the tree node of each rule ends up with.
     names: Vec<NodeName>,
+    shapes: Vec<Shape>,
+    /// Whether tokens can contain a line break, for each terminal of the table.
+    may_have_newlines: Vec<bool>,
+    /// Whether generated code knows the numbers of the rules.
+    is_generated: bool,
+    lexer: Option<Lexer>,
+}
+
+/// What reducing by a rule does, without having to look at the rule itself.
+#[derive(Clone, Copy)]
+struct Shape {
+    /// Number of symbols of the rule.
+    len: u32,
+    node: NodeKind,
+}
+
+/// When a rule gets a node of its own.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum NodeKind {
+    Never,
+    /// Unless there is a single child.
+    UnlessOne,
+    /// Unless the only child is the node of an alias.
+    UnlessAlias,
+    Always,
+}
+
+impl Shape {
+    fn new(rule: &Rule) -> Self {
+        let meta = &rule.rule_option;
+        Self {
+            len: rule.expansion.len() as u32,
+            node: if is_hidden_name(rule.origin.as_str()) {
+                NodeKind::Never
+            } else if meta.is_expand() {
+                NodeKind::UnlessOne
+            } else if meta.alias_rule().is_some_and(|aliases| !aliases.is_empty()) {
+                NodeKind::UnlessAlias
+            } else {
+                NodeKind::Always
+            },
+        }
+    }
 }
 
 impl LrParser {
@@ -353,14 +403,41 @@ impl LrParser {
             })
             .collect();
 
+        let may_have_newlines = table
+            .terminals()
+            .iter()
+            .map(|symbol| {
+                lexer
+                    .get_terminal_def(symbol)
+                    .is_some_and(|def| def.may_have_newlines())
+            })
+            .collect();
+
         Self {
+            shapes: rules.iter().map(|rule| Shape::new(rule)).collect(),
             parser_frontend,
             parser_conf,
             rules,
             table,
             is_hidden,
             names,
+            may_have_newlines,
+            is_generated: false,
+            lexer: None,
         }
+    }
+
+    /// Marks a parser whose numbers of rules and terminals are known to generated code.
+    pub(crate) fn with_generated(self, lexer: Option<Lexer>) -> Self {
+        Self {
+            is_generated: true,
+            lexer,
+            ..self
+        }
+    }
+
+    pub(crate) fn names(&self) -> &[NodeName] {
+        &self.names
     }
 
     pub(crate) fn rules(&self) -> &[Arc<Rule>] {
@@ -536,37 +613,40 @@ impl LrParser {
         memory: &Memory,
         builder: &mut B,
     ) -> Result<(), B::Error> {
-        let rule = &self.rules[pos];
-
-        let below = stack.len() - rule.expansion.len();
+        let shape = self.shapes[pos];
+        let below = stack.len() - shape.len as usize;
         let first_node = stack
             .get(below)
             .map_or(nodes.len(), |entry| entry.first_node);
-        stack.truncate(below);
 
         // The nodes of a hidden rule, and the only node of an expanded or aliased one, already
         // are where the rule that uses them looks for its children.
         let children = &nodes[first_node..];
-        let is_inlined = is_hidden_name(rule.origin.as_str())
-            || (rule.rule_option.is_expand() && children.len() == 1)
-            || builder.is_alias(self, rule, children);
+        let is_inlined = match shape.node {
+            NodeKind::Never => true,
+            NodeKind::UnlessOne => children.len() == 1,
+            NodeKind::UnlessAlias => builder.is_alias(self, &self.rules[pos], children),
+            NodeKind::Always => false,
+        };
         if !is_inlined {
             let node = builder.rule(self, pos, nodes.drain(first_node..))?;
             nodes.push(node);
             memory.add(B::RULE_BYTES)?;
         }
 
-        if let Some(entry) = stack.last()
-            && let Some(state) = self.table.goto(entry.state, pos)
-        {
-            stack.push(StackEntry { state, first_node });
-            Ok(())
+        // The entry at the bottom is never part of a rule.
+        let Some(state) = self.table.goto(stack[below - 1].state, pos) else {
+            let name = self.rules[pos].origin.get_value();
+            return Err(SwiftletError::from(ParseError::Transition(name)).into());
+        };
+        if shape.len == 1 {
+            // Just one symbol takes the place of another.
+            stack[below].state = state;
         } else {
-            Err(
-                SwiftletError::from(ParseError::Transition(rule.origin.as_str().to_string()))
-                    .into(),
-            )
+            stack.truncate(below);
+            stack.push(StackEntry { state, first_node });
         }
+        Ok(())
     }
 
     /// Scans for the next token in `state` by probing all terminals expected there,
@@ -579,8 +659,53 @@ impl LrParser {
     ///
     /// The terminal list is pre-sorted at construction time so no allocation occurs here. Only
     /// terminals that can start with the next character are probed.
+    #[inline]
     fn get_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
+        if let Some(lexer) = self.lexer
+            && let Some(lookahead) = self.generated_lookahead(lexer, tokenizer, state)
+        {
+            return lookahead;
+        }
         self.next_token::<false>(tokenizer, state)
+    }
+
+    /// Lets generated code look for the next token. It finds the same one as `next_token`, or none.
+    #[inline]
+    fn generated_lookahead(
+        &self,
+        lexer: Lexer,
+        tokenizer: &mut Tokenizer,
+        state: usize,
+    ) -> Option<Lookahead> {
+        let (from, line) = tokenizer.position();
+        let text = tokenizer.get_text();
+        let Found {
+            terminal,
+            start,
+            end,
+        } = lexer(self.table.expected_set(state), text, from)?;
+        let line = if from == start {
+            line
+        } else {
+            line + count_newlines(&text[from..start])
+        };
+        let next_line = if self.may_have_newlines[terminal] {
+            line + count_newlines(&text[start..end])
+        } else {
+            line
+        };
+        tokenizer.commit_position(end, next_line);
+        Some(Lookahead {
+            terminal,
+            probe: TokenProbe {
+                start,
+                line,
+                next_start: end,
+                next_line,
+                // There is no other match to compare it with.
+                priority: 0,
+            },
+        })
     }
 
     /// Does the work of `get_lookahead`. With `UNIQUE`, it returns the sentinel that fails the

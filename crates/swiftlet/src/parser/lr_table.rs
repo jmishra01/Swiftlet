@@ -317,6 +317,16 @@ impl LrTable {
         (next != NO_STATE).then_some(next as usize)
     }
 
+    /// Returns the different sets of expected terminals, each in matching order.
+    pub(crate) fn expected_sets(&self) -> impl Iterator<Item = &[(usize, Arc<TerminalDef>)]> {
+        self.expected.iter().map(|set| set.terminals.as_slice())
+    }
+
+    /// Returns the number of the set of terminals that are expected in `state`.
+    pub(crate) fn expected_set(&self, state: usize) -> usize {
+        self.expected_in[state]
+    }
+
     /// Returns the terminals to look for in `state`, in matching order. There are none if the
     /// state only waits for a rule that can never be completed.
     pub(crate) fn expected(&self, state: usize) -> &[(usize, Arc<TerminalDef>)] {

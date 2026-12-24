@@ -66,6 +66,19 @@ pub trait Actions<'t> {
         rule: &str,
         children: Children<'_, Self::Value>,
     ) -> Result<Self::Value, Self::Error>;
+
+    /// Like `rule`, but also gets the number of the rule, which is faster to compare. Only code
+    /// that `grammar!` generates knows these numbers.
+    #[doc(hidden)]
+    #[inline]
+    fn numbered_rule(
+        &mut self,
+        _number: usize,
+        rule: &str,
+        children: Children<'_, Self::Value>,
+    ) -> Result<Self::Value, Self::Error> {
+        self.rule(rule, children)
+    }
 }
 
 /// The values of the children of a rule, from left to right.

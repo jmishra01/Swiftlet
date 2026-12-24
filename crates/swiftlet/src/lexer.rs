@@ -1,5 +1,5 @@
 use crate::ast::NodeName;
-use crate::compiled::{Reader, Writer};
+use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
@@ -382,6 +382,26 @@ impl TerminalDef {
         })
     }
 
+    /// Returns what the terminal matches, for code that is generated.
+    pub(crate) fn describe(&self) -> compiled::Pattern<'_> {
+        match &self.pattern {
+            Pattern::PatternStr(text) => compiled::Pattern::Text(text),
+            Pattern::PatternRegex(LazyRegex { source, flags, .. }) => compiled::Pattern::Regex {
+                source,
+                ignore_case: flags.i,
+                multi_line: flags.m,
+                dot_matches_new_line: flags.s,
+                unicode: flags.u,
+                verbose: flags.x,
+            },
+        }
+    }
+
+    /// Returns whether a match may contain a line break.
+    pub(crate) fn may_have_newlines(&self) -> bool {
+        self.has_newlines
+    }
+
     /// Writes all but the name.
     pub(crate) fn write(&self, writer: &mut Writer) {
         writer.text(&self.value);
@@ -639,7 +659,7 @@ impl TokenProbe {
 }
 
 /// Counts line breaks in `text`.
-fn count_newlines(text: &str) -> usize {
+pub(crate) fn count_newlines(text: &str) -> usize {
     text.bytes().filter(|byte| *byte == b'\n').count()
 }
 
