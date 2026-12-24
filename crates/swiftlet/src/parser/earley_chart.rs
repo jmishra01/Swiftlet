@@ -8,7 +8,7 @@ use crate::parser::memory::TOKEN;
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
 use std::ops::{Index, IndexMut};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Marks a missing item or entry.
 const NONE: u32 = u32::MAX;
@@ -43,48 +43,45 @@ pub(crate) struct DottedRules {
 /// Tells which places are live, given how the text goes on. An item at any other place waits for
 /// something that cannot start there. It never advances, and neither does any item that is only
 /// predicted because of it, so leaving them out changes nothing else.
-#[derive(Default)]
+///
+/// This is worked out for a byte when a text first goes on with it. Doing so for all bytes takes
+/// longer than parsing a short text.
 struct LivePlaces {
-    /// Row for each byte that the text can go on with, and for the end of the text.
-    row_of: Vec<u32>,
-    /// The different rows, with a bit for each place.
-    rows: Vec<u64>,
-    /// Length of a row.
-    words: usize,
+    /// A bit for each place, for each byte that the text can go on with and for the end of the
+    /// text.
+    rows: Box<[OnceLock<Arc<[u64]>>]>,
+    /// The rows so far by the terminals that can start. Most bytes can start the same terminals as
+    /// some other byte.
+    known: Mutex<FxHashMap<Vec<bool>, Arc<[u64]>>>,
 }
 
 impl LivePlaces {
-    fn new(rules: &DottedRules) -> Self {
-        let words = rules.steps.len().div_ceil(64);
-        let mut live = Self {
-            row_of: Vec::with_capacity(257),
-            rows: Vec::new(),
-            words,
-        };
-        // Most bytes can start the same terminals as some other byte.
-        let mut known: FxHashMap<Vec<bool>, u32> = FxHashMap::default();
-        for byte in 0..=256_u16 {
-            let byte = u8::try_from(byte).ok();
+    fn new() -> Self {
+        Self {
+            rows: (0..257).map(|_| OnceLock::new()).collect(),
+            known: Mutex::default(),
+        }
+    }
+
+    /// Returns the live places if the text goes on with `byte`, or ends if it is `None`.
+    fn get(&self, rules: &DottedRules, byte: Option<u8>) -> &[u64] {
+        self.rows[byte.map_or(256, usize::from)].get_or_init(|| {
             let can_start = |(_, def): &(_, Option<Arc<TerminalDef>>)| {
                 def.as_ref().is_some_and(|def| def.can_start_with(byte))
             };
             let terminals: Vec<bool> = rules.terminals.iter().map(can_start).collect();
-            let row = match known.get(&terminals) {
-                Some(row) => *row,
-                None => {
-                    let row = to_id(known.len());
-                    live.rows.extend(Self::row(rules, &terminals, words));
-                    known.insert(terminals, row);
-                    row
-                }
-            };
-            live.row_of.push(row);
-        }
-        live
+            let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(row) = known.get(&terminals) {
+                return row.clone();
+            }
+            let row: Arc<[u64]> = Self::row(rules, &terminals).into();
+            known.insert(terminals, row.clone());
+            row
+        })
     }
 
     /// Marks the live places if just the marked `terminals` can come next.
-    fn row(rules: &DottedRules, terminals: &[bool], words: usize) -> Vec<u64> {
+    fn row(rules: &DottedRules, terminals: &[bool]) -> Vec<u64> {
         // A non-terminal is live if a rule of it is live at its start. That includes empty rules,
         // but not rules that only get to a live symbol by skipping one that matches nothing:
         // such a symbol is live itself.
@@ -97,14 +94,15 @@ impl LivePlaces {
         let mut has_changed = true;
         while has_changed {
             has_changed = false;
-            for (id, starts) in rules.starts.iter().enumerate() {
+            // Most rules use rules with higher numbers, so this order needs few rounds.
+            for (id, starts) in rules.starts.iter().enumerate().rev() {
                 if !non_terminals[id] && starts.iter().any(|&at| is_live(at, &non_terminals)) {
                     non_terminals[id] = true;
                     has_changed = true;
                 }
             }
         }
-        let mut row = vec![0; words];
+        let mut row = vec![0; rules.words()];
         for place in 0..to_id(rules.steps.len()) {
             if is_live(place, &non_terminals) {
                 row[place as usize / 64] |= 1 << (place % 64);
@@ -127,7 +125,7 @@ impl DottedRules {
             rules: Vec::new(),
             starts: Vec::new(),
             terminals: Vec::new(),
-            live: LivePlaces::default(),
+            live: LivePlaces::new(),
         };
         let mut ids: FxHashMap<&'r Arc<Symbol>, Step> = FxHashMap::default();
         for rule in std::iter::once(root).chain(rules) {
@@ -149,7 +147,6 @@ impl DottedRules {
             dotted.rule_of.resize(dotted.steps.len(), id);
             dotted.rules.push(rule.clone());
         }
-        dotted.live = LivePlaces::new(&dotted);
         dotted
     }
 
@@ -174,6 +171,11 @@ impl DottedRules {
     /// Returns the number of places.
     pub(crate) fn len(&self) -> usize {
         self.steps.len()
+    }
+
+    /// Returns how many words hold a bit for each place.
+    fn words(&self) -> usize {
+        self.steps.len().div_ceil(64)
     }
 
     pub(crate) fn step(&self, place: u32) -> Step {
@@ -419,7 +421,7 @@ impl<'g> Chart<'g> {
             advanced: Vec::new(),
             index: FxHashMap::default(),
             skips_dead,
-            live: vec![u64::MAX; rules.live.words],
+            live: vec![u64::MAX; rules.words()],
             first_added: 0,
             leo_path: Vec::new(),
         };
@@ -437,15 +439,10 @@ impl<'g> Chart<'g> {
     pub(crate) fn look_ahead(&mut self, ahead: LookAhead) {
         self.first_added = self.end();
         if self.skips_dead {
-            let LivePlaces {
-                row_of,
-                rows,
-                words,
-            } = &self.rules.live;
+            let rules = self.rules;
             self.live.fill(0);
             for byte in ahead.next_bytes() {
-                let row = row_of[byte.map_or(256, usize::from)] as usize * words;
-                for (live, bits) in self.live.iter_mut().zip(&rows[row..row + words]) {
+                for (live, bits) in self.live.iter_mut().zip(rules.live.get(rules, byte)) {
                     *live |= bits;
                 }
             }
