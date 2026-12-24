@@ -69,6 +69,13 @@ impl CharClass {
         }
     }
 
+    /// Returns the only character of the class if it is a single one from ASCII.
+    fn as_byte(&self) -> Option<u8> {
+        let mut members = (0..=u8::MAX).filter(|byte| self.get(*byte) != Member::No);
+        let byte = members.next()?;
+        (byte.is_ascii() && members.next().is_none()).then_some(byte)
+    }
+
     fn get(&self, byte: u8) -> Member {
         self.0[usize::from(byte)]
     }
@@ -110,16 +117,6 @@ impl Part {
         }
     }
 
-    /// Returns the class to repeat if every run of its characters is a match.
-    fn as_run(&self) -> Option<&CharClass> {
-        match self.choices.as_slice() {
-            [choice] if choice.len() == 1 && self.min <= 1 && self.max == u32::MAX => {
-                choice.first()
-            }
-            _ => None,
-        }
-    }
-
     fn starts_apart_from(&self, other: &Self) -> bool {
         self.choices
             .iter()
@@ -128,22 +125,6 @@ impl Part {
 
     /// Matches as often as possible from `at` on. A `Match` holds the end offset.
     fn scan(&self, text: &[u8], mut at: usize) -> Scan {
-        if let Some(class) = self.as_run() {
-            let start = at;
-            while let Some(byte) = text.get(at) {
-                match class.get(*byte) {
-                    Member::Yes => at += 1,
-                    Member::No => break,
-                    Member::Unknown => return Scan::Unknown,
-                }
-            }
-            return if at == start && self.min > 0 {
-                Scan::NoMatch
-            } else {
-                Scan::Match(at)
-            };
-        }
-
         let mut count = 0;
         'repeat: while count < self.max
             && let Some(first) = text.get(at)
@@ -176,13 +157,74 @@ impl Part {
     }
 }
 
+/// A [`Part`] in the form that is fastest to match.
+#[derive(Clone, Debug)]
+enum Step {
+    /// One ASCII character.
+    Byte(u8),
+    /// As many characters of the class as possible.
+    Run {
+        class: CharClass,
+        can_be_empty: bool,
+    },
+    Part(Part),
+}
+
+impl Step {
+    fn new(part: Part) -> Self {
+        if let [choice] = part.choices.as_slice()
+            && let [class] = choice.as_slice()
+        {
+            if (part.min, part.max) == (1, 1)
+                && let Some(byte) = class.as_byte()
+            {
+                return Self::Byte(byte);
+            }
+            if part.min <= 1 && part.max == u32::MAX {
+                return Self::Run {
+                    class: class.clone(),
+                    can_be_empty: part.min == 0,
+                };
+            }
+        }
+        Self::Part(part)
+    }
+
+    /// Matches from `at` on. A `Match` holds the end offset.
+    #[inline]
+    fn scan(&self, text: &[u8], at: usize) -> Scan {
+        match self {
+            Self::Byte(byte) => match text.get(at) {
+                Some(next) if next == byte => Scan::Match(at + 1),
+                _ => Scan::NoMatch,
+            },
+            Self::Run {
+                class,
+                can_be_empty,
+            } => {
+                let rest = &text[at..];
+                let end = rest.iter().position(|byte| class.get(*byte) != Member::Yes);
+                let length = end.unwrap_or(rest.len());
+                if end.is_some_and(|end| class.get(rest[end]) == Member::Unknown) {
+                    Scan::Unknown
+                } else if length == 0 && !can_be_empty {
+                    Scan::NoMatch
+                } else {
+                    Scan::Match(at + length)
+                }
+            }
+            Self::Part(part) => part.scan(text, at),
+        }
+    }
+}
+
 /// A pattern made of [`Part`]s that follow each other.
 ///
 /// Every part takes as much as it can. A regex tries that first too, so if it leads to a match,
 /// the regex finds the same one.
 #[derive(Clone, Debug)]
 pub(crate) struct Scanner {
-    parts: Vec<Part>,
+    steps: Vec<Step>,
     /// Whether no match exists if taking as much as possible does not lead to one.
     is_exact: bool,
 }
@@ -213,7 +255,10 @@ impl Scanner {
                     .all(|next| part.starts_apart_from(next))
             }
         });
-        Some(Self { parts, is_exact })
+        Some(Self {
+            steps: parts.into_iter().map(Step::new).collect(),
+            is_exact,
+        })
     }
 
     fn add(hir: &Hir, parts: &mut Vec<Part>) -> Option<()> {
@@ -268,8 +313,8 @@ impl Scanner {
     /// Looks for the pattern at the start of `text`.
     pub(crate) fn scan(&self, text: &str) -> Scan {
         let mut at = 0;
-        for part in &self.parts {
-            match part.scan(text.as_bytes(), at) {
+        for step in &self.steps {
+            match step.scan(text.as_bytes(), at) {
                 Scan::Match(end) => at = end,
                 Scan::NoMatch if self.is_exact => return Scan::NoMatch,
                 _ => return Scan::Unknown,

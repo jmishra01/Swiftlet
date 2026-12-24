@@ -192,8 +192,29 @@ impl FirstBytes {
         }
     }
 
+    fn union(&self, other: &Self) -> Self {
+        Self(std::array::from_fn(|word| self.0[word] | other.0[word]))
+    }
+
     fn contains(&self, byte: u8) -> bool {
         self.0[usize::from(byte / 64)] & (1 << (byte % 64)) != 0
+    }
+}
+
+/// Returns whether a match of `hir` may contain a line break.
+fn may_contain_newline(hir: &Hir) -> bool {
+    match hir.kind() {
+        HirKind::Empty | HirKind::Look(_) => false,
+        HirKind::Literal(literal) => literal.0.contains(&b'\n'),
+        HirKind::Class(Class::Unicode(class)) => class
+            .iter()
+            .any(|range| (range.start()..=range.end()).contains(&'\n')),
+        HirKind::Class(Class::Bytes(class)) => class
+            .iter()
+            .any(|range| (range.start()..=range.end()).contains(&b'\n')),
+        HirKind::Repetition(repetition) => may_contain_newline(&repetition.sub),
+        HirKind::Capture(capture) => may_contain_newline(&capture.sub),
+        HirKind::Concat(hirs) | HirKind::Alternation(hirs) => hirs.iter().any(may_contain_newline),
     }
 }
 
@@ -216,6 +237,8 @@ pub struct TerminalDef {
     /// What a match can start with, to skip the pattern where it cannot match. `None` if
     /// that is unknown or the match may be empty.
     first_bytes: Option<FirstBytes>,
+    /// Whether a match may contain a line break. `true` if that is unknown.
+    has_newlines: bool,
     /// A faster way to match the regex, if it is simple enough.
     scanner: Option<Scanner>,
 }
@@ -242,6 +265,7 @@ impl TerminalDef {
             is_in_rule: false,
             order: 0,
             first_bytes: FirstBytes::of_literal(value),
+            has_newlines: value.contains('\n'),
             scanner: None,
         }
     }
@@ -307,6 +331,7 @@ impl TerminalDef {
             is_in_rule: false,
             order: 0,
             first_bytes: hir.as_ref().and_then(FirstBytes::of_regex),
+            has_newlines: hir.as_ref().is_none_or(may_contain_newline),
             scanner: hir.as_ref().and_then(Scanner::new),
         })
     }
@@ -324,10 +349,45 @@ impl TerminalDef {
         }
     }
 
+    /// Returns whether the terminal is a single byte other than a line break.
+    pub(crate) fn is_plain_byte(&self) -> bool {
+        matches!(&self.pattern, Pattern::PatternStr(text) if text.len() == 1 && text != "\n")
+    }
+
+    /// Describes a match of `length` bytes at `start`.
+    #[inline]
+    fn probe_of(&self, text: &str, start: usize, length: usize, line: usize) -> TokenProbe {
+        let next_start = start + length;
+        let newlines = if self.has_newlines {
+            count_newlines(&text[start..next_start])
+        } else {
+            0
+        };
+        TokenProbe {
+            start,
+            line,
+            next_start,
+            next_line: line + newlines,
+            priority: self.priority,
+        }
+    }
+
     /// Attempts to match this terminal at the beginning of `text`.
     fn capture(&self, text: &str) -> Option<(usize, usize)> {
         if !self.can_start_with(text.as_bytes().first().copied()) {
             return None;
+        }
+        self.capture_rest(text)
+    }
+
+    /// Like `capture`, for a text whose first byte `can_start_with` has accepted.
+    #[inline]
+    fn capture_rest(&self, text: &str) -> Option<(usize, usize)> {
+        if let Pattern::PatternStr(literal) = &self.pattern
+            && literal.len() == 1
+        {
+            // Its only byte has just been compared.
+            return Some((1, 1));
         }
         match self.scanner.as_ref().map(|scanner| scanner.scan(text)) {
             Some(Scan::Match(length)) => Some((length, length)),
@@ -485,6 +545,42 @@ fn is_wide(ch: char) -> bool {
         | 0x1F900..=0x1F9FF | 0x20000..=0x3FFFD)
 }
 
+/// The terminal to look for if just one can start with the next byte.
+#[derive(Clone, Copy)]
+pub(crate) enum OnlyTerminal<'a> {
+    /// The terminal with this number, which is that byte and nothing else.
+    Byte(usize),
+    Other(usize, &'a TerminalDef),
+}
+
+/// The text after the cursor of a [`Tokenizer`], where the next token is looked for.
+#[derive(Clone, Copy)]
+pub(crate) struct LookAhead<'a> {
+    text: &'a str,
+    /// `(offset, line)` of the cursor and of each position behind some ignored text.
+    positions: &'a [(usize, usize)],
+}
+
+impl LookAhead<'_> {
+    /// Finds the first position that `terminal` matches at.
+    #[inline]
+    pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
+        self.positions.iter().find_map(|&(start, line)| {
+            let (length, _) = terminal.capture(&self.text[start..])?;
+            Some(terminal.probe_of(self.text, start, length, line))
+        })
+    }
+
+    /// Combines, with `|`, what `f` returns for the next byte at each position, `None` at the end
+    /// of the text.
+    #[inline]
+    pub(crate) fn union_next_bytes(&self, f: impl Fn(Option<u8>) -> u64) -> u64 {
+        self.positions.iter().fold(0, |bits, (start, _)| {
+            bits | f(self.text.as_bytes().get(*start).copied())
+        })
+    }
+}
+
 /// Tokenizes input text using the configured terminal definitions.
 #[derive(Debug, Clone)]
 pub struct Tokenizer {
@@ -493,6 +589,8 @@ pub struct Tokenizer {
     line: usize,
     len: usize,
     ignore_terminals: Arc<[Arc<TerminalDef>]>,
+    /// The bytes that ignored text can start with. `None` if that is unknown.
+    ignored_bytes: Option<FirstBytes>,
     /// Memoized list of `(offset, line)` positions at which a terminal should be probed,
     /// starting from `self.start` and after greedily skipping leading ignored terminals.
     ///
@@ -511,6 +609,11 @@ impl Tokenizer {
     /// Creates a tokenizer from input text and ignored terminals.
     pub(crate) fn new(text: Arc<str>, ignore_terminals: Arc<[Arc<TerminalDef>]>) -> Self {
         let len = text.len();
+        let ignored_bytes = ignore_terminals
+            .iter()
+            .try_fold(FirstBytes::default(), |bytes, terminal| {
+                Some(bytes.union(terminal.first_bytes.as_ref()?))
+            });
 
         Self {
             text,
@@ -518,6 +621,7 @@ impl Tokenizer {
             line: 0usize,
             len,
             ignore_terminals,
+            ignored_bytes,
             skip_cache: RefCell::new(Vec::new()),
             empty_matches: 0,
         }
@@ -635,18 +739,48 @@ impl Tokenizer {
         loop {
             trajectory.push((start, line));
 
-            let rest = &self.text[start..];
-            let skipped = self
-                .ignore_terminals
-                .iter()
-                .filter_map(|term_def| term_def.capture(rest))
-                .map(|(end, _)| end)
-                .max()
-                .unwrap_or(0);
+            let skipped = self.ignored_at(start);
             if skipped == 0 {
                 break;
             }
-            line += count_newlines(&rest[..skipped]);
+            line += count_newlines(&self.text[start..start + skipped]);
+            start += skipped;
+        }
+    }
+
+    /// Returns the length of the longest ignored terminal at `start`, or 0 if there is none.
+    fn ignored_at(&self, start: usize) -> usize {
+        let rest = &self.text[start..];
+        self.ignore_terminals
+            .iter()
+            .filter_map(|term_def| term_def.capture(rest))
+            .map(|(end, _)| end)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Finds the only position that matters for terminals that start with the bytes that
+    /// `can_start` accepts. Returns `None` if there may be several.
+    #[inline]
+    fn only_position(&self, can_start: impl Fn(Option<u8>) -> bool) -> Option<(usize, usize)> {
+        let (mut start, mut line) = self.position();
+        loop {
+            let byte = self.text.as_bytes().get(start).copied();
+            let is_ignored = match &self.ignored_bytes {
+                Some(ignored) => byte.is_some_and(|byte| ignored.contains(byte)),
+                None => true,
+            };
+            if !is_ignored {
+                return Some((start, line));
+            }
+            if can_start(byte) {
+                return None;
+            }
+            let skipped = self.ignored_at(start);
+            if skipped == 0 {
+                return Some((start, line));
+            }
+            line += count_newlines(&self.text[start..start + skipped]);
             start += skipped;
         }
     }
@@ -662,35 +796,53 @@ impl Tokenizer {
         (line, column)
     }
 
-    /// Probes for `next_symbols` at the current cursor without allocating a `Token`.
-    ///
-    /// Returns the match offsets and metadata, or `None` if the terminal does not match.
-    /// The skip trajectory (post-ignore probe positions) is computed once per cursor position
-    /// and shared all terminals peeked there.
-    pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
-        self.with_trajectory(|trajectory| {
-            trajectory.iter().find_map(|&(start, line)| {
-                let (length, _) = terminal.capture(&self.text[start..])?;
-                let next_start = start + length;
-                Some(TokenProbe {
-                    start,
-                    line,
-                    next_start,
-                    next_line: line + count_newlines(&self.text[start..next_start]),
-                    priority: terminal.priority,
-                })
+    /// Runs `f` on what follows the cursor, to look for several terminals. `f` must not use the
+    /// tokenizer itself.
+    pub(crate) fn look_ahead<T>(&self, f: impl FnOnce(LookAhead) -> T) -> T {
+        self.with_trajectory(|positions| {
+            f(LookAhead {
+                text: &self.text,
+                positions,
             })
         })
     }
 
-    /// Combines, with `|`, what `f` returns for each byte that a token can start with here: one for
-    /// each position that `probe` tries, `None` at the end of the text.
-    pub(crate) fn union_next_bytes(&self, f: impl Fn(Option<u8>) -> u64) -> u64 {
-        self.with_trajectory(|trajectory| {
-            trajectory.iter().fold(0, |bits, (start, _)| {
-                bits | f(self.text.as_bytes().get(*start).copied())
-            })
-        })
+    /// Probes for the terminal that `only_terminal` returns for the next byte that is not ignored.
+    ///
+    /// Returns `None` if other positions or terminals have to be considered, or if the terminal
+    /// does not match any text. `can_start` tells which bytes any terminal can start with.
+    #[inline]
+    pub(crate) fn probe_only<'a>(
+        &self,
+        can_start: impl Fn(Option<u8>) -> bool,
+        only_terminal: impl Fn(u8) -> Option<OnlyTerminal<'a>>,
+    ) -> Option<(usize, TokenProbe)> {
+        let (start, line) = self.only_position(can_start)?;
+        match only_terminal(*self.text.as_bytes().get(start)?)? {
+            OnlyTerminal::Byte(id) => {
+                let probe = TokenProbe {
+                    start,
+                    line,
+                    next_start: start + 1,
+                    next_line: line,
+                    // There is no other match to compare it with.
+                    priority: 0,
+                };
+                Some((id, probe))
+            }
+            OnlyTerminal::Other(id, terminal) => {
+                let (length, _) = terminal.capture_rest(&self.text[start..])?;
+                let probe = terminal.probe_of(&self.text, start, length, line);
+                (length > 0).then_some((id, probe))
+            }
+        }
+    }
+
+    /// Probes for `terminal` at the current cursor without allocating a `Token`.
+    ///
+    /// Returns the match offsets and metadata, or `None` if the terminal does not match.
+    pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
+        self.look_ahead(|ahead| ahead.probe(terminal))
     }
 
     /// Builds the token that `probe` found for `terminal`, with the cursor position after it.

@@ -823,3 +823,15 @@ fn many_terminals_can_be_expected_at_once() {
     accepts(&grammar, &[(&text, &format!("start({text})"))]);
     rejects(&grammar, &["k150 k", "-"]);
 }
+
+/// Ignoring case, one character can match others that take more bytes.
+#[test]
+fn one_character_strings_can_match_several_bytes() {
+    accepts(
+        "start: (\"k\"i | \"é\"i | \"x\")+",
+        &[
+            ("kK\u{212A}x", "start(k K \u{212A} x)"),
+            ("éÉx", "start(é É x)"),
+        ],
+    );
+}

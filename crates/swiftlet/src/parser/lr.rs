@@ -335,25 +335,32 @@ impl LrParser {
 
         // Only the winner becomes a token.
         let mut empty_match = None;
-        let mut best: Option<(usize, TokenProbe)> = None;
-        for (terminal, def) in self.table.expected_next(state, tokenizer) {
-            if best
-                .as_ref()
-                .is_some_and(|(_, found)| found.priority > def.priority)
-            {
-                break;
-            }
-            if let Some(probe) = tokenizer.probe(def) {
-                if probe.is_empty() {
-                    empty_match.get_or_insert((*terminal, probe));
-                    continue;
+        let can_start = |byte| self.table.expects(state, byte);
+        let only_terminal = |byte| self.table.only_expected(state, byte);
+        // With a single candidate there is nothing to compare.
+        let mut best = tokenizer.probe_only(can_start, only_terminal);
+        if best.is_none() {
+            tokenizer.look_ahead(|ahead| {
+                for (terminal, def) in self.table.expected_next(state, ahead) {
+                    if best
+                        .as_ref()
+                        .is_some_and(|(_, found)| found.priority > def.priority)
+                    {
+                        break;
+                    }
+                    if let Some(probe) = ahead.probe(def) {
+                        if probe.is_empty() {
+                            empty_match.get_or_insert((*terminal, probe));
+                            continue;
+                        }
+                        if best.as_ref().is_none_or(|(_, found)| {
+                            (found.start, probe.next_start) > (probe.start, found.next_start)
+                        }) {
+                            best = Some((*terminal, probe));
+                        }
+                    }
                 }
-                if best.as_ref().is_none_or(|(_, found)| {
-                    (found.start, probe.next_start) > (probe.start, found.next_start)
-                }) {
-                    best = Some((*terminal, probe));
-                }
-            }
+            });
         }
         if let Some((terminal, probe)) = best {
             let lookahead = self.lookahead(tokenizer, terminal, &probe);
