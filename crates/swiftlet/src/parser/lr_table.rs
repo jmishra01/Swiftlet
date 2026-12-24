@@ -276,6 +276,11 @@ impl LrTable {
         self.expected[self.expected_in[state]].matching(ahead)
     }
 
+    /// Returns all terminals, in the order of their numbers.
+    pub(crate) fn terminals(&self) -> &[Arc<Symbol>] {
+        &self.terminals
+    }
+
     pub(crate) fn symbol(&self, terminal: usize) -> &Arc<Symbol> {
         &self.terminals[terminal]
     }

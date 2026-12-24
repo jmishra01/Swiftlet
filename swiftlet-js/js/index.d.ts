@@ -18,6 +18,11 @@ export interface SwiftletOptions {
 	 * of memory is a `"crash"`.
 	 */
 	maxMemory?: number;
+	/**
+	 * Whether strings written in a rule, such as `"+"`, are part of the tree. With `false`, they are
+	 * left out, but named terminals and regexes stay. Default: `true`.
+	 */
+	keepAllTokens?: boolean;
 }
 
 /** What a rule matched. */
