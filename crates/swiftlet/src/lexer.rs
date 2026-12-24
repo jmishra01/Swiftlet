@@ -498,14 +498,6 @@ impl Hash for Token {
     }
 }
 
-/// Stores a side-effect-free token probe together with the tokenizer state after commit.
-#[derive(Clone, Debug)]
-pub(crate) struct TokenMatch {
-    pub(crate) token: Arc<Token>,
-    pub(crate) next_start: usize,
-    pub(crate) next_line: usize,
-}
-
 /// Allocation-free result of a token peek: just the offsets and metadata needed to
 /// rank candidates and, for the winner, build the `Token` afterward.
 ///
@@ -605,7 +597,7 @@ pub struct Tokenizer {
     ///
     /// The trajectory depends only on `start` / `line` and the (fixed) ignore set -- never on
     /// which terminal is being peeked -- so it is shared across all peeks at the current
-    /// position and rebuild only when `commit_token_match` advances the cursor. This avoids
+    /// position and rebuild only when `commit_position` advances the cursor. This avoids
     /// re-running the whitespace/ignores regexes once per expected terminal in every column.
     ///
     /// Empty until computed. Clearing it keeps the buffer, so tokens do not allocate one each.
@@ -701,11 +693,6 @@ impl Tokenizer {
     /// Returns the original tokenizer input text.
     pub(crate) fn get_text(&self) -> &str {
         &self.text
-    }
-
-    /// Advances the cursor to the positioned recorded in `token_match` and invalidates the skip cache.
-    pub(crate) fn commit_token_match(&mut self, token_match: &TokenMatch) {
-        self.commit_position(token_match.next_start, token_match.next_line);
     }
 
     /// Advances the cursor to `(next_start, next_line)` and invalidates the skip cache.
@@ -849,26 +836,6 @@ impl Tokenizer {
     /// Returns the match offsets and metadata, or `None` if the terminal does not match.
     pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
         self.look_ahead(|ahead| ahead.probe(terminal))
-    }
-
-    /// Builds the token that `probe` found for `terminal`, with the cursor position after it.
-    pub(crate) fn token_match(
-        &self,
-        terminal: &Arc<Symbol>,
-        probe: &TokenProbe,
-        is_dropped: bool,
-    ) -> TokenMatch {
-        TokenMatch {
-            token: self.build_token(
-                probe.start,
-                probe.next_start,
-                probe.line,
-                terminal,
-                is_dropped,
-            ),
-            next_start: probe.next_start,
-            next_line: probe.next_line,
-        }
     }
 }
 

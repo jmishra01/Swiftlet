@@ -2,7 +2,7 @@
 //! build the ACTION and GOTO tables.
 
 use crate::error::{ParseError, SwiftletError};
-use crate::lexer::{TokenMatch, TokenProbe};
+use crate::lexer::TokenProbe;
 use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
 use crate::{
     ParserConfig,
@@ -117,7 +117,7 @@ pub(crate) struct LrParser {
     rules: Vec<Arc<Rule>>,
     table: LrTable,
     /// Whether tokens are left out of the tree, for each terminal of the table.
-    is_dropped: Vec<bool>,
+    is_hidden: Vec<bool>,
 }
 
 impl LrParser {
@@ -148,13 +148,14 @@ impl LrParser {
         );
 
         let lexer = parser_frontend.get_lexer();
-        let is_dropped = table
+        let is_hidden = table
             .terminals()
             .iter()
             .map(|symbol| {
-                lexer
-                    .get_terminal_def(symbol)
-                    .is_some_and(|def| parser_conf.drops(def))
+                is_hidden_name(symbol.as_str())
+                    || lexer
+                        .get_terminal_def(symbol)
+                        .is_some_and(|def| parser_conf.drops(def))
             })
             .collect();
 
@@ -163,7 +164,7 @@ impl LrParser {
             parser_conf,
             rules,
             table,
-            is_dropped,
+            is_hidden,
         }
     }
 
@@ -371,7 +372,6 @@ impl LrParser {
             }
         }
 
-        // Only the winner becomes a token.
         let mut empty_match = None;
         // Whether the best match is a string in a rule, and whether another one equals it.
         let (mut is_in_rule, mut is_tied) = (false, false);
@@ -414,12 +414,12 @@ impl LrParser {
             return self.sentinel(UNEXPECTED);
         }
         if let Some((terminal, probe)) = best {
-            let lookahead = self.lookahead(tokenizer, terminal, &probe);
+            let lookahead = Lookahead { terminal, probe };
             #[cfg(feature = "debug")]
             if self.parser_conf.debug {
-                println!("lookahead: {:?}", lookahead.found);
+                println!("lookahead: {:?}", self.token(tokenizer, &lookahead));
             }
-            tokenizer.commit_token_match(&lookahead.found);
+            tokenizer.commit_position(probe.next_start, probe.next_line);
             return lookahead;
         }
 
@@ -429,35 +429,38 @@ impl LrParser {
             && tokenizer.empty_matches() < max_empty
             && self.table.action(state, terminal) == Cell::Error
         {
-            let lookahead = self.lookahead(tokenizer, empty, &probe);
-            tokenizer.commit_token_match(&lookahead.found);
-            return lookahead;
+            tokenizer.commit_position(probe.next_start, probe.next_line);
+            return Lookahead {
+                terminal: empty,
+                probe,
+            };
         }
 
         self.sentinel(terminal)
     }
 
-    /// Creates the token that `probe` found for `terminal`.
-    fn lookahead(&self, tokenizer: &Tokenizer, terminal: usize, probe: &TokenProbe) -> Lookahead {
-        Lookahead {
-            terminal,
-            found: tokenizer.token_match(
-                self.table.symbol(terminal),
-                probe,
-                self.is_dropped[terminal],
-            ),
-        }
+    /// Creates the token that `lookahead` stands for.
+    fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead) -> Arc<Token> {
+        let Lookahead { terminal, probe } = lookahead;
+        tokenizer.build_token(
+            probe.start,
+            probe.next_start,
+            probe.line,
+            self.table.symbol(*terminal),
+            self.is_hidden[*terminal],
+        )
     }
 
-    /// Creates a token that stands for the end of the input or for unexpected text.
+    /// Stands for the end of the input or for unexpected text.
     fn sentinel(&self, terminal: usize) -> Lookahead {
-        let symbol = self.table.symbol(terminal).clone();
         Lookahead {
             terminal,
-            found: TokenMatch {
-                token: Arc::new(Token::new("", 0, 0, 0, symbol)),
+            probe: TokenProbe {
+                start: 0,
+                line: 0,
                 next_start: 0,
                 next_line: 0,
+                priority: 0,
             },
         }
     }
@@ -511,11 +514,12 @@ struct StackEntry {
     first_node: usize,
 }
 
-/// The next token, with the number of its terminal in the table.
-#[derive(Clone)]
+/// The next token, with the number of its terminal in the table. It only becomes a [`Token`] if
+/// it ends up in the tree, so that the others need no allocation.
+#[derive(Clone, Copy)]
 struct Lookahead {
     terminal: usize,
-    found: TokenMatch,
+    probe: TokenProbe,
 }
 
 /// Outcome of offering a terminal to a parser stack.
@@ -628,29 +632,30 @@ impl LrParser {
                 if steps > max_steps {
                     return None;
                 }
-                let found = &lookahead.found;
-                let is_empty = found.token.start() == found.token.end();
-                let (next_start, next_line) = (found.next_start, found.next_line);
-                let terminal = lookahead.terminal;
+                let Lookahead { terminal, probe } = lookahead;
                 match self.advance(&mut stacks, current.stack, terminal, max_steps, &mut steps) {
                     Advance::Accepted => {
                         let mut found = Vec::new();
                         let mut link = current.last_token;
                         while let Some(index) = link {
                             let (previous, token) = &tokens[index];
-                            found.push(token.clone());
+                            found.push(*token);
                             link = *previous;
                         }
                         found.reverse();
                         return Some(found);
                     }
                     Advance::Shifted(stack) => {
-                        let empty = if is_empty { current.empty + 1 } else { 0 };
-                        if empty <= max_empty && visited.insert((stack, next_start)) {
+                        let empty = if probe.is_empty() {
+                            current.empty + 1
+                        } else {
+                            0
+                        };
+                        if empty <= max_empty && visited.insert((stack, probe.next_start)) {
                             next.push(SearchState {
                                 stack,
-                                start: next_start,
-                                line: next_line,
+                                start: probe.next_start,
+                                line: probe.next_line,
                                 empty,
                                 last_token: Some(tokens.len()),
                             });
@@ -829,8 +834,8 @@ impl LrParser {
         });
         let first_empty = matches.partition_point(|(_, probe)| !probe.is_empty());
         let mut tokens: Vec<Lookahead> = matches
-            .iter()
-            .map(|(terminal, probe)| self.lookahead(tokenizer, *terminal, probe))
+            .into_iter()
+            .map(|(terminal, probe)| Lookahead { terminal, probe })
             .collect();
         if tokenizer.at_end() {
             tokens.insert(first_empty, self.sentinel(END));
@@ -894,7 +899,8 @@ impl LrParser {
             };
             #[cfg(feature = "debug")]
             if self.parser_conf.debug && action != Cell::Error {
-                println!("\nstate: {:?} | lookahead: {:?}", state, lookahead.found);
+                let token = self.token(tokenizer, &lookahead);
+                println!("\nstate: {:?} | lookahead: {:?}", state, token);
                 println!("action: {:?}", action);
             }
             match action {
@@ -905,9 +911,8 @@ impl LrParser {
                         state: next,
                         first_node: nodes.len(),
                     });
-                    let token = lookahead.found.token;
-                    if !token.terminal_is_hidden {
-                        nodes.push(Ast::Token(token));
+                    if !self.is_hidden[lookahead.terminal] {
+                        nodes.push(Ast::Token(self.token(tokenizer, &lookahead)));
                         if let Err(error) = memory.add(memory::LEAF + memory::TOKEN) {
                             // The nodes built so far may be deeply nested.
                             drop_all(nodes);
