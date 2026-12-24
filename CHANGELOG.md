@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Performance
+- Creating an Earley parser takes about as long as in 0.6.0 again. In 0.7.0 it took 4 to 10 times as long, which made it slower to parse just one short text with a new parser.
+
 ### Rust: v0.7.0 & Python: v0.7.0 & npm: v0.7.0 - 2026-12-24
 
 Changes in `v0.6.0..v0.7.0`
