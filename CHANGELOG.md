@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.7.2 & Python: v0.7.2 & npm: v0.7.2 - 2026-12-24
+
+Changes in `v0.7.1..v0.7.2`
+
+This release makes Earley faster at finding errors, and all three algorithms faster if strings are left out of the tree. Grammars, trees and error messages stay the same. It applies to Rust, Python and npm.
 
 ### Performance
 - Earley finds errors faster in texts that it parses with LALR tables: it no longer parses the text again from the start to tell what could have followed. In Rust, a 7 KB JSON text with an error takes about 40% less time than in 0.7.1, and 25% less than in 0.6.0. Error messages stay the same. Texts that are nested thousands of levels deep where the error is take 10% to 20% longer than in 0.7.1.
