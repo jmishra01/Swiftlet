@@ -571,6 +571,14 @@ impl LookAhead<'_> {
         })
     }
 
+    /// Returns the next byte at each position, `None` at the end of the text.
+    pub(crate) fn next_bytes(&self) -> impl Iterator<Item = Option<u8>> + '_ {
+        let text = self.text.as_bytes();
+        self.positions
+            .iter()
+            .map(|(start, _)| text.get(*start).copied())
+    }
+
     /// Combines, with `|`, what `f` returns for the next byte at each position, `None` at the end
     /// of the text.
     #[inline]
