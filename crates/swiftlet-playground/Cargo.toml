@@ -1,6 +1,6 @@
 [package]
 name = "swiftlet-playground"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 description = "WebAssembly bindings that power the Swiftlet website playground."
 license = "MIT"
