@@ -93,25 +93,25 @@ other builds. Building it needs a C compiler for tree-sitter.
 
 ### Results
 
-Median times on an Apple M1 Pro with Rust 1.95, on 2026-12-23:
+Median times of version 0.7.1 on an Apple M1 Pro with Rust 1.95, on 2026-12-24. Other programs were running:
 
 | Parser | 2 KB | 100 KB | 1 MB | Speed at 1 MB |
 |---|---|---|---|---|
-| swiftlet LALR | 0.079 ms | 3.551 ms | 39.160 ms | 25.5 MB/s |
-| swiftlet CLR | 0.079 ms | 3.545 ms | 36.350 ms | 27.5 MB/s |
-| swiftlet Earley | 0.144 ms | 6.501 ms | 67.634 ms | 14.8 MB/s |
-| winnow | 0.007 ms | 0.336 ms | 3.402 ms | 294.0 MB/s |
-| nom | 0.008 ms | 0.381 ms | 3.919 ms | 255.2 MB/s |
-| peg | 0.008 ms | 0.376 ms | 3.986 ms | 250.9 MB/s |
-| chumsky | 0.016 ms | 0.732 ms | 7.382 ms | 135.5 MB/s |
-| lalrpop | 0.033 ms | 0.877 ms | 8.477 ms | 118.0 MB/s |
-| pest | 0.032 ms | 1.435 ms | 16.861 ms | 59.3 MB/s |
-| lrpar | 0.152 ms | 6.622 ms | 67.000 ms | 14.9 MB/s |
-| tree-sitter | 0.169 ms | 7.842 ms | 83.736 ms | 11.9 MB/s |
-| rustemo LR | 0.207 ms | 9.229 ms | 98.310 ms | 10.2 MB/s |
-| rustemo GLR | 0.739 ms | 231.374 ms | - | - |
-| santiago | 1.285 ms | 57.922 ms | 660.922 ms | 1.5 MB/s |
-| earlgrey | 2.530 ms | 112.635 ms | 1119.560 ms | 0.9 MB/s |
+| swiftlet LALR | 0.048 ms | 2.253 ms | 21.926 ms | 45.6 MB/s |
+| swiftlet CLR | 0.048 ms | 2.177 ms | 21.770 ms | 45.9 MB/s |
+| swiftlet Earley | 0.049 ms | 2.223 ms | 22.282 ms | 44.9 MB/s |
+| winnow | 0.007 ms | 0.341 ms | 3.434 ms | 291.3 MB/s |
+| nom | 0.008 ms | 0.390 ms | 3.918 ms | 255.3 MB/s |
+| peg | 0.008 ms | 0.377 ms | 3.780 ms | 264.6 MB/s |
+| chumsky | 0.016 ms | 0.730 ms | 7.233 ms | 138.3 MB/s |
+| lalrpop | 0.034 ms | 0.878 ms | 8.425 ms | 118.7 MB/s |
+| pest | 0.033 ms | 1.504 ms | 16.844 ms | 59.4 MB/s |
+| lrpar | 0.153 ms | 7.045 ms | 66.656 ms | 15.0 MB/s |
+| tree-sitter | 0.173 ms | 8.486 ms | 77.934 ms | 12.8 MB/s |
+| rustemo LR | 0.201 ms | 9.395 ms | 88.822 ms | 11.3 MB/s |
+| rustemo GLR | 0.739 ms | 314.584 ms | - | - |
+| santiago | 1.243 ms | 61.005 ms | 623.115 ms | 1.6 MB/s |
+| earlgrey | 2.533 ms | 148.208 ms | 1110.895 ms | 0.9 MB/s |
 
 Swiftlet, santiago and earlgrey take their grammar at runtime. The others were built ahead of
 time here, or are written directly in Rust, which allows optimizations that Swiftlet cannot use.
