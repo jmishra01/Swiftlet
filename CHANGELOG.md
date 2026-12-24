@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Added
+- Rust: the `grammar!` macro in the new crate `swiftlet-macros` checks a grammar when your program compiles. Invalid grammars, missing start rules, and conflicts with CLR or LALR become compiler errors. The parser itself is still created at runtime, on first use.
+
 ### Rust: v0.7.2 & Python: v0.7.2 & npm: v0.7.2 - 2026-12-24
 
 Changes in `v0.7.1..v0.7.2`

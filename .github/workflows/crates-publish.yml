@@ -42,10 +42,10 @@ jobs:
         run: .github/scripts/new-crates.sh ${{ github.event_name != 'pull_request' && '--strict' || '' }}
 
       - name: Run tests
-        run: cargo test -p re-parser -p swiftlet --all-features
+        run: cargo test -p re-parser -p swiftlet -p swiftlet-macros --all-features
 
       - name: Package crates and build the result
-        run: cargo package -p re-parser -p swiftlet
+        run: cargo package -p re-parser -p swiftlet -p swiftlet-macros
 
   publish:
     name: Publish to crates.io
