@@ -2,7 +2,7 @@
 //! by position, so that completing an item needs no search.
 
 use crate::grammar::Rule;
-use crate::lexer::{LexerConf, Symbol, TerminalDef, Token};
+use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token};
 #[cfg(any(feature = "debug", test))]
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
@@ -36,6 +36,81 @@ pub(crate) struct DottedRules {
     starts: Vec<Vec<u32>>,
     /// Terminals with their definition, if they have one.
     terminals: Vec<(Arc<Symbol>, Option<Arc<TerminalDef>>)>,
+    live: LivePlaces,
+}
+
+/// Tells which places are live, given how the text goes on. An item at any other place waits for
+/// something that cannot start there. It never advances, and neither does any item that is only
+/// predicted because of it, so leaving them out changes nothing else.
+#[derive(Default)]
+struct LivePlaces {
+    /// Row for each byte that the text can go on with, and for the end of the text.
+    row_of: Vec<u32>,
+    /// The different rows, with a bit for each place.
+    rows: Vec<u64>,
+    /// Length of a row.
+    words: usize,
+}
+
+impl LivePlaces {
+    fn new(rules: &DottedRules) -> Self {
+        let words = rules.steps.len().div_ceil(64);
+        let mut live = Self {
+            row_of: Vec::with_capacity(257),
+            rows: Vec::new(),
+            words,
+        };
+        // Most bytes can start the same terminals as some other byte.
+        let mut known: FxHashMap<Vec<bool>, u32> = FxHashMap::default();
+        for byte in 0..=256_u16 {
+            let byte = u8::try_from(byte).ok();
+            let can_start = |(_, def): &(_, Option<Arc<TerminalDef>>)| {
+                def.as_ref().is_some_and(|def| def.can_start_with(byte))
+            };
+            let terminals: Vec<bool> = rules.terminals.iter().map(can_start).collect();
+            let row = match known.get(&terminals) {
+                Some(row) => *row,
+                None => {
+                    let row = to_id(known.len());
+                    live.rows.extend(Self::row(rules, &terminals, words));
+                    known.insert(terminals, row);
+                    row
+                }
+            };
+            live.row_of.push(row);
+        }
+        live
+    }
+
+    /// Marks the live places if just the marked `terminals` can come next.
+    fn row(rules: &DottedRules, terminals: &[bool], words: usize) -> Vec<u64> {
+        // A non-terminal is live if a rule of it is live at its start. That includes empty rules,
+        // but not rules that only get to a live symbol by skipping one that matches nothing:
+        // such a symbol is live itself.
+        let mut non_terminals = vec![false; rules.starts.len()];
+        let is_live = |place: u32, non_terminals: &[bool]| match rules.step(place) {
+            Step::Complete => true,
+            Step::NonTerminal(id) => non_terminals[id as usize],
+            Step::Terminal(id) => terminals[id as usize],
+        };
+        let mut has_changed = true;
+        while has_changed {
+            has_changed = false;
+            for (id, starts) in rules.starts.iter().enumerate() {
+                if !non_terminals[id] && starts.iter().any(|&at| is_live(at, &non_terminals)) {
+                    non_terminals[id] = true;
+                    has_changed = true;
+                }
+            }
+        }
+        let mut row = vec![0; words];
+        for place in 0..to_id(rules.steps.len()) {
+            if is_live(place, &non_terminals) {
+                row[place as usize / 64] |= 1 << (place % 64);
+            }
+        }
+        row
+    }
 }
 
 impl DottedRules {
@@ -51,6 +126,7 @@ impl DottedRules {
             rules: Vec::new(),
             starts: Vec::new(),
             terminals: Vec::new(),
+            live: LivePlaces::default(),
         };
         let mut ids: FxHashMap<&'r Arc<Symbol>, Step> = FxHashMap::default();
         for rule in std::iter::once(root).chain(rules) {
@@ -72,6 +148,7 @@ impl DottedRules {
             dotted.rule_of.resize(dotted.steps.len(), id);
             dotted.rules.push(rule.clone());
         }
+        dotted.live = LivePlaces::new(&dotted);
         dotted
     }
 
@@ -91,6 +168,11 @@ impl DottedRules {
                 Step::NonTerminal(to_id(self.starts.len() - 1))
             }
         })
+    }
+
+    /// Returns the number of places.
+    pub(crate) fn len(&self) -> usize {
+        self.steps.len()
     }
 
     pub(crate) fn step(&self, place: u32) -> Step {
@@ -178,12 +260,13 @@ impl<T> IndexMut<u32> for Blocks<T> {
 }
 
 /// Records how an item is derived; used to build the tree after parsing.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Backpointer {
     /// Start or prediction item (dot = 0).
     Init,
-    /// Produced by scanning a terminal in the item `parent`.
-    Scan { parent: u32, token: Arc<Token> },
+    /// Produced by scanning a terminal in the item `parent`. `token` is an index in
+    /// `Chart::tokens`.
+    Scan { parent: u32, token: u32 },
     /// Produced by completing the non-terminal that `parent` waits for with the item `completer`.
     Complete { parent: u32, completer: u32 },
     /// Produced by a Leo transition: a deterministic right-recursive completion chain was
@@ -193,7 +276,7 @@ pub(crate) enum Backpointer {
 }
 
 /// A rule with a dot that marks how much of it has been matched.
-#[derive(Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct Item {
     /// The rule and its dot; see `DottedRules`.
     pub(crate) place: u32,
@@ -293,6 +376,7 @@ pub(crate) struct Chart<'g> {
     resolve: bool,
     pub(crate) items: Blocks<Item>,
     entries: Blocks<Entry>,
+    pub(crate) tokens: Blocks<Arc<Token>>,
     /// Further derivations of the items that have several.
     more: FxHashMap<u32, Vec<Backpointer>>,
     /// Where the last column starts in `items` and in `entries`.
@@ -305,26 +389,95 @@ pub(crate) struct Chart<'g> {
     advanced: Vec<((u32, u32), u32)>,
     /// The same as `advanced`, if that has more than `SMALL` items.
     index: FxHashMap<(u32, u32), u32>,
+    /// Whether to leave out items that cannot advance.
+    skips_dead: bool,
+    /// The places where items of the last column can advance, as bits.
+    live: Vec<u64>,
+    /// End of the items that the last column was started with.
+    first_added: u32,
+    /// Buffer for `find_leo`.
+    leo_path: Vec<(u32, u32)>,
 }
 
 impl<'g> Chart<'g> {
     /// Creates a chart with the start item in its first column.
-    pub(crate) fn new(rules: &'g DottedRules, resolve: bool) -> Self {
+    pub(crate) fn new(rules: &'g DottedRules, resolve: bool, skips_dead: bool) -> Self {
         let mut chart = Self {
             rules,
             resolve,
             items: Blocks::new(),
             entries: Blocks::new(),
+            tokens: Blocks::new(),
             more: FxHashMap::default(),
             first_item: 0,
             first_entry: 0,
             latest: vec![NONE; rules.starts.len()],
             advanced: Vec::new(),
             index: FxHashMap::default(),
+            skips_dead,
+            live: vec![u64::MAX; rules.live.words],
+            first_added: 0,
+            leo_path: Vec::new(),
         };
-        let entry = chart.entry(0);
-        chart.predict(entry);
+        chart.predict_root();
         chart
+    }
+
+    fn predict_root(&mut self) {
+        let entry = self.entry(0);
+        self.predict(entry);
+    }
+
+    /// Has to be called after the last column got the items that it starts with. From now on, only
+    /// items that can advance over what comes next are added to it.
+    pub(crate) fn look_ahead(&mut self, ahead: LookAhead) {
+        self.first_added = self.end();
+        if self.skips_dead {
+            let LivePlaces {
+                row_of,
+                rows,
+                words,
+            } = &self.rules.live;
+            self.live.fill(0);
+            for byte in ahead.next_bytes() {
+                let row = row_of[byte.map_or(256, usize::from)] as usize * words;
+                for (live, bits) in self.live.iter_mut().zip(&rows[row..row + words]) {
+                    *live |= bits;
+                }
+            }
+        }
+    }
+
+    /// Returns whether `item` of the last column can advance or is complete. Only the items that
+    /// the column was started with may be unable to.
+    pub(crate) fn can_advance(&self, item: u32) -> bool {
+        item >= self.first_added || self.is_live(self.items[item].place)
+    }
+
+    /// Returns whether an item at `place` in the last column can advance or is complete.
+    fn is_live(&self, place: u32) -> bool {
+        self.live[place as usize / 64] & (1 << (place % 64)) != 0
+    }
+
+    /// Replaces the last column by one that starts with the same items, and stops leaving out
+    /// items that cannot advance. Error messages need them.
+    pub(crate) fn restart_column_with_all_items(&mut self) {
+        let start = (self.first_item..self.first_added).map(|item| self.items[item]);
+        let start: Vec<Item> = start.collect();
+        self.start_column();
+        for item in start {
+            if item.place == 0 {
+                self.predict_root();
+            } else {
+                self.insert(item);
+            }
+        }
+        self.skips_dead = false;
+    }
+
+    /// Returns whether the last column may lack items that cannot advance.
+    pub(crate) fn skips_dead(&self) -> bool {
+        self.skips_dead
     }
 
     /// Ends the last column and starts a new one.
@@ -338,6 +491,7 @@ impl<'g> Chart<'g> {
             self.index.clear();
         }
         self.advanced.clear();
+        self.live.fill(u64::MAX);
     }
 
     /// Returns the first item of the last column.
@@ -381,6 +535,9 @@ impl<'g> Chart<'g> {
         }
         let rules = self.rules;
         for &place in &rules.starts[known.non_terminal as usize] {
+            if !self.is_live(place) {
+                continue;
+            }
             self.push(Item {
                 place,
                 entry,
@@ -503,8 +660,7 @@ impl<'g> Chart<'g> {
         let waiting = self.entries[entry].waiting;
         let mut parent = waiting.first;
         while parent != NONE {
-            let backpointer = Backpointer::Complete { parent, completer };
-            self.insert(self.items[parent].advance(backpointer));
+            self.advance_over(parent, completer);
             parent = waiting.after(&self.items, parent);
         }
     }
@@ -515,14 +671,29 @@ impl<'g> Chart<'g> {
         let empty = self.entries[entry].empty;
         let mut completer = empty.first;
         while completer != NONE {
-            let backpointer = Backpointer::Complete { parent, completer };
-            self.insert(self.items[parent].advance(backpointer));
+            self.advance_over(parent, completer);
             completer = empty.after(&self.items, completer);
         }
     }
 
+    /// Adds `parent` advanced over the non-terminal that `completer` completed.
+    fn advance_over(&mut self, parent: u32, completer: u32) {
+        let item = &self.items[parent];
+        if self.is_live(item.place + 1) {
+            let backpointer = Backpointer::Complete { parent, completer };
+            self.insert(item.advance(backpointer));
+        }
+    }
+
+    /// Keeps a token for the items that scan it.
+    pub(crate) fn add_token(&mut self, token: Arc<Token>) -> u32 {
+        let id = to_id(self.tokens.len());
+        self.tokens.push(token);
+        id
+    }
+
     /// Returns `parent` advanced over `token`.
-    pub(crate) fn scan(&self, parent: u32, token: Arc<Token>) -> Item {
+    pub(crate) fn scan(&self, parent: u32, token: u32) -> Item {
         self.items[parent].advance(Backpointer::Scan { parent, token })
     }
 
@@ -533,7 +704,16 @@ impl<'g> Chart<'g> {
     /// Every level walked shares the same topmost item, so the whole chain is memoized in one
     /// pass, which takes linear time in total.
     fn find_leo(&mut self, entry: u32) -> Option<LeoItem> {
-        let mut path: Vec<(u32, u32)> = Vec::new();
+        let mut path = std::mem::take(&mut self.leo_path);
+        path.clear();
+        let leo = self.follow_leo(entry, &mut path);
+        self.leo_path = path;
+        leo
+    }
+
+    /// Does the work of `find_leo`, with an empty buffer for the entries walked and the items that
+    /// wait there.
+    fn follow_leo(&mut self, entry: u32, path: &mut Vec<(u32, u32)>) -> Option<LeoItem> {
         let mut current = entry;
         let inherited = loop {
             let known = &mut self.entries[current];
@@ -562,7 +742,7 @@ impl<'g> Chart<'g> {
             let item = &self.items[last];
             (item.place + 1, item.entry)
         });
-        for &(entry, penult) in &path {
+        for &(entry, penult) in path.iter() {
             self.entries[entry].leo = Leo::Known(LeoItem {
                 top_place,
                 top_entry,
@@ -577,14 +757,15 @@ impl<'g> Chart<'g> {
     }
 
     /// Collects the items that the Leo transition of `entry` skipped, from the bottom up.
-    pub(crate) fn leo_chain(&self, entry: u32) -> Vec<u32> {
-        let mut chain = Vec::new();
+    pub(crate) fn leo_chain(&self, entry: u32) -> impl Iterator<Item = u32> + '_ {
         let mut next = entry;
-        while let Leo::Known(leo) = self.entries[next].leo {
-            chain.push(leo.penult);
+        std::iter::from_fn(move || {
+            let Leo::Known(leo) = self.entries[next].leo else {
+                return None;
+            };
             next = self.items[leo.penult].entry;
-        }
-        chain
+            Some(leo.penult)
+        })
     }
 
     /// Returns the rule of `item`.
@@ -651,6 +832,6 @@ mod tests {
 
     #[test]
     fn chart_items_stay_small() {
-        assert!(size_of::<Item>() <= 32);
+        assert!(size_of::<Item>() <= 24);
     }
 }

@@ -12,7 +12,8 @@ use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 /// A token that matches at the current position, for an item that waits for it.
 struct Candidate<'g> {
@@ -29,22 +30,34 @@ impl Candidate<'_> {
     }
 }
 
-/// One step of rebuilding the tree from backpointers.
-///
-/// Steps work on a stack of values: node sequences, or lists of them in explicit mode.
-enum BuildTask<'g> {
-    /// Push the sequence of an item.
+/// One step of building the tree of a single derivation, from left to right.
+enum BuildTask {
+    /// Add the nodes of an item.
     Item(u32),
-    /// Push an empty sequence.
+    /// Add a token of the chart.
+    Token(u32),
+    /// Start the children of a rule.
+    Open,
+    /// Turn the nodes added since the matching `Open` into what the rule of this completed item
+    /// contributes.
+    Close(u32),
+}
+
+/// One step of building every derivation, on a stack of values. Each value lists the possible node
+/// sequences of an item.
+enum BuildAllTask<'g> {
+    /// Push the sequences of an item.
+    Item(u32),
+    /// Push one empty sequence.
     Empty,
     /// Append a token to the top value.
     Token(Arc<Token>),
     /// Take the top two values: the children of an item so far, and those of the completed
-    /// `rule`, which are added to them. `swapped` means that the children so far are on top.
-    Attach { rule: &'g Rule, swapped: bool },
-    /// Add the derivations in the top value to the value below (explicit mode).
+    /// rule on top, which are added to them.
+    Attach(&'g Rule),
+    /// Add the derivations in the top value to the value below.
     Merge,
-    /// Mark an item as finished (explicit mode).
+    /// Mark an item as finished.
     Leave(u32),
 }
 
@@ -60,6 +73,11 @@ pub struct EarleyParser {
     /// Finds the tree that `%left` and `%right` prefer in linear time, for most texts. It is only
     /// a shortcut: building every derivation to choose one takes cubic time.
     shortcut: Option<LrParser>,
+    /// LR tables for a grammar that has no conflicts. Such a grammar is not ambiguous, so the
+    /// tables lead to the same tree, only faster. `None` if it has conflicts.
+    tables: OnceLock<Option<LrParser>>,
+    /// Number of bytes parsed until `tables` was created.
+    parsed: AtomicUsize,
 }
 
 impl EarleyParser {
@@ -91,7 +109,41 @@ impl EarleyParser {
             rules,
             has_preferences,
             shortcut,
+            tables: OnceLock::new(),
+            parsed: AtomicUsize::new(0),
         }
+    }
+
+    /// Returns the LR tables if the grammar has no conflicts, and if it is worth creating them.
+    ///
+    /// The time to create them grows with the square of the size of the grammar: some
+    /// microseconds for a small one, but many milliseconds for hundreds of rules. So this waits
+    /// until the texts were long enough for the tables to have saved about as much time.
+    fn tables(&self, text: &str) -> Option<&LrParser> {
+        let config = &self.parser_config;
+        // Precedence settles conflicts, but the grammar is still ambiguous. The debug output is
+        // about Earley items, and the two parsers write the root of a hidden start rule
+        // differently.
+        if self.parser_frontend.get_parser().uses_precedence()
+            || config.debug
+            || config.start.starts_with('_')
+        {
+            return None;
+        }
+        if let Some(tables) = self.tables.get() {
+            return tables.as_ref();
+        }
+        let parsed = self.parsed.fetch_add(text.len(), Ordering::Relaxed);
+        let cost = self.rules.len().saturating_mul(self.rules.len());
+        if parsed.saturating_add(text.len()) < cost {
+            return None;
+        }
+        let create = || {
+            let frontend = self.parser_frontend.clone();
+            let tables = LalrParser::table_parser(frontend, config.clone(), false);
+            tables.is_free_of_conflicts().then_some(tables)
+        };
+        self.tables.get_or_init(create).as_ref()
     }
 
     /// Returns whether the LR tables lead to the tree that this parser would choose.
@@ -115,89 +167,99 @@ impl EarleyParser {
     /// following the **first** backpointer (used in resolve / single-derivation mode).
     ///
     /// Works through an explicit task stack, so deeply nested input cannot overflow the
-    /// call stack.
+    /// call stack. All nodes share one list, so rules that get no node of their own neither
+    /// allocate nor move anything.
     fn build_sequence(&self, chart: &Chart, item: u32) -> Vec<Ast> {
         let mut tasks = vec![BuildTask::Item(item)];
-        let mut values: Vec<Vec<Ast>> = Vec::new();
+        let mut nodes: Vec<Ast> = Vec::new();
+        // Where the children of the open rules start in `nodes`.
+        let mut open: Vec<usize> = Vec::new();
 
         while let Some(task) = tasks.pop() {
             match task {
-                BuildTask::Item(item) => {
-                    let backpointer = &chart.items[item].backpointer;
-                    Self::expand(chart, backpointer, &mut tasks);
-                }
-                BuildTask::Empty => values.push(vec![]),
+                BuildTask::Item(item) => match chart.items[item].backpointer {
+                    Backpointer::Init => {}
+                    Backpointer::Scan { parent, token } => {
+                        tasks.push(BuildTask::Token(token));
+                        tasks.push(BuildTask::Item(parent));
+                    }
+                    Backpointer::Complete { parent, completer } => {
+                        tasks.push(BuildTask::Close(completer));
+                        tasks.push(BuildTask::Item(completer));
+                        tasks.push(BuildTask::Open);
+                        tasks.push(BuildTask::Item(parent));
+                    }
+                    Backpointer::Leo { entry, completer } => {
+                        // Rebuild the skipped completions: each level of the chain has the one
+                        // below as its last child. The topmost one belongs to `item` itself.
+                        let start = tasks.len();
+                        let mut below = completer;
+                        for item in chart.leo_chain(entry) {
+                            tasks.push(BuildTask::Close(below));
+                            below = item;
+                        }
+                        tasks[start..].reverse();
+                        tasks.push(BuildTask::Item(completer));
+                        for item in chart.leo_chain(entry) {
+                            tasks.push(BuildTask::Open);
+                            tasks.push(BuildTask::Item(item));
+                        }
+                    }
+                },
                 BuildTask::Token(token) => {
-                    if let Some(seq) = values.last_mut() {
-                        seq.push(Ast::Token(token));
+                    let token = &chart.tokens[token];
+                    if !token.terminal_is_hidden {
+                        nodes.push(Ast::Token(token.clone()));
                     }
                 }
-                BuildTask::Attach { rule, swapped } => {
-                    let second = values.pop().unwrap_or_default();
-                    let first = values.pop().unwrap_or_default();
-                    let (mut head, seq) = if swapped {
-                        (second, first)
-                    } else {
-                        (first, second)
-                    };
-                    self.attach(&mut head, rule, seq);
-                    values.push(head);
+                BuildTask::Open => open.push(nodes.len()),
+                BuildTask::Close(completer) => {
+                    let first = open.pop().unwrap_or_default();
+                    let rule = chart.rule(completer);
+                    if !Self::is_inlined(rule, &nodes[first..]) {
+                        let children = nodes.drain(first..).collect();
+                        nodes.push(Ast::Tree(rule.origin.get_value(), children));
+                    }
                 }
-                BuildTask::Merge | BuildTask::Leave(..) => {}
             }
         }
-        values.pop().unwrap_or_default()
+        nodes
     }
 
-    /// Queues the tasks that rebuild one derivation. Tasks run last-in, first-out.
-    fn expand<'g>(chart: &Chart<'g>, backpointer: &Backpointer, tasks: &mut Vec<BuildTask<'g>>) {
+    /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
+    fn expand<'g>(chart: &Chart<'g>, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask<'g>>) {
         match backpointer {
-            Backpointer::Init => tasks.push(BuildTask::Empty),
+            // Leo items only exist when a single derivation is kept.
+            Backpointer::Init | Backpointer::Leo { .. } => tasks.push(BuildAllTask::Empty),
             Backpointer::Scan { parent, token } => {
+                let token = &chart.tokens[*token];
                 // Precomputed flag avoids two starts_with calls per token.
                 if !token.terminal_is_hidden {
-                    tasks.push(BuildTask::Token(token.clone()));
+                    tasks.push(BuildAllTask::Token(token.clone()));
                 }
-                tasks.push(BuildTask::Item(*parent));
+                tasks.push(BuildAllTask::Item(*parent));
             }
             Backpointer::Complete { parent, completer } => {
-                tasks.push(BuildTask::Attach {
-                    rule: chart.rule(*completer),
-                    swapped: false,
-                });
-                tasks.push(BuildTask::Item(*completer));
-                tasks.push(BuildTask::Item(*parent));
-            }
-            Backpointer::Leo { entry, completer } => {
-                // Rebuild the skipped completions bottom-up: each level wraps the one below as
-                // its trailing child.
-                let start = tasks.len();
-                let mut rule = chart.rule(*completer);
-                tasks.push(BuildTask::Item(*completer));
-                for item in chart.leo_chain(*entry) {
-                    tasks.push(BuildTask::Item(item));
-                    tasks.push(BuildTask::Attach {
-                        rule,
-                        swapped: true,
-                    });
-                    rule = chart.rule(item);
-                }
-                tasks[start..].reverse();
+                tasks.push(BuildAllTask::Attach(chart.rule(*completer)));
+                tasks.push(BuildAllTask::Item(*completer));
+                tasks.push(BuildAllTask::Item(*parent));
             }
         }
     }
 
-    /// Adds what a completed `rule` with the children `seq` contributes to the `children` of the
-    /// rule that uses it: a node, or only `seq` if the rule is hidden, expanded or aliased.
-    fn attach(&self, children: &mut Vec<Ast>, rule: &Rule, seq: Vec<Ast>) {
-        let is_inlined =
-            rule.is_hidden || (seq.len() == 1 && rule.expand) || seq_in_rule_alias(rule, &seq);
-        if !is_inlined {
-            children.push(Ast::Tree(rule.origin.get_value(), seq));
-        } else if children.is_empty() {
-            *children = seq;
+    /// Returns whether a completed `rule` contributes just its `children` instead of a node,
+    /// because it is hidden, expanded or aliased.
+    fn is_inlined(rule: &Rule, children: &[Ast]) -> bool {
+        rule.is_hidden || (rule.expand && children.len() == 1) || seq_in_rule_alias(rule, children)
+    }
+
+    /// Returns what a completed `rule` with the children `seq` contributes to the children of the
+    /// rule that uses it.
+    fn contribution(rule: &Rule, seq: Vec<Ast>) -> Vec<Ast> {
+        if Self::is_inlined(rule, &seq) {
+            seq
         } else {
-            children.extend(seq);
+            vec![Ast::Tree(rule.origin.get_value(), seq)]
         }
     }
 
@@ -236,7 +298,7 @@ impl EarleyParser {
     ///
     /// The derivations of an item that is used more than once are built once and then shared.
     fn build_all_sequence(&self, chart: &Chart, item: u32) -> Vec<Vec<Ast>> {
-        let mut tasks = vec![BuildTask::Item(item)];
+        let mut tasks = vec![BuildAllTask::Item(item)];
         let mut values: Vec<Rc<Vec<Vec<Ast>>>> = Vec::new();
         let mut uses = Self::count_uses(chart, item);
         let mut finished: FxHashMap<u32, Rc<Vec<Vec<Ast>>>> = FxHashMap::default();
@@ -247,7 +309,7 @@ impl EarleyParser {
 
         while let Some(task) = tasks.pop() {
             match task {
-                BuildTask::Item(key) => {
+                BuildAllTask::Item(key) => {
                     let left = uses.get_mut(&key).map_or(0, |left| {
                         *left = left.saturating_sub(1);
                         *left
@@ -268,13 +330,13 @@ impl EarleyParser {
                         continue;
                     }
                     active.insert(key, cycles);
-                    tasks.push(BuildTask::Leave(key));
+                    tasks.push(BuildAllTask::Leave(key));
                     for backpointer in chart.derivations(key).rev() {
-                        tasks.push(BuildTask::Merge);
+                        tasks.push(BuildAllTask::Merge);
                         Self::expand(chart, backpointer, &mut tasks);
                     }
                 }
-                BuildTask::Leave(key) => {
+                BuildAllTask::Leave(key) => {
                     // If something was left out, the result depends on where the item is used.
                     if active.remove(&key) == Some(cycles)
                         && uses.get(&key).is_some_and(|left| *left > 0)
@@ -283,8 +345,8 @@ impl EarleyParser {
                         finished.insert(key, value.clone());
                     }
                 }
-                BuildTask::Empty => values.push(Rc::new(vec![vec![]])),
-                BuildTask::Merge => {
+                BuildAllTask::Empty => values.push(Rc::new(vec![vec![]])),
+                BuildAllTask::Merge => {
                     let derivations = values.pop().unwrap_or_default();
                     if let Some(all) = values.last_mut() {
                         if all.is_empty() {
@@ -294,28 +356,19 @@ impl EarleyParser {
                         }
                     }
                 }
-                BuildTask::Token(token) => {
+                BuildAllTask::Token(token) => {
                     if let Some(all) = values.last_mut() {
                         for seq in Rc::make_mut(all) {
                             seq.push(Ast::Token(token.clone()));
                         }
                     }
                 }
-                BuildTask::Attach { rule, swapped } => {
-                    let second = values.pop().unwrap_or_default();
-                    let first = values.pop().unwrap_or_default();
-                    let (heads, seqs) = if swapped {
-                        (second, first)
-                    } else {
-                        (first, second)
-                    };
+                BuildAllTask::Attach(rule) => {
+                    let seqs = values.pop().unwrap_or_default();
+                    let heads = values.pop().unwrap_or_default();
                     let tails: Vec<Vec<Ast>> = Rc::unwrap_or_clone(seqs)
                         .into_iter()
-                        .map(|seq| {
-                            let mut tail = Vec::new();
-                            self.attach(&mut tail, rule, seq);
-                            tail
-                        })
+                        .map(|seq| Self::contribution(rule, seq))
                         .collect();
                     let joined = if heads.len() == 1 && tails.len() == 1 {
                         let mut heads = Rc::unwrap_or_clone(heads);
@@ -363,6 +416,12 @@ impl ParserBackend for EarleyParser {
                 return Ok(ast);
             }
         }
+        if let Some(tables) = self.tables(token_iter.get_text()) {
+            let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
+            if let Ok(ast) = tables.parse_unique(&mut tokenizer) {
+                return Ok(ast);
+            }
+        }
         let mut has_alternatives = false;
         let result = self.parse_preferred(token_iter, &mut has_alternatives);
         if result.is_err() && has_alternatives {
@@ -384,9 +443,17 @@ impl EarleyParser {
         candidates: &mut Vec<Candidate<'g>>,
     ) {
         candidates.clear();
+        if from == chart.column_start() {
+            tokenizer.look_ahead(|ahead| chart.look_ahead(ahead));
+        }
         let mut item = from;
         while item < chart.end() {
-            match self.rules.step(chart.items[item].place) {
+            let place = chart.items[item].place;
+            if !chart.can_advance(item) {
+                item += 1;
+                continue;
+            }
+            match self.rules.step(place) {
                 Step::Complete => chart.complete(item, use_leo),
                 Step::NonTerminal(symbol) => {
                     let entry = chart.entry(symbol);
@@ -433,7 +500,7 @@ impl EarleyParser {
         has_alternatives: &mut bool,
     ) -> Result<Ast, SwiftletError> {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
-        let mut chart = Chart::new(&self.rules, self.keeps_one_derivation());
+        let mut chart = self.new_chart();
         let mut candidates = Vec::new();
 
         #[cfg(feature = "debug")]
@@ -482,8 +549,15 @@ impl EarleyParser {
                 || (tokenizer.at_end() && self.accepted_item(&chart).is_some());
 
             chart.start_column();
+            let mut previous: Option<(&Arc<Symbol>, u32)> = None;
             for candidate in &candidates[..used] {
-                chart.insert(chart.scan(candidate.item, candidate.token(tokenizer)));
+                // Items that wait for the same terminal share the token.
+                let token = match previous {
+                    Some((symbol, token)) if Arc::ptr_eq(symbol, candidate.symbol) => token,
+                    _ => chart.add_token(candidate.token(tokenizer)),
+                };
+                previous = Some((candidate.symbol, token));
+                chart.insert(chart.scan(candidate.item, token));
             }
             tokenizer.commit_position(best.probe.next_start, best.probe.next_line);
         }
@@ -493,6 +567,11 @@ impl EarleyParser {
         {
             return Ok(ast);
         }
+        if chart.skips_dead() {
+            chart.restart_column_with_all_items();
+            let from = chart.column_start();
+            self.process_column(&mut chart, from, true, tokenizer, &mut candidates);
+        }
         self.unexpected(&chart, tokenizer)
     }
 
@@ -500,7 +579,7 @@ impl EarleyParser {
     ///
     /// Columns stand for positions in the text, and are processed from left to right.
     fn parse_all_tokens(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let mut chart = Chart::new(&self.rules, self.keeps_one_derivation());
+        let mut chart = self.new_chart();
         let mut candidates = Vec::new();
         // Positions that a token ends at -> their line and the items to start the column with.
         let mut pending: BTreeMap<usize, (usize, Vec<Item>)> = BTreeMap::new();
@@ -517,7 +596,8 @@ impl EarleyParser {
                 processed = chart.end();
                 for candidate in &candidates {
                     let probe = &candidate.probe;
-                    let item = chart.scan(candidate.item, candidate.token(tokenizer));
+                    let token = chart.add_token(candidate.token(tokenizer));
+                    let item = chart.scan(candidate.item, token);
                     if probe.next_start == position {
                         chart.insert(item);
                     } else {
@@ -535,6 +615,10 @@ impl EarleyParser {
             }
 
             let Some((next, (line, items))) = pending.pop_first() else {
+                if chart.skips_dead() {
+                    chart.restart_column_with_all_items();
+                    continue;
+                }
                 return self.unexpected(&chart, tokenizer);
             };
             position = next;
@@ -544,6 +628,12 @@ impl EarleyParser {
                 chart.insert(item);
             }
         }
+    }
+
+    fn new_chart(&self) -> Chart<'_> {
+        // The debug output lists all items.
+        let skips_dead = !self.parser_config.debug;
+        Chart::new(&self.rules, self.keeps_one_derivation(), skips_dead)
     }
 
     /// Returns whether one derivation per item is enough to build the result.
@@ -696,7 +786,7 @@ impl EarleyParser {
                 // Leo items only exist when a single derivation is kept.
                 Backpointer::Init | Backpointer::Leo { .. } => {}
                 Backpointer::Scan { parent, token } => {
-                    steps.push(Action::Shift(token));
+                    steps.push(Action::Shift(&chart.tokens[*token]));
                     steps.push(Action::Item(*parent));
                 }
                 Backpointer::Complete { parent, completer } => {
@@ -955,5 +1045,291 @@ mod tests {
             }
         }
         assert!(compared > 4000, "{compared}");
+    }
+
+    /// A grammar, the pieces that its texts consist of, and whether it gets LR tables.
+    struct Case {
+        grammar: &'static str,
+        pieces: &'static [&'static str],
+        has_tables: bool,
+    }
+
+    const CASES: &[Case] = &[
+        // Left recursion, `?rule`, aliases and ignored text.
+        Case {
+            grammar: r#"
+            start: sum
+            ?sum: product | sum "+" product -> add
+            ?product: atom | product "*" atom
+            ?atom: N | "(" sum ")"
+            N: /[0-9]+/
+            %ignore " "
+            "#,
+            pieces: &["1", "+", "*", "(", ")", " "],
+            has_tables: true,
+        },
+        // Repetitions, options and hidden rules.
+        Case {
+            grammar: r#"
+            start: _item* tail?
+            _item: "a" | "[" _item* "]" | pair
+            pair: "b" ["c"]
+            tail: "." "a"+
+            "#,
+            pieces: &["a", "b", "c", "[", "]", "."],
+            has_tables: true,
+        },
+        // Right recursion, which uses Leo items, and an empty rule.
+        Case {
+            grammar: r#"
+            start: list
+            list: "a" list | "b" _more | end
+            _more: list
+            end: "c"?
+            "#,
+            pieces: &["a", "b", "c", "d"],
+            has_tables: true,
+        },
+        // Keywords, names and comments that start like an operator.
+        Case {
+            grammar: r#"
+            start: stmt+
+            stmt: "if" NAME ";" | NAME ("/" NAME)? ";"
+            NAME: /[a-z]+/
+            %ignore /\/\/[^\n]*/
+            %ignore /[ \n]+/
+            "#,
+            pieces: &["if", "x", "/", ";", " ", "\n"],
+            has_tables: true,
+        },
+        // Two terminals match the same text, and either can be right, so the tables have to give up.
+        Case {
+            grammar: r#"
+            start: (a | b) (";" (a | b))*
+            a: A "."?
+            b: B "!"?
+            A: /[a-z]+/
+            B: /[a-y]+/
+            "#,
+            pieces: &["a", "z", ".", "!", ";"],
+            has_tables: true,
+        },
+        // The preferred token is a dead end, so all tokens have to be tried.
+        Case {
+            grammar: r#"
+            start: A "b" "c"? | "a" "d"
+            A: /a+b?/
+            "#,
+            pieces: &["a", "b", "c", "d"],
+            has_tables: true,
+        },
+        // A terminal that can match nothing.
+        Case {
+            grammar: r#"
+            start: "a" OPT "b" OPT
+            OPT: /x*/
+            "#,
+            pieces: &["a", "b", "x", "y"],
+            has_tables: true,
+        },
+        // Characters of several bytes.
+        Case {
+            grammar: r#"
+            start: ("é" | "è" W | W "€")+
+            W: /ü+/
+            "#,
+            pieces: &["é", "è", "ü", "€", "a"],
+            has_tables: true,
+        },
+        // LR(1), but not LALR(1).
+        Case {
+            grammar: r#"
+            start: "a" e "c" | "a" f "d" | "b" f "c" | "b" e "d"
+            e: "e"
+            f: "e"
+            "#,
+            pieces: &["a", "b", "c", "d", "e"],
+            has_tables: false,
+        },
+        // Ambiguous grammars.
+        Case {
+            grammar: r#"
+            start: e
+            e: e "+" e | "1" | "(" e ")"
+            "#,
+            pieces: &["1", "+", "(", ")"],
+            has_tables: false,
+        },
+        Case {
+            grammar: r#"
+            start: a "y"?
+            a: "x" | "x"
+            "#,
+            pieces: &["x", "y"],
+            has_tables: false,
+        },
+        Case {
+            grammar: r#"
+            start: (a | b)+
+            a.2: "x"
+            b.1: "x" "y"?
+            "#,
+            pieces: &["x", "y", "z"],
+            has_tables: false,
+        },
+        Case {
+            grammar: r#"
+            start: e
+            e: e "+" e | e "^" e | "1"
+            %left "+"
+            %right "^"
+            "#,
+            pieces: &["1", "+", "^", "2"],
+            has_tables: false,
+        },
+    ];
+
+    /// Returns every text of at most `length` pieces.
+    fn texts(pieces: &[&str], length: u32) -> Vec<String> {
+        let mut texts = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..length {
+            let end = texts.len();
+            for index in from..end {
+                for piece in pieces {
+                    texts.push(format!("{}{piece}", texts[index]));
+                }
+            }
+            from = end;
+        }
+        texts
+    }
+
+    fn earley(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity, debug: bool) -> EarleyParser {
+        let config = ParserConfig {
+            ambiguity: ambiguity.clone(),
+            debug,
+            ..ParserConfig::default()
+        };
+        EarleyParser::new(frontend.clone(), Arc::new(config))
+    }
+
+    /// Returns a parser that neither uses tables nor leaves out items.
+    fn plain(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity) -> EarleyParser {
+        let parser = earley(frontend, ambiguity, true);
+        assert!(!parser.new_chart().skips_dead());
+        assert!(parser.shortcut.is_none());
+        assert!(parser.tables(&"x".repeat(100_000)).is_none());
+        parser
+    }
+
+    /// Returns a parser that leaves out items, but never uses tables.
+    fn without_tables(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity) -> EarleyParser {
+        let parser = earley(frontend, ambiguity, false);
+        assert!(parser.new_chart().skips_dead());
+        assert!(parser.tables.set(None).is_ok());
+        parser
+    }
+
+    /// Returns a parser that uses tables from the first text on, if the grammar allows it.
+    fn with_tables(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity) -> EarleyParser {
+        let parser = earley(frontend, ambiguity, false);
+        parser.parsed.store(usize::MAX, Ordering::Relaxed);
+        parser.tables("");
+        parser
+    }
+
+    /// Describes all of the tree, including the positions of tokens, or the error message.
+    fn outcome(parser: &EarleyParser, text: &str) -> String {
+        match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
+            Ok(ast) => format!("{ast:?}"),
+            Err(err) => format!("error: {err}"),
+        }
+    }
+
+    /// Compares `parser` to a plain one for all short texts of a grammar.
+    fn assert_same_outcomes(
+        create: fn(&Arc<GrammarRuntime>, &Ambiguity) -> EarleyParser,
+        check: fn(&Case, &EarleyParser),
+    ) {
+        for case in CASES {
+            let frontend = test_frontend(case.grammar, Arc::new(ParserConfig::default()));
+            for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+                let plain = plain(&frontend, &ambiguity);
+                let parser = create(&frontend, &ambiguity);
+                check(case, &parser);
+                let mut accepted = 0;
+                for text in texts(case.pieces, 5) {
+                    let expected = outcome(&plain, &text);
+                    accepted += u32::from(!expected.starts_with("error"));
+                    assert_eq!(
+                        outcome(&parser, &text),
+                        expected,
+                        "{text:?} {ambiguity:?}\n{}",
+                        case.grammar
+                    );
+                }
+                assert!(accepted > 0, "no text matches\n{}", case.grammar);
+            }
+        }
+    }
+
+    #[test]
+    fn leaving_out_items_changes_no_result() {
+        assert_same_outcomes(without_tables, |_, _| {});
+    }
+
+    #[test]
+    fn tables_change_no_result() {
+        assert_same_outcomes(with_tables, |case, parser| {
+            let has_tables = parser.tables("").is_some();
+            assert_eq!(has_tables, case.has_tables, "{}", case.grammar);
+        });
+    }
+
+    #[test]
+    fn tables_are_created_once_enough_text_was_parsed() {
+        let frontend = test_frontend(CASES[0].grammar, Arc::new(ParserConfig::default()));
+        let parser = earley(&frontend, &Ambiguity::Resolve, false);
+        let plain = plain(&frontend, &Ambiguity::Resolve);
+        let text = "1 + 2 * (3 + 4)";
+        let expected = outcome(&plain, text);
+
+        assert_eq!(outcome(&parser, text), expected);
+        assert!(parser.tables.get().is_none(), "created too early");
+        let cost = parser.rules.len() * parser.rules.len();
+        for _ in 0..cost.div_ceil(text.len()) {
+            assert_eq!(outcome(&parser, text), expected);
+        }
+        let tables = parser.tables.get().and_then(Option::as_ref);
+        let tables = tables.expect("tables should exist by now");
+        // The parser really gets its result from them.
+        let ast = tables.parse_unique(&mut frontend.tokenizer(text));
+        assert_eq!(format!("{:?}", ast.unwrap()), expected);
+    }
+
+    #[test]
+    fn a_hidden_start_rule_gets_no_tables() {
+        let frontend = test_frontend("_top: \"a\"+", Arc::new(ParserConfig::default()));
+        let config = ParserConfig {
+            start: "_top".to_string(),
+            ..ParserConfig::default()
+        };
+        let parser = EarleyParser::new(frontend, Arc::new(config));
+        assert!(parser.tables(&"a".repeat(100_000)).is_none());
+    }
+
+    /// Items share a token only if they wait for the same terminal.
+    #[test]
+    fn terminals_that_match_the_same_text_keep_their_own_tokens() {
+        let grammar = "start: a | b\na: A\nb: B\nA: /[a-z]/\nB: /[a-y]/";
+        let frontend = test_frontend(grammar, Arc::new(ParserConfig::default()));
+        for create in [plain, without_tables, with_tables] {
+            let parser = create(&frontend, &Ambiguity::Explicit);
+            let ast = parser.parse(&mut frontend.tokenizer("x")).unwrap();
+            let mut terminals: Vec<&str> = ast.tokens().map(|token| token.terminal()).collect();
+            terminals.sort_unstable();
+            assert_eq!(terminals, ["A", "B"]);
+        }
     }
 }
