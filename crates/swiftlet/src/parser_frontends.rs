@@ -21,12 +21,34 @@ impl GrammarRules {
             .iter()
             .map(|name| Arc::new(Symbol::Terminal(name.clone())))
             .collect::<FxHashSet<_>>();
-        let all_expansions = rules.values().flatten().cloned().collect();
+        // Sorted, so that the same grammar always leads to the same tables.
+        let mut names: Vec<_> = rules.keys().collect();
+        names.sort_unstable_by_key(|name| name.as_str());
+        let all_expansions = names
+            .into_iter()
+            .flat_map(|name| rules[name].iter().cloned())
+            .collect();
         Self {
             rules: rules.into_iter().collect(),
             ignore_symbols: Arc::new(ignore_symbols),
             all_expansions,
             precedence: HashMap::new(),
+        }
+    }
+
+    /// Creates the configuration from all rules in the order that tables number them.
+    pub(crate) fn from_list(all_expansions: Vec<Arc<Rule>>, ignores: Vec<String>) -> Self {
+        let mut rules: FxHashMap<Arc<Symbol>, Vec<Arc<Rule>>> = FxHashMap::default();
+        for rule in &all_expansions {
+            rules
+                .entry(rule.origin.clone())
+                .or_default()
+                .push(rule.clone());
+        }
+        Self {
+            rules,
+            all_expansions,
+            ..Self::new(HashMap::new(), ignores)
         }
     }
 

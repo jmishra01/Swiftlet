@@ -1,4 +1,5 @@
 use crate::ast::NodeName;
+use crate::compiled::{Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
@@ -8,7 +9,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Distinguishes grammar terminals from non-terminals.
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -75,7 +76,44 @@ impl Debug for Symbol {
 #[derive(Debug, Clone)]
 pub(crate) enum Pattern {
     PatternStr(String),
-    PatternRegex(Regex),
+    PatternRegex(LazyRegex),
+}
+
+/// A regex that is compiled when it is first needed. Scanners make many of them unnecessary.
+#[derive(Debug, Clone)]
+pub(crate) struct LazyRegex {
+    source: String,
+    flags: RegexFlag,
+    regex: OnceLock<Regex>,
+}
+
+impl LazyRegex {
+    fn new(source: String, flags: RegexFlag) -> Self {
+        Self {
+            source,
+            flags,
+            regex: OnceLock::new(),
+        }
+    }
+
+    fn compile(&self) -> Result<Regex, Box<fancy_regex::Error>> {
+        RegexBuilder::new(&self.source)
+            .case_insensitive(self.flags.i)
+            .multi_line(self.flags.m)
+            .dot_matches_new_line(self.flags.s)
+            .unicode_mode(self.flags.u)
+            .verbose_mode(self.flags.x)
+            .build()
+            .map_err(Box::new)
+    }
+
+    /// Returns the regex, whose source must be known to be valid.
+    fn get(&self) -> &Regex {
+        self.regex.get_or_init(|| {
+            self.compile()
+                .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
+        })
+    }
 }
 
 impl Pattern {
@@ -89,7 +127,7 @@ impl Pattern {
                 None
             }
             Pattern::PatternRegex(regex) => {
-                if let Ok(Some(mt)) = regex.find(text) {
+                if let Ok(Some(mt)) = regex.get().find(text) {
                     return Some((mt.end(), mt.as_str().len()));
                 }
                 None
@@ -304,18 +342,16 @@ impl TerminalDef {
             // a trailing `# comment` in a verbose pattern.
             let end = if regex_flag.x { "\n" } else { "" };
             let anchored = format!("^(?:{value}{end})");
-            let rb = RegexBuilder::new(&anchored)
-                .case_insensitive(regex_flag.i)
-                .multi_line(regex_flag.m)
-                .dot_matches_new_line(regex_flag.s)
-                .unicode_mode(regex_flag.u)
-                .verbose_mode(regex_flag.x)
-                .build()
-                .map_err(|err| {
-                    GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
-                })?;
-            let pr = Pattern::PatternRegex(rb);
             let hir = parse_regex(&anchored, &regex_flag);
+            let regex = LazyRegex::new(anchored, regex_flag);
+            // Reports an invalid pattern now rather than later.
+            let compiled = regex.compile().map_err(|err| {
+                GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
+            })?;
+            let pr = Pattern::PatternRegex(LazyRegex {
+                regex: OnceLock::from(compiled),
+                ..regex
+            });
 
             let (min, max) = match re_parser::parse(value) {
                 Ok(re_ast) => (re_ast.min_width(), re_ast.max_width().unwrap_or(usize::MAX)),
@@ -343,6 +379,73 @@ impl TerminalDef {
             first_bytes: hir.as_ref().and_then(FirstBytes::of_regex),
             has_newlines: hir.as_ref().is_none_or(may_contain_newline),
             scanner: hir.as_ref().and_then(Scanner::new),
+        })
+    }
+
+    /// Writes all but the name.
+    pub(crate) fn write(&self, writer: &mut Writer) {
+        writer.text(&self.value);
+        writer.option(
+            match &self.pattern {
+                Pattern::PatternStr(_) => None,
+                Pattern::PatternRegex(regex) => Some(regex),
+            },
+            |writer, LazyRegex { source, flags, .. }| {
+                writer.text(source);
+                for flag in [flags.i, flags.m, flags.s, flags.u, flags.x] {
+                    writer.flag(flag);
+                }
+            },
+        );
+        writer.index(self.min_width);
+        writer.index(self.max_width);
+        writer.signed(self.priority as i64);
+        writer.flag(self.is_literal);
+        writer.flag(self.is_in_rule);
+        writer.index(self.order);
+        writer.option(self.first_bytes.as_ref(), |writer, bytes| {
+            bytes.0.iter().for_each(|word| writer.number(*word));
+        });
+        writer.flag(self.has_newlines);
+        writer.option(self.scanner.as_ref(), |writer, scanner| {
+            scanner.write(writer);
+        });
+    }
+
+    pub(crate) fn read(reader: &mut Reader, name: Arc<Symbol>) -> Option<Self> {
+        let value = reader.text()?.to_string();
+        let regex = reader.option(|reader| {
+            let source = reader.text()?.to_string();
+            let flags = RegexFlag {
+                i: reader.flag()?,
+                m: reader.flag()?,
+                s: reader.flag()?,
+                u: reader.flag()?,
+                x: reader.flag()?,
+            };
+            Some(LazyRegex::new(source, flags))
+        })?;
+        Some(Self {
+            name,
+            // The text of a literal is its value.
+            pattern: regex
+                .map_or_else(|| Pattern::PatternStr(value.clone()), Pattern::PatternRegex),
+            value,
+            min_width: reader.index()?,
+            max_width: reader.index()?,
+            priority: reader.signed()?.try_into().ok()?,
+            is_literal: reader.flag()?,
+            is_in_rule: reader.flag()?,
+            order: reader.index()?,
+            first_bytes: reader.option(|reader| {
+                let mut words = [0; 4];
+                for word in &mut words {
+                    *word = reader.number()?;
+                }
+                Some(FirstBytes(words))
+            })?,
+            has_newlines: reader.flag()?,
+            scanner: reader.option(Scanner::read)?,
         })
     }
 
@@ -871,6 +974,13 @@ impl LexerConf {
     /// Returns the [`TerminalDef`] registered for `name`, or `None` if unknown.
     pub(crate) fn get_terminal_def(&self, name: &Arc<Symbol>) -> Option<&Arc<TerminalDef>> {
         self.sym_terminal_def.get(name)
+    }
+
+    /// Returns all terminal definitions, in the order of the grammar.
+    pub(crate) fn terminals(&self) -> Vec<&Arc<TerminalDef>> {
+        let mut terminals: Vec<_> = self.sym_terminal_def.values().collect();
+        terminals.sort_by_key(|def| (def.order, def.name.as_str()));
+        terminals
     }
 
     /// Creates a tokenizer over `text` with a provided ignore-symbol set.

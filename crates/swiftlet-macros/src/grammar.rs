@@ -1,7 +1,8 @@
 //! Reads, checks and expands the input of `grammar!`.
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Literal, Span, TokenStream};
 use quote::quote;
+use swiftlet::compiled;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
@@ -287,6 +288,21 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         text,
     } = &grammar;
     let fields = options.fields();
+    let create = match compiled::encode(&parser) {
+        Some(tables) => {
+            let tables = Literal::byte_string(&tables);
+            quote! {
+                static TABLES: &[u8] = #tables;
+                ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config)
+            }
+        }
+        // Earley has no tables that could be made in advance.
+        None => quote! {
+            ::swiftlet::Swiftlet::from_str(#name::GRAMMAR)
+                .expect("the grammar was checked at compile time")
+                .parser(config)
+        },
+    };
     let actions = match &options.actions {
         Some(actions) => expand_actions(visibility, name, actions, &parser.node_names())?,
         None => TokenStream::new(),
@@ -309,9 +325,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
                             #fields
                             ..::std::default::Default::default()
                         };
-                        ::swiftlet::Swiftlet::from_str(#name::GRAMMAR)
-                            .expect("the grammar was checked at compile time")
-                            .parser(config)
+                        #create
                     });
                 &PARSER
             }
@@ -361,6 +375,18 @@ mod tests {
         assert_error(quote!(A, algorithm = LALR, #text), "has a conflict");
         assert!(expand(quote!(A, algorithm = Earley, #text)).is_ok());
         assert!(expand(quote!(A, #text)).is_ok());
+    }
+
+    #[test]
+    fn only_table_parsers_are_created_in_advance() {
+        for (algorithm, has_tables) in [("Earley", false), ("CLR", true), ("LALR", true)] {
+            let algorithm = Ident::new(algorithm, Span::call_site());
+            let input = quote!(A, algorithm = #algorithm, "start: \"a\" | /b+/");
+            let code = expand(input.clone()).unwrap().to_string();
+            assert_eq!(code.contains("TABLES"), has_tables);
+            // Otherwise every build would lead to another program.
+            assert_eq!(code, expand(input).unwrap().to_string());
+        }
     }
 
     #[test]

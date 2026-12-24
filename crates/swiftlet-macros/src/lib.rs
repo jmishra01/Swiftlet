@@ -26,6 +26,10 @@ mod grammar;
 ///   and later calls return the same one.
 /// * `GRAMMAR`, the text of the grammar.
 ///
+/// With CLR and LALR, the macro puts the finished tables into the program, so that creating the
+/// parser is much faster than loading the grammar. With Earley, the default, the grammar is loaded
+/// by the first call of `parser()`. Parsing itself is as fast as without the macro.
+///
 /// # Options
 ///
 /// They go between the name and the grammar, in any order. All but `actions` have the names and

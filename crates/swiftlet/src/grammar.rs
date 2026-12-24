@@ -1,3 +1,4 @@
+use crate::compiled::{Reader, Symbols, Writer, read_symbol};
 use crate::lexer::{Symbol, get_symbol};
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -171,6 +172,44 @@ impl Rule {
     /// Returns the rule priority used for conflict resolution
     pub fn priority(&self) -> usize {
         self.rule_option.priority()
+    }
+
+    /// Writes all but the precedence, which tables have taken into account already.
+    pub(crate) fn write(&self, writer: &mut Writer, symbols: &mut Symbols) {
+        let RuleMeta {
+            expand,
+            priority,
+            alias_rule,
+            is_alias,
+            is_helper,
+        } = self.rule_option.as_ref();
+        symbols.write(writer, &self.origin);
+        writer.list(self.expansion.iter(), |writer, symbol| {
+            symbols.write(writer, symbol);
+        });
+        writer.index(self.order);
+        writer.flag(*expand);
+        writer.index(*priority);
+        writer.option(alias_rule.as_ref(), |writer, aliases| {
+            writer.list(aliases.iter(), |writer, alias| writer.text(alias));
+        });
+        writer.flag(*is_alias);
+        writer.flag(*is_helper);
+    }
+
+    pub(crate) fn read(reader: &mut Reader, symbols: &[Arc<Symbol>]) -> Option<Self> {
+        let origin = read_symbol(reader, symbols)?;
+        let expansion = reader.list(|reader| read_symbol(reader, symbols))?;
+        let order = reader.index()?;
+        let meta = RuleMeta {
+            expand: reader.flag()?,
+            priority: reader.index()?,
+            alias_rule: reader
+                .option(|reader| reader.list(|reader| Some(reader.text()?.to_string())))?,
+            is_alias: reader.flag()?,
+            is_helper: reader.flag()?,
+        };
+        Some(Self::new(origin, expansion, Arc::new(meta), order))
     }
 
     /// Returns the expansion length.

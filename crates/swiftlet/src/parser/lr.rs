@@ -320,7 +320,16 @@ impl LrParser {
             &goto,
             use_priorities,
         );
+        Self::from_table(parser_frontend, parser_conf, rules, table)
+    }
 
+    /// Creates a parser from a table in its final form.
+    pub(crate) fn from_table(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_conf: Arc<ParserConfig>,
+        rules: Vec<Arc<Rule>>,
+        table: LrTable,
+    ) -> Self {
         let lexer = parser_frontend.get_lexer();
         let is_hidden = table
             .terminals()
@@ -352,6 +361,14 @@ impl LrParser {
             is_hidden,
             names,
         }
+    }
+
+    pub(crate) fn rules(&self) -> &[Arc<Rule>] {
+        &self.rules
+    }
+
+    pub(crate) fn table(&self) -> &LrTable {
+        &self.table
     }
 
     /// Parses with the preferred token at every position, without trying the others.

@@ -1,6 +1,7 @@
 //! ACTION and GOTO tables in the form that the LR driver reads: symbols are numbered, so that
 //! looking up an entry is indexing into an array.
 
+use crate::compiled::{Reader, Symbols, Writer, read_symbol};
 use crate::grammar::Rule;
 use crate::lexer::{LexerConf, LookAhead, OnlyTerminal, Symbol, TerminalDef};
 use crate::parser::lr::{Action, GoTo, ParseAction, get_last_symbol, unexpected_symbol};
@@ -28,6 +29,28 @@ pub(crate) enum Cell {
     Accept,
     /// Several actions are possible, and neither precedence nor priority decides between them.
     Conflict,
+}
+
+impl Cell {
+    /// Returns a number for the cell, or `None` if it is a conflict.
+    fn to_number(self) -> Option<u32> {
+        match self {
+            Cell::Error => Some(0),
+            Cell::Accept => Some(1),
+            Cell::Shift(state) => Some(2 + 2 * state),
+            Cell::Reduce(rule) => Some(3 + 2 * rule),
+            Cell::Conflict => None,
+        }
+    }
+
+    fn from_number(number: u32) -> Self {
+        match number {
+            0 => Cell::Error,
+            1 => Cell::Accept,
+            _ if number.is_multiple_of(2) => Cell::Shift(number / 2 - 1),
+            _ => Cell::Reduce(number / 2 - 1),
+        }
+    }
 }
 
 /// Entry of the table behind [`OnlyTerminal`].
@@ -152,12 +175,7 @@ impl LrTable {
         goto: &GoTo,
         use_priorities: bool,
     ) -> Self {
-        let mut non_terminal_ids: FxHashMap<&Arc<Symbol>, usize> = FxHashMap::default();
-        let mut origins = Vec::with_capacity(rules.len());
-        for rule in rules {
-            let next = non_terminal_ids.len();
-            origins.push(*non_terminal_ids.entry(&rule.origin).or_insert(next));
-        }
+        let (non_terminal_ids, origins) = number_origins(rules);
         let non_terminals = non_terminal_ids.len();
 
         let mut terminals = vec![get_last_symbol(), unexpected_symbol()];
@@ -232,6 +250,63 @@ impl LrTable {
         }
     }
 
+    /// Writes the table, or returns `None` if it has conflicts.
+    pub(crate) fn write(&self, writer: &mut Writer, symbols: &mut Symbols) -> Option<()> {
+        writer.list(self.terminals.iter(), |writer, symbol| {
+            symbols.write(writer, symbol);
+        });
+        writer.list(self.expected.iter(), |writer, expected| {
+            writer.list(expected.terminals.iter(), |writer, (id, _)| {
+                writer.index(*id);
+            });
+        });
+        writer.list(self.expected_in.iter(), |writer, index| {
+            writer.index(*index);
+        });
+        let cells: Option<Vec<u32>> = self.actions.iter().map(|cell| cell.to_number()).collect();
+        writer.sparse(&cells?);
+        // Leaves 0 for a missing entry.
+        let gotos: Vec<u32> = self.gotos.iter().map(|next| next.wrapping_add(1)).collect();
+        writer.sparse(&gotos);
+        Some(())
+    }
+
+    /// Reads a table for these rules, which must be in the order that they were numbered in.
+    pub(crate) fn read(
+        reader: &mut Reader,
+        symbols: &[Arc<Symbol>],
+        lexer: &LexerConf,
+        rules: &[Arc<Rule>],
+    ) -> Option<Self> {
+        let (non_terminal_ids, origins) = number_origins(rules);
+        let non_terminals = non_terminal_ids.len();
+        let terminals = reader.list(|reader| read_symbol(reader, symbols))?;
+        let expected = reader.list(|reader| {
+            let terminals = reader.list(|reader| {
+                let id = reader.index()?;
+                Some((id, lexer.get_terminal_def(terminals.get(id)?)?.clone()))
+            })?;
+            Some(Expected::new(terminals))
+        })?;
+        let expected_in = reader.list(|reader| {
+            let index = reader.index()?;
+            (index < expected.len()).then_some(index)
+        })?;
+        let states = expected_in.len();
+        let cells = reader.sparse(states.checked_mul(terminals.len())?)?;
+        let gotos = reader.sparse(states.checked_mul(non_terminals)?)?;
+        Some(Self {
+            terminals,
+            actions: cells.into_iter().map(Cell::from_number).collect(),
+            conflicts: FxHashMap::default(),
+            gotos: gotos.into_iter().map(|next| next.wrapping_sub(1)).collect(),
+            non_terminals,
+            origins,
+            expected,
+            expected_in,
+        })
+    }
+
     pub(crate) fn action(&self, state: usize, terminal: usize) -> Cell {
         self.actions[state * self.terminals.len() + terminal]
     }
@@ -298,6 +373,17 @@ impl LrTable {
             .min_by_key(|(state, terminal, _)| (*state, terminal.as_str()))
             .map(|(_, terminal, actions)| (terminal, actions))
     }
+}
+
+/// Numbers the non-terminals that `rules` define, and returns the number for each rule as well.
+fn number_origins(rules: &[Arc<Rule>]) -> (FxHashMap<&Arc<Symbol>, usize>, Vec<usize>) {
+    let mut ids: FxHashMap<&Arc<Symbol>, usize> = FxHashMap::default();
+    let mut origins = Vec::with_capacity(rules.len());
+    for rule in rules {
+        let next = ids.len();
+        origins.push(*ids.entry(&rule.origin).or_insert(next));
+    }
+    (ids, origins)
 }
 
 /// Picks the action to take. Priorities only settle a choice between reductions, and only if they

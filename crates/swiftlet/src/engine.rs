@@ -5,7 +5,7 @@ use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
 use crate::node_names::node_names;
-use crate::parser::lr::ActionBuilder;
+use crate::parser::lr::{ActionBuilder, LrParser};
 use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser, lalr::LalrParser};
 use crate::parser_frontends::GrammarRuntime;
 use std::sync::Arc;
@@ -55,16 +55,55 @@ impl ParserEngine {
             Algorithm::CLR => Backend::Clr(ClrParser::new(parser_frontend, parser_conf)),
             Algorithm::LALR => Backend::Lalr(LalrParser::new(parser_frontend, parser_conf)),
         });
-        let has_alias_suffixes = frontend
-            .get_parser()
-            .rules
-            .keys()
-            .any(|name| name.as_str().contains(ALIAS_SEPARATOR));
+        let has_alias_suffixes = Self::has_alias_suffixes(&frontend);
         Self {
             frontend,
             parser,
             config,
             has_alias_suffixes,
+        }
+    }
+
+    /// Creates a parser engine from finished tables.
+    pub(crate) fn from_tables(
+        frontend: Arc<GrammarRuntime>,
+        config: Arc<ParserConfig>,
+        tables: LrParser,
+    ) -> Self {
+        let parser = match config.algorithm {
+            Algorithm::CLR => Backend::Clr(ClrParser::from_tables(tables)),
+            _ => Backend::Lalr(LalrParser::from_tables(tables)),
+        };
+        Self {
+            has_alias_suffixes: Self::has_alias_suffixes(&frontend),
+            frontend,
+            parser: Some(parser),
+            config,
+        }
+    }
+
+    fn has_alias_suffixes(frontend: &GrammarRuntime) -> bool {
+        frontend
+            .get_parser()
+            .rules
+            .keys()
+            .any(|name| name.as_str().contains(ALIAS_SEPARATOR))
+    }
+
+    pub(crate) fn frontend(&self) -> &GrammarRuntime {
+        &self.frontend
+    }
+
+    pub(crate) fn config(&self) -> &ParserConfig {
+        &self.config
+    }
+
+    /// Returns the tables of a CLR or LALR parser.
+    pub(crate) fn tables(&self) -> Option<&LrParser> {
+        match self.parser.as_ref()? {
+            Backend::Earley(_) => None,
+            Backend::Clr(parser) => Some(parser.tables()),
+            Backend::Lalr(parser) => Some(parser.tables()),
         }
     }
 

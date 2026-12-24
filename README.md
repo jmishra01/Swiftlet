@@ -164,7 +164,9 @@ swiftlet_macros::grammar! {
 let tree = Sum::parser().parse("1 + 2")?;
 ```
 
-The parser is still created while your program runs, by the first call of `Sum::parser()`. Later calls return the same one.
+The first call of `Sum::parser()` creates the parser, and later calls return the same one. With CLR and LALR, the finished
+tables are part of your program, so this takes well under a millisecond for most grammars. With Earley, the default, the
+grammar is still loaded while your program runs. Either way, parsing is as fast as without the macro.
 
 With `actions = SumActions`, the macro also generates a trait with a method for every rule. `Sum::parse_with` calls these
 methods to turn a text directly into your own values, and the compiler tells you if one is missing or misspelled. The
