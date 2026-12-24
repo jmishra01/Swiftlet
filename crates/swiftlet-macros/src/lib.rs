@@ -28,8 +28,8 @@ mod grammar;
 ///
 /// # Options
 ///
-/// They go between the name and the grammar, in any order. They have the names and the defaults of
-/// the fields of [`ParserConfig`](swiftlet::ParserConfig):
+/// They go between the name and the grammar, in any order. All but `actions` have the names and
+/// the defaults of the fields of [`ParserConfig`](swiftlet::ParserConfig):
 ///
 /// | Option | Value |
 /// |---|---|
@@ -38,6 +38,56 @@ mod grammar;
 /// | `ambiguity` | `Resolve` or `Explicit` |
 /// | `keep_all_tokens` | `true` or `false` |
 /// | `max_memory` | a constant expression: the number of bytes |
+/// | `actions` | the name of a trait to generate, see below |
+///
+/// # Actions
+///
+/// `actions` generates a trait like [`Actions`](swiftlet::actions::Actions), but with a method for
+/// every rule and alias, and a function `parse_with` that uses it. If the grammar and the methods
+/// do not fit together, for example after a rule was renamed, the code does not compile.
+///
+/// ```
+/// use swiftlet::actions::{Children, Lexeme};
+/// use swiftlet::error::SwiftletError;
+/// use swiftlet_macros::grammar;
+///
+/// grammar! {
+///     Calc, algorithm = LALR, keep_all_tokens = false, actions = CalcActions, r#"
+///         start: sum
+///         ?sum: sum "+" INT -> add | sum "-" INT -> sub | INT
+///         %import INT
+///     "#
+/// }
+///
+/// struct Calculator;
+///
+/// impl<'t> CalcActions<'t> for Calculator {
+///     type Value = i64;
+///     type Error = SwiftletError;
+///
+///     fn token(&mut self, _terminal: &str, token: Lexeme<'t>) -> Result<i64, SwiftletError> {
+///         Ok(token.text().parse().unwrap_or(i64::MAX))
+///     }
+///
+///     fn start(&mut self, children: Children<i64>) -> Result<i64, SwiftletError> {
+///         Ok(children.sum())
+///     }
+///
+///     fn add(&mut self, children: Children<i64>) -> Result<i64, SwiftletError> {
+///         Ok(children.sum())
+///     }
+///
+///     fn sub(&mut self, children: Children<i64>) -> Result<i64, SwiftletError> {
+///         Ok(children.reduce(|a, b| a - b).unwrap_or_default())
+///     }
+/// }
+///
+/// assert_eq!(Calc::parse_with("10-2+5", &mut Calculator).unwrap(), 13);
+/// ```
+///
+/// Rules that never get a node in the tree have no method, such as `?sum` above, which always has
+/// one child. This depends on `keep_all_tokens`, because strings count as children if they are
+/// kept. All tokens go to the method `token`, so no rule with a node can be named `token`.
 ///
 /// # Errors
 ///

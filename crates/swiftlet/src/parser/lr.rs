@@ -1,12 +1,13 @@
 //! Table-driven LR parsing shared by the CLR and LALR backends, which only differ in how they
 //! build the ACTION and GOTO tables.
 
+use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::TokenProbe;
 use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
 use crate::{
     ParserConfig,
-    ast::{ALIAS_SEPARATOR, Ast, drop_all, is_hidden_name},
+    ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name},
     grammar::{Rule, RuleMeta},
     lexer::{Pattern, Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
@@ -20,6 +21,7 @@ use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::iter::Iterator;
 use std::sync::Arc;
+use std::vec::Drain;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
 pub(crate) type Action = FxHashMap<(usize, Arc<Symbol>), IndexSet<ParseAction>>;
@@ -110,6 +112,176 @@ fn apply_precedence(grammar: &GrammarRules, rules: &[Arc<Rule>], action: &mut Ac
     }
 }
 
+/// Builds what [`LrParser::run`] returns.
+pub(crate) trait Builder {
+    type Node;
+    type Error: From<SwiftletError>;
+
+    /// About how many bytes a token and a rule take up.
+    const TOKEN_BYTES: usize;
+    const RULE_BYTES: usize;
+
+    fn token(
+        &mut self,
+        parser: &LrParser,
+        tokenizer: &Tokenizer,
+        lookahead: &Lookahead,
+    ) -> Result<Self::Node, Self::Error>;
+
+    /// Builds the node of the rule with this number.
+    fn rule(
+        &mut self,
+        parser: &LrParser,
+        rule: usize,
+        children: Drain<Self::Node>,
+    ) -> Result<Self::Node, Self::Error>;
+
+    /// Builds the root for a hidden start rule, which gets no node otherwise.
+    fn root(&mut self, name: &str, children: Vec<Self::Node>) -> Result<Self::Node, Self::Error>;
+
+    /// Returns whether `children` is just the node of an alias of `rule`.
+    fn is_alias(&self, parser: &LrParser, rule: &Rule, children: &[Self::Node]) -> bool;
+
+    /// Returns whether the text did not parse with the tokens so far.
+    fn is_rejection(error: &Self::Error) -> bool;
+
+    /// Drops the nodes of a failed parse.
+    fn discard(nodes: Vec<Self::Node>) {
+        drop(nodes);
+    }
+}
+
+fn is_rejection(error: &SwiftletError) -> bool {
+    matches!(
+        error,
+        SwiftletError::Parse(ParseError::FailedToParse { .. })
+    )
+}
+
+/// Builds the tree.
+struct TreeBuilder;
+
+impl Builder for TreeBuilder {
+    type Node = Ast;
+    type Error = SwiftletError;
+
+    const TOKEN_BYTES: usize = memory::LEAF + memory::TOKEN;
+    const RULE_BYTES: usize = memory::TREE;
+
+    #[inline]
+    fn token(
+        &mut self,
+        parser: &LrParser,
+        tokenizer: &Tokenizer,
+        lookahead: &Lookahead,
+    ) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Token(parser.token(tokenizer, lookahead)))
+    }
+
+    #[inline]
+    fn rule(
+        &mut self,
+        parser: &LrParser,
+        rule: usize,
+        children: Drain<Ast>,
+    ) -> Result<Ast, SwiftletError> {
+        let name = parser.rules[rule].origin.node_name();
+        Ok(Ast::Tree(name, children.collect()))
+    }
+
+    fn root(&mut self, name: &str, children: Vec<Ast>) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Tree(name.into(), children))
+    }
+
+    fn is_alias(&self, _: &LrParser, rule: &Rule, children: &[Ast]) -> bool {
+        seq_in_rule_alias(rule, children)
+    }
+
+    fn is_rejection(error: &SwiftletError) -> bool {
+        is_rejection(error)
+    }
+
+    fn discard(nodes: Vec<Ast>) {
+        // They may be deeply nested.
+        drop_all(nodes);
+    }
+}
+
+/// Runs the user's actions instead of building a tree.
+pub(crate) struct ActionBuilder<'t, 'a, A> {
+    /// The text that is parsed. The tokenizer has a copy of its own.
+    pub(crate) text: &'t str,
+    pub(crate) actions: &'a mut A,
+}
+
+impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
+    type Node = Tagged<A::Value>;
+    type Error = BuildError<A::Error>;
+
+    const TOKEN_BYTES: usize = size_of::<Tagged<A::Value>>();
+    const RULE_BYTES: usize = size_of::<Tagged<A::Value>>();
+
+    #[inline]
+    fn token(
+        &mut self,
+        parser: &LrParser,
+        _: &Tokenizer,
+        lookahead: &Lookahead,
+    ) -> Result<Self::Node, Self::Error> {
+        let Lookahead { terminal, probe } = lookahead;
+        let lexeme = Lexeme::new(self.text, probe.start, probe.next_start, probe.line);
+        self.actions
+            .token(parser.table.symbol(*terminal).as_str(), lexeme)
+            .map(|value| Tagged { value, rule: None })
+            .map_err(BuildError::Action)
+    }
+
+    #[inline]
+    fn rule(
+        &mut self,
+        parser: &LrParser,
+        rule: usize,
+        children: Drain<Self::Node>,
+    ) -> Result<Self::Node, Self::Error> {
+        self.actions
+            .rule(&parser.names[rule], Children::new(children))
+            .map(|value| Tagged {
+                value,
+                rule: Some(rule as u32),
+            })
+            .map_err(BuildError::Action)
+    }
+
+    fn root(
+        &mut self,
+        name: &str,
+        mut children: Vec<Self::Node>,
+    ) -> Result<Self::Node, Self::Error> {
+        self.actions
+            .rule(name, Children::new(children.drain(..)))
+            .map(|value| Tagged { value, rule: None })
+            .map_err(BuildError::Action)
+    }
+
+    fn is_alias(&self, parser: &LrParser, rule: &Rule, children: &[Self::Node]) -> bool {
+        if let [
+            Tagged {
+                rule: Some(child), ..
+            },
+        ] = children
+            && let Some(aliases) = rule.rule_option.alias_rule()
+        {
+            let name = parser.rules[*child as usize].origin.as_str();
+            return aliases.iter().any(|alias| alias == name);
+        }
+        false
+    }
+
+    fn is_rejection(error: &Self::Error) -> bool {
+        matches!(error, BuildError::Parser(error) if is_rejection(error))
+    }
+}
+
 /// Runs an LR automaton described by ACTION and GOTO tables. State 0 is the initial state.
 pub(crate) struct LrParser {
     parser_frontend: Arc<GrammarRuntime>,
@@ -118,6 +290,8 @@ pub(crate) struct LrParser {
     table: LrTable,
     /// Whether tokens are left out of the tree, for each terminal of the table.
     is_hidden: Vec<bool>,
+    /// The name that the tree node of each rule ends up with.
+    names: Vec<NodeName>,
 }
 
 impl LrParser {
@@ -159,18 +333,39 @@ impl LrParser {
             })
             .collect();
 
+        let names = rules
+            .iter()
+            .map(|rule| {
+                let name = rule.origin.node_name();
+                match name.find(ALIAS_SEPARATOR) {
+                    Some(end) => name[..end].into(),
+                    None => name,
+                }
+            })
+            .collect();
+
         Self {
             parser_frontend,
             parser_conf,
             rules,
             table,
             is_hidden,
+            names,
         }
     }
 
     /// Parses with the preferred token at every position, without trying the others.
     pub(crate) fn parse_preferred(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.run(tokenizer, |tokenizer, state| {
+        self.run_preferred(tokenizer, &mut TreeBuilder)
+    }
+
+    /// Like `parse_preferred`, for any builder.
+    pub(crate) fn run_preferred<B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
+    ) -> Result<B::Node, B::Error> {
+        self.run(tokenizer, builder, |tokenizer, state| {
             self.get_lookahead(tokenizer, state)
         })
     }
@@ -179,7 +374,16 @@ impl LrParser {
     /// token matches nothing. Without conflicts in the tables, a tree that this returns is the
     /// only one that an Earley parser can find with its preferred tokens.
     pub(crate) fn parse_unique(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.run(tokenizer, |tokenizer, state| {
+        self.run_unique(tokenizer, &mut TreeBuilder)
+    }
+
+    /// Like `parse_unique`, for any builder.
+    pub(crate) fn run_unique<B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
+    ) -> Result<B::Node, B::Error> {
+        self.run(tokenizer, builder, |tokenizer, state| {
             self.next_token::<true>(tokenizer, state)
         })
     }
@@ -307,13 +511,14 @@ impl LrParser {
 
     #[inline]
     /// Executes reduce action and performs goto transition.
-    fn reduce_action(
+    fn reduce_action<B: Builder>(
         &self,
         pos: usize,
         stack: &mut Vec<StackEntry>,
-        nodes: &mut Vec<Ast>,
+        nodes: &mut Vec<B::Node>,
         memory: &Memory,
-    ) -> Result<(), SwiftletError> {
+        builder: &mut B,
+    ) -> Result<(), B::Error> {
         let rule = &self.rules[pos];
 
         let below = stack.len() - rule.expansion.len();
@@ -327,11 +532,11 @@ impl LrParser {
         let children = &nodes[first_node..];
         let is_inlined = is_hidden_name(rule.origin.as_str())
             || (rule.rule_option.is_expand() && children.len() == 1)
-            || seq_in_rule_alias(rule, children);
+            || builder.is_alias(self, rule, children);
         if !is_inlined {
-            let children = nodes.drain(first_node..).collect();
-            nodes.push(Ast::Tree(rule.origin.node_name(), children));
-            memory.add(memory::TREE)?;
+            let node = builder.rule(self, pos, nodes.drain(first_node..))?;
+            nodes.push(node);
+            memory.add(B::RULE_BYTES)?;
         }
 
         if let Some(entry) = stack.last()
@@ -340,7 +545,10 @@ impl LrParser {
             stack.push(StackEntry { state, first_node });
             Ok(())
         } else {
-            Err(ParseError::Transition(rule.origin.as_str().to_string()).into())
+            Err(
+                SwiftletError::from(ParseError::Transition(rule.origin.as_str().to_string()))
+                    .into(),
+            )
         }
     }
 
@@ -489,18 +697,7 @@ impl ParserBackend for LrParser {
     /// The preferred token is used at every position. Only if the text does not parse that way
     /// are the other matching tokens tried.
     fn parse(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let result = self.parse_preferred(tokenizer);
-        if matches!(
-            result,
-            Err(SwiftletError::Parse(ParseError::FailedToParse { .. }))
-        ) && let Some(tokens) = self.find_tokens(tokenizer)
-        {
-            let mut tokens = tokens.into_iter();
-            return self.run(tokenizer, |_, _| {
-                tokens.next().unwrap_or_else(|| self.sentinel(END))
-            });
-        }
-        result
+        self.parse_with(tokenizer, &mut TreeBuilder)
     }
 }
 
@@ -517,7 +714,7 @@ struct StackEntry {
 /// The next token, with the number of its terminal in the table. It only becomes a [`Token`] if
 /// it ends up in the tree, so that the others need no allocation.
 #[derive(Clone, Copy)]
-struct Lookahead {
+pub(crate) struct Lookahead {
     terminal: usize,
     probe: TokenProbe,
 }
@@ -873,12 +1070,31 @@ impl LrParser {
         Advance::Failed
     }
 
-    /// Runs the shift/reduce loop on the tokens that `next_token` returns for each state.
-    fn run(
+    /// Does the work of `parse`, for any builder.
+    pub(crate) fn parse_with<B: Builder>(
         &self,
         tokenizer: &mut Tokenizer,
+        builder: &mut B,
+    ) -> Result<B::Node, B::Error> {
+        let result = self.run_preferred(tokenizer, builder);
+        if result.as_ref().is_err_and(B::is_rejection)
+            && let Some(tokens) = self.find_tokens(tokenizer)
+        {
+            let mut tokens = tokens.into_iter();
+            return self.run(tokenizer, builder, |_, _| {
+                tokens.next().unwrap_or_else(|| self.sentinel(END))
+            });
+        }
+        result
+    }
+
+    /// Runs the shift/reduce loop on the tokens that `next_token` returns for each state.
+    fn run<B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
         mut next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
-    ) -> Result<Ast, SwiftletError> {
+    ) -> Result<B::Node, B::Error> {
         let mut stack = vec![StackEntry {
             state: 0,
             first_node: 0,
@@ -912,10 +1128,13 @@ impl LrParser {
                         first_node: nodes.len(),
                     });
                     if !self.is_hidden[lookahead.terminal] {
-                        nodes.push(Ast::Token(self.token(tokenizer, &lookahead)));
-                        if let Err(error) = memory.add(memory::LEAF + memory::TOKEN) {
-                            // The nodes built so far may be deeply nested.
-                            drop_all(nodes);
+                        let node = builder.token(self, tokenizer, &lookahead);
+                        let counted = node.and_then(|node| {
+                            nodes.push(node);
+                            Ok(memory.add(B::TOKEN_BYTES)?)
+                        });
+                        if let Err(error) = counted {
+                            B::discard(nodes);
                             return Err(error);
                         }
                     }
@@ -926,14 +1145,17 @@ impl LrParser {
                 Cell::Reduce(rule) => {
                     reductions += 1;
                     let rule = rule as usize;
-                    if let Err(error) = self.reduce_action(rule, &mut stack, &mut nodes, &memory) {
-                        drop_all(nodes);
+                    let reduced =
+                        self.reduce_action(rule, &mut stack, &mut nodes, &memory, builder);
+                    if let Err(error) = reduced {
+                        B::discard(nodes);
                         return Err(error);
                     }
                 }
                 Cell::Conflict => {
                     let actions = self.table.conflict(state, lookahead.terminal);
-                    return Err(self.conflict(self.table.symbol(lookahead.terminal), actions));
+                    let error = self.conflict(self.table.symbol(lookahead.terminal), actions);
+                    return Err(error.into());
                 }
                 Cell::Error => {
                     let (line, column) = tokenizer.get_line_column();
@@ -946,39 +1168,38 @@ impl LrParser {
                         .collect();
                     let text = tokenizer.get_text().to_string();
                     let caret = tokenizer.caret();
-                    // The nodes built so far may be deeply nested.
-                    drop_all(std::mem::take(&mut nodes));
-                    return Err(ParseError::FailedToParse {
+                    B::discard(nodes);
+                    return Err(SwiftletError::from(ParseError::FailedToParse {
                         location,
                         line,
                         column,
                         expected,
                         text,
                         caret,
-                    }
+                    })
                     .into());
                 }
             }
         }
         // A hidden start rule has no rule above it to take its nodes.
         if is_hidden_name(&self.parser_conf.start) {
-            return Ok(Ast::Tree(self.parser_conf.start.as_str().into(), nodes));
+            return builder.root(&self.parser_conf.start, nodes);
         }
-        if let Some(ast) = nodes.pop() {
-            return Ok(ast);
+        if let Some(node) = nodes.pop() {
+            return Ok(node);
         }
         let (line, column) = tokenizer.get_line_column();
         let location = tokenizer.get_start();
         let text = tokenizer.get_text().to_string();
         let caret = tokenizer.caret();
-        Err(ParseError::FailedToParse {
+        Err(SwiftletError::from(ParseError::FailedToParse {
             location,
             line,
             column,
             expected: vec![],
             text,
             caret,
-        }
+        })
         .into())
     }
 }

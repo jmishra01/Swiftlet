@@ -46,6 +46,7 @@
 //!     }
 //! }
 //! ```
+pub mod actions;
 pub mod ast;
 mod common;
 mod engine;
@@ -54,12 +55,14 @@ pub mod grammar;
 pub mod lexer;
 pub mod load_grammar;
 mod macros;
+mod node_names;
 pub mod parser;
 pub mod parser_frontends;
 pub mod preclude;
 mod scanner;
 mod transform;
 
+use crate::actions::Actions;
 use crate::ast::Ast;
 pub use crate::engine::ParserEngine;
 use crate::grammar::Algorithm;
@@ -228,6 +231,69 @@ impl Parser {
     /// Parses the provided input text and returns the generated AST.
     pub fn parse(&self, text: &str) -> Result<Ast, SwiftletError> {
         self.parser_engine.parse(text)
+    }
+
+    /// Parses `text` into the value that `actions` builds, without a tree in between.
+    ///
+    /// With CLR and LALR, and with Earley for most grammars without conflicts, no tree is built
+    /// at all. Otherwise Earley builds one first and then runs the actions on it, so that the
+    /// result is the same. Set `keep_all_tokens` to `false` to leave out strings written in rules.
+    ///
+    /// [`max_memory`](ParserConfig::max_memory) does not count what the values allocate.
+    ///
+    /// ```
+    /// use swiftlet::actions::{Actions, Children, Lexeme};
+    /// use swiftlet::error::SwiftletError;
+    /// use swiftlet::grammar::Algorithm;
+    /// use swiftlet::{ParserConfig, Swiftlet};
+    ///
+    /// struct Sum;
+    ///
+    /// impl<'t> Actions<'t> for Sum {
+    ///     type Value = i64;
+    ///     type Error = SwiftletError;
+    ///
+    ///     fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<i64, SwiftletError> {
+    ///         Ok(token.text().parse().unwrap_or(i64::MAX))
+    ///     }
+    ///
+    ///     fn rule(&mut self, _: &str, children: Children<i64>) -> Result<i64, SwiftletError> {
+    ///         Ok(children.sum())
+    ///     }
+    /// }
+    ///
+    /// let grammar = Swiftlet::from_str("start: INT (\"+\" INT)*\n%import INT").unwrap();
+    /// let parser = grammar.parser(ParserConfig {
+    ///     algorithm: Algorithm::LALR,
+    ///     keep_all_tokens: false,
+    ///     ..Default::default()
+    /// });
+    /// assert_eq!(parser.parse_with("1+2+39", &mut Sum).unwrap(), 42);
+    /// ```
+    pub fn parse_with<'t, A: Actions<'t>>(
+        &self,
+        text: &'t str,
+        actions: &mut A,
+    ) -> Result<A::Value, A::Error> {
+        self.parser_engine.parse_with(text, actions)
+    }
+
+    /// Returns the names that the nodes of a tree can have, sorted.
+    ///
+    /// These are also the names that [`Actions::rule`] can be called with. Rules that never get a
+    /// node are left out, such as a `?rule` that always has a single child.
+    ///
+    /// ```
+    /// use swiftlet::{ParserConfig, Swiftlet};
+    ///
+    /// let grammar = Swiftlet::from_str(
+    ///     "start: sum\n?sum: sum \"+\" INT -> add | INT\n%import INT",
+    /// ).unwrap();
+    /// let parser = grammar.parser(ParserConfig::default());
+    /// assert_eq!(parser.node_names(), ["add", "start"]);
+    /// ```
+    pub fn node_names(&self) -> Vec<String> {
+        self.parser_engine.node_names()
     }
 
     /// Reports problems with the grammar that parsing only shows if the text runs into them.

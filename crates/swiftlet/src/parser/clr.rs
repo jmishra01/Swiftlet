@@ -174,6 +174,13 @@ impl ClrParser {
     }
 }
 
+impl ClrParser {
+    /// Returns the table-driven parser.
+    pub(crate) fn tables(&self) -> &LrParser {
+        &self.lr
+    }
+}
+
 impl ParserBackend for ClrParser {
     fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
         self.lr.get_parser_frontend()
