@@ -821,7 +821,7 @@ mod tests {
 
     fn rule(origin: &str, expansion: &[&str]) -> Arc<Rule> {
         Arc::new(Rule::new(
-            Arc::new(Symbol::NonTerminal(origin.to_string())),
+            Arc::new(Symbol::NonTerminal(origin.into())),
             expansion.iter().map(|name| get_symbol(name)).collect(),
             Arc::new(RuleMeta::default()),
             0,

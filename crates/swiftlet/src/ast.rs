@@ -1,6 +1,8 @@
 use crate::lexer::Token;
+use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
-use std::fmt::Display;
+use std::fmt::{Debug, Display, Formatter};
+use std::ops::Deref;
 use std::sync::Arc;
 
 /// Separates an alias from the number that keeps its rule name unique. Rule names cannot
@@ -12,21 +14,86 @@ pub(crate) fn is_hidden_name(name: &str) -> bool {
     name.starts_with('_') && !name.starts_with("__")
 }
 
+/// The name of a tree node. All nodes that a rule builds share its text, so cloning is cheap.
+#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub struct NodeName(Arc<str>);
+
+impl NodeName {
+    /// Returns the name as a string slice.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Deref for NodeName {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<&str> for NodeName {
+    fn from(name: &str) -> Self {
+        Self(name.into())
+    }
+}
+
+impl From<String> for NodeName {
+    fn from(name: String) -> Self {
+        Self(name.into())
+    }
+}
+
+impl PartialEq<str> for NodeName {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for NodeName {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl Display for NodeName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Display::fmt(self.as_str(), f)
+    }
+}
+
+impl Debug for NodeName {
+    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
+        Debug::fmt(self.as_str(), f)
+    }
+}
+
 /// Represents either a token leaf or a named tree node in the parse result.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Ast {
     Token(Arc<Token>),
-    Tree(String, Vec<Ast>),
+    Tree(NodeName, Vec<Ast>),
 }
 
 impl Ast {
     /// Renames nodes built by alias rules from their unique rule name to the alias itself.
     pub(crate) fn strip_alias_suffixes(&mut self) {
+        // The nodes of an alias rule keep sharing one name.
+        let mut aliases: FxHashMap<NodeName, NodeName> = FxHashMap::default();
         let mut pending = vec![self];
         while let Some(node) = pending.pop() {
             if let Ast::Tree(name, children) = node {
                 if let Some(end) = name.find(ALIAS_SEPARATOR) {
-                    name.truncate(end);
+                    let alias = match aliases.get(name) {
+                        Some(alias) => alias.clone(),
+                        None => {
+                            let alias = NodeName::from(&name[..end]);
+                            aliases.insert(name.clone(), alias.clone());
+                            alias
+                        }
+                    };
+                    *name = alias;
                 }
                 pending.extend(children);
             }
@@ -386,14 +453,14 @@ mod tests {
 
     fn sample_tree() -> Ast {
         Ast::Tree(
-            "root".to_string(),
+            "root".into(),
             vec![
-                Ast::Tree("expr".to_string(), vec![token_ast("a", "IDENT")]),
+                Ast::Tree("expr".into(), vec![token_ast("a", "IDENT")]),
                 Ast::Tree(
-                    "_hidden".to_string(),
+                    "_hidden".into(),
                     vec![
-                        Ast::Tree("expr".to_string(), vec![token_ast("b", "IDENT")]),
-                        Ast::Tree("leaf".to_string(), vec![token_ast("c", "__RAW")]),
+                        Ast::Tree("expr".into(), vec![token_ast("b", "IDENT")]),
+                        Ast::Tree("leaf".into(), vec![token_ast("c", "__RAW")]),
                     ],
                 ),
             ],
@@ -403,7 +470,7 @@ mod tests {
     #[test]
     fn ast_struct_and_basic_helpers_work() {
         let ast_tok = token_ast("hello", "_WS");
-        let ast_tree = Ast::Tree("node".to_string(), vec![ast_tok.clone()]);
+        let ast_tree = Ast::Tree("node".into(), vec![ast_tok.clone()]);
 
         assert_eq!(ast_tree.tree_name(), Some("node"));
         assert!(ast_tok.is_suppressed());
@@ -418,7 +485,7 @@ mod tests {
     #[test]
     fn as_tree_and_as_token_work() {
         let tok = token_ast("x", "ID");
-        let tree = Ast::Tree("expr".to_string(), vec![tok.clone()]);
+        let tree = Ast::Tree("expr".into(), vec![tok.clone()]);
 
         let (name, children) = tree.as_tree().unwrap();
         assert_eq!(name, "expr");
@@ -441,7 +508,7 @@ mod tests {
 
     #[test]
     fn display_delegates_to_inline_text() {
-        let tree = Ast::Tree("start".to_string(), vec![token_ast("1", "INT")]);
+        let tree = Ast::Tree("start".into(), vec![token_ast("1", "INT")]);
         assert_eq!(format!("{tree}"), tree.inline_text())
     }
 
@@ -483,7 +550,7 @@ mod tests {
         let regular_token = token_ast("abc", "IDENT");
         let hidden_token = token_ast(" ", "__WS");
         let tree = Ast::Tree(
-            "pair".to_string(),
+            "pair".into(),
             vec![regular_token.clone(), hidden_token.clone()],
         );
 
@@ -515,9 +582,9 @@ mod tests {
 
     #[test]
     fn is_anonymous_detects_double_underscore_prefix_for_tree_nodes() {
-        let anon = Ast::Tree("__raw".to_string(), vec![]);
-        let hidden = Ast::Tree("_hidden".to_string(), vec![]);
-        let normal = Ast::Tree("expr".to_string(), vec![]);
+        let anon = Ast::Tree("__raw".into(), vec![]);
+        let hidden = Ast::Tree("_hidden".into(), vec![]);
+        let normal = Ast::Tree("expr".into(), vec![]);
         assert!(anon.is_anonymous());
         assert!(!hidden.is_anonymous());
         assert!(!normal.is_anonymous());

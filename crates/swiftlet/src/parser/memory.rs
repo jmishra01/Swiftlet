@@ -1,6 +1,6 @@
 //! Estimates how much memory a parse uses, to stop it at `ParserConfig::max_memory`.
 
-use crate::ast::{Ast, drop_all};
+use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::Token;
 use std::cell::Cell;
@@ -19,10 +19,8 @@ pub(crate) const TOKEN: usize = size_of::<Token>() + 2 * size_of::<usize>();
 /// A place in a list of nodes. This is all that a token of the chart takes up in a tree.
 pub(crate) const LEAF: usize = size_of::<Ast>();
 
-/// Returns the size of a tree node without its children.
-pub(crate) fn tree(name: &str) -> usize {
-    LEAF + ALLOCATION + name.len().next_multiple_of(16)
-}
+/// A tree node without its children. Its name is shared with the rule.
+pub(crate) const TREE: usize = LEAF + ALLOCATION;
 
 /// The memory that a parse uses, and how much it may use.
 pub(crate) struct Memory {
@@ -125,15 +123,15 @@ impl<'m> Sequences<'m> {
     /// Turns every sequence that `is_inlined` rejects into a tree called `name`.
     pub(crate) fn wrap(
         &mut self,
-        name: &str,
+        name: &NodeName,
         is_inlined: impl Fn(&[Ast]) -> bool,
     ) -> Result<(), SwiftletError> {
         let wrapped = self.list.iter().filter(|seq| !is_inlined(seq)).count();
-        self.grow(tree(name).saturating_mul(wrapped))?;
+        self.grow(TREE.saturating_mul(wrapped))?;
         for seq in &mut self.list {
             if !is_inlined(seq) {
                 let children = take(seq);
-                seq.push(Ast::Tree(name.to_string(), children));
+                seq.push(Ast::Tree(name.clone(), children));
             }
         }
         Ok(())

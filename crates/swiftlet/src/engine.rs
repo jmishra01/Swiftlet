@@ -27,7 +27,7 @@ impl ParserEngine {
         let start = parser_conf.start.clone();
         let has_start = frontend
             .get_parser()
-            .contains_rule(&Arc::new(Symbol::NonTerminal(start.clone())));
+            .contains_rule(&Arc::new(Symbol::NonTerminal(start.as_str().into())));
         let parser = has_start.then(|| -> Box<dyn ParserBackend + Send + Sync> {
             match parser_conf.algorithm {
                 Algorithm::Earley => Box::new(EarleyParser::new(parser_frontend, parser_conf)),

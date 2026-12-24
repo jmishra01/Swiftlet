@@ -330,8 +330,8 @@ impl LrParser {
             || seq_in_rule_alias(rule, children);
         if !is_inlined {
             let children = nodes.drain(first_node..).collect();
-            nodes.push(Ast::Tree(rule.origin.get_value(), children));
-            memory.add(memory::tree(rule.origin.as_str()))?;
+            nodes.push(Ast::Tree(rule.origin.node_name(), children));
+            memory.add(memory::TREE)?;
         }
 
         if let Some(entry) = stack.last()
@@ -962,7 +962,7 @@ impl LrParser {
         }
         // A hidden start rule has no rule above it to take its nodes.
         if is_hidden_name(&self.parser_conf.start) {
-            return Ok(Ast::Tree(self.parser_conf.start.clone(), nodes));
+            return Ok(Ast::Tree(self.parser_conf.start.as_str().into(), nodes));
         }
         if let Some(ast) = nodes.pop() {
             return Ok(ast);

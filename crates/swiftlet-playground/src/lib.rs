@@ -184,7 +184,7 @@ fn flatten(ast: &Ast, offsets: &[usize]) -> Option<Vec<Row>> {
             Ast::Tree(name, children) => {
                 rows.push(Row::Tree {
                     depth,
-                    name: name.clone(),
+                    name: name.to_string(),
                 });
                 pending.extend(children.iter().rev().map(|child| (child, depth + 1)));
             }

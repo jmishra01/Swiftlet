@@ -1,3 +1,4 @@
+use crate::ast::NodeName;
 use crate::error::{GrammarError, SwiftletError};
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
@@ -13,7 +14,7 @@ use std::sync::Arc;
 #[derive(Clone, Hash, Eq, PartialEq)]
 pub enum Symbol {
     Terminal(String),
-    NonTerminal(String),
+    NonTerminal(NodeName),
 }
 
 impl Symbol {
@@ -29,6 +30,15 @@ impl Symbol {
     #[inline]
     pub fn get_value(&self) -> String {
         self.as_str().to_string()
+    }
+
+    /// Returns the symbol text as the name of a tree node, which non-terminals share.
+    #[inline]
+    pub(crate) fn node_name(&self) -> NodeName {
+        match self {
+            Symbol::Terminal(value) => value.as_str().into(),
+            Symbol::NonTerminal(value) => value.clone(),
+        }
     }
 
     #[inline(always)]
@@ -872,7 +882,7 @@ impl LexerConf {
 /// Infers whether a symbol name is terminal or non-terminal from casing.
 pub fn get_symbol(word: &str) -> Arc<Symbol> {
     if word.chars().any(|x| x.is_ascii_lowercase()) {
-        return Arc::new(Symbol::NonTerminal(word.to_string()));
+        return Arc::new(Symbol::NonTerminal(word.into()));
     }
     Arc::new(Symbol::Terminal(word.to_string()))
 }
@@ -884,7 +894,7 @@ mod tests {
     #[test]
     fn symbol_helpers_work() {
         let t = Symbol::Terminal("INT".to_string());
-        let nt = Symbol::NonTerminal("expr".to_string());
+        let nt = Symbol::NonTerminal("expr".into());
         assert_eq!(t.as_str(), "INT");
         assert_eq!(nt.get_value(), "expr".to_string());
         assert!(t.is_terminal());
@@ -1113,14 +1123,14 @@ mod tests {
     #[test]
     fn symbol_display_works_for_both_variants() {
         let term = Symbol::Terminal("INT".to_string());
-        let non_term = Symbol::NonTerminal("expr".to_string());
+        let non_term = Symbol::NonTerminal("expr".into());
         assert_eq!(format!("{}", term), "INT");
         assert_eq!(format!("{}", non_term), "expr");
     }
 
     #[test]
     fn symbol_debug_formats_non_terminal_correctly() {
-        let non_term = Symbol::NonTerminal("expr".to_string());
+        let non_term = Symbol::NonTerminal("expr".into());
         assert_eq!(format!("{:?}", non_term), "NonTerminal(expr)");
     }
 

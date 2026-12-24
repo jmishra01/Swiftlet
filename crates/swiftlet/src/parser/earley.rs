@@ -91,7 +91,7 @@ pub struct EarleyParser {
 impl EarleyParser {
     pub fn new(parser_frontend: Arc<GrammarRuntime>, parser_config: Arc<ParserConfig>) -> Self {
         let start_rule = Arc::new(Rule::new(
-            Arc::new(Symbol::NonTerminal(ROOT_RULE.to_string())),
+            Arc::new(Symbol::NonTerminal(ROOT_RULE.into())),
             vec![non_terms!(parser_config.start)],
             Arc::new(RuleMeta::default()),
             0,
@@ -230,8 +230,8 @@ impl EarleyParser {
                     let rule = chart.rule(completer);
                     if !Self::is_inlined(rule, &nodes[first..]) {
                         let children = nodes.drain(first..).collect();
-                        nodes.push(Ast::Tree(rule.origin.get_value(), children));
-                        counted = memory.add(memory::tree(rule.origin.as_str()));
+                        nodes.push(Ast::Tree(rule.origin.node_name(), children));
+                        counted = memory.add(memory::TREE);
                     }
                 }
             }
@@ -377,7 +377,7 @@ impl EarleyParser {
                 BuildAllTask::Attach(rule) => {
                     let mut tails = Sequences::owned(values.pop().unwrap_or_else(none))?;
                     let heads = values.pop().unwrap_or_else(none);
-                    tails.wrap(rule.origin.as_str(), |seq| Self::is_inlined(rule, seq))?;
+                    tails.wrap(&rule.origin.node_name(), |seq| Self::is_inlined(rule, seq))?;
                     values.push(Rc::new(Sequences::join(heads, tails)?));
                 }
             }
@@ -391,7 +391,7 @@ impl EarleyParser {
         if seq.len() == 1 {
             seq.remove(0)
         } else {
-            Ast::Tree(self.parser_config.start.clone(), seq)
+            Ast::Tree(self.parser_config.start.as_str().into(), seq)
         }
     }
 }
@@ -713,7 +713,7 @@ impl EarleyParser {
                 match trees.len() {
                     0 => None,
                     1 => trees.pop(),
-                    _ => Some(Ast::Tree("_ambiguity".to_string(), trees)),
+                    _ => Some(Ast::Tree("_ambiguity".into(), trees)),
                 }
             }
         })

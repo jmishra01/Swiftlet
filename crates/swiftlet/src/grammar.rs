@@ -216,7 +216,7 @@ where
                     .enumerate()
                     .map(|(order, expansion)| {
                         Arc::new(Rule::new(
-                            Arc::new(Symbol::NonTerminal(clean_name.clone())),
+                            Arc::new(Symbol::NonTerminal(clean_name.as_str().into())),
                             expansion.as_ref().split(" ").map(get_symbol).collect(),
                             rule_option.clone(),
                             order,
@@ -242,9 +242,9 @@ mod tests {
     #[test]
     fn rule_new_len_debug_and_expand_work() {
         let rule = Rule::new(
-            Arc::new(Symbol::NonTerminal("start".to_string())),
+            Arc::new(Symbol::NonTerminal("start".into())),
             vec![
-                Arc::new(Symbol::NonTerminal("expr".to_string())),
+                Arc::new(Symbol::NonTerminal("expr".into())),
                 Arc::new(Symbol::Terminal("INT".to_string())),
             ],
             Arc::new(RuleMeta::new(false, 0, None)),
@@ -263,8 +263,8 @@ mod tests {
             ("?expr", vec!["INT", "expr PLUS INT"]),
         ]);
 
-        let start = Arc::new(Symbol::NonTerminal("start".to_string()));
-        let expr = Arc::new(Symbol::NonTerminal("expr".to_string()));
+        let start = Arc::new(Symbol::NonTerminal("start".into()));
+        let expr = Arc::new(Symbol::NonTerminal("expr".into()));
 
         assert!(rules.contains_key(&start));
         assert!(rules.contains_key(&expr));
@@ -282,7 +282,7 @@ mod tests {
 
     #[test]
     fn rule_origin_expansion_and_priority_accessors_work() {
-        let origin = Arc::new(Symbol::NonTerminal("start".to_string()));
+        let origin = Arc::new(Symbol::NonTerminal("start".into()));
         let sym = Arc::new(Symbol::Terminal("INT".to_string()));
         let rule = Rule::new(
             origin.clone(),

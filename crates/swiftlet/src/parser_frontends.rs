@@ -137,7 +137,7 @@ mod tests {
 
     fn sample_rule(origin: &str, expansion: &[&str]) -> Arc<Rule> {
         Arc::new(Rule::new(
-            Arc::new(Symbol::NonTerminal(origin.to_string())),
+            Arc::new(Symbol::NonTerminal(origin.into())),
             expansion
                 .iter()
                 .map(|x| crate::lexer::get_symbol(x))
@@ -152,7 +152,7 @@ mod tests {
         let start_rule = sample_rule("start", &["expr"]);
         let mut pc = GrammarRules::new(
             HashMap::from([(
-                Arc::new(Symbol::NonTerminal("start".to_string())),
+                Arc::new(Symbol::NonTerminal("start".into())),
                 vec![start_rule],
             )]),
             vec!["WS".to_string()],
@@ -161,8 +161,8 @@ mod tests {
         let expr_rule = sample_rule("expr", &["INT"]);
         pc.add_rules(expr_rule.clone());
 
-        let start = Arc::new(Symbol::NonTerminal("start".to_string()));
-        let expr = Arc::new(Symbol::NonTerminal("expr".to_string()));
+        let start = Arc::new(Symbol::NonTerminal("start".into()));
+        let expr = Arc::new(Symbol::NonTerminal("expr".into()));
 
         assert!(pc.contains_rule(&start));
         assert!(pc.contains_rule(&expr));

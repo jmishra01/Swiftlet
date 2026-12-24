@@ -42,6 +42,6 @@ macro_rules! terms {
 #[macro_export]
 macro_rules! non_terms {
     ($t:expr) => {
-        Arc::new(Symbol::NonTerminal($t.to_string()))
+        Arc::new(Symbol::NonTerminal($t.to_string().into()))
     };
 }
