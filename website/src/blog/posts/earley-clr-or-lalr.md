@@ -93,17 +93,21 @@ Grammars like this are easy to construct and hard to find in practice.
 ## How fast are they?
 
 Median times for the same JSON texts in Rust, from the
-[benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) in the repository, on an Apple M1 Pro:
+[benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) in the repository, for version 0.8.0 on an
+Apple M1 Pro:
 
 | Algorithm | 2 KB | 100 KB | 1 MB |
 |---|--:|--:|--:|
-| LALR | 0.079 ms | 3.551 ms | 39.160 ms |
-| CLR | 0.079 ms | 3.545 ms | 36.350 ms |
-| Earley | 0.144 ms | 6.501 ms | 67.634 ms |
+| LALR | 0.046 ms | 2.013 ms | 20.558 ms |
+| CLR | 0.046 ms | 2.021 ms | 20.848 ms |
+| Earley | 0.045 ms | 1.963 ms | 20.285 ms |
 
-LALR and CLR are nearly the same, because once the tables exist they do the same work. Earley takes a bit less than twice
-as long here. JSON is a simple format, however. Earley can be much slower for ambiguous grammars, above all if you ask for
-all trees: their number can explode with the length of the text.
+LALR and CLR are nearly the same, because once the tables exist they do the same work. Earley is as fast
+here, because the JSON grammar has no conflicts. For such grammars, Earley switches to LALR tables once it has parsed
+enough text to make up for creating them.
+
+That does not work for grammars with conflicts. There, Earley can be much slower, above all if you ask for all trees:
+their number can explode with the length of the text.
 
 ## How to choose
 
