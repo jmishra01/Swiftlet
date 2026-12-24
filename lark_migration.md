@@ -108,7 +108,7 @@ This is the difference that affects most grammars. Lark leaves out strings such 
 |---|---|---|---|
 | `pair: KEY ":" VALUE` | `a:1` | `a`, `1` | `a`, `:`, `1` |
 
-After 0.6.0, `Swiftlet(grammar, keep_all_tokens=False)` leaves strings out as Lark does, so most rules need no change.
+Since 0.7.0, `Swiftlet(grammar, keep_all_tokens=False)` leaves strings out as Lark does, so most rules need no change.
 One difference remains: if the grammar also defines a keyword under its own name, such as `IF: "if"`, then `"if"` in a
 rule stays in the tree. Lark leaves it out.
 
