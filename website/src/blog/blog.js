@@ -1,4 +1,8 @@
 import { readdirSync, readFileSync } from 'node:fs';
+import hljs from 'highlight.js/lib/core';
+import javascript from 'highlight.js/lib/languages/javascript';
+import python from 'highlight.js/lib/languages/python';
+import rust from 'highlight.js/lib/languages/rust';
 import { Marked } from 'marked';
 import { highlightGrammar } from '../playground/highlight.js';
 import { encode } from '../playground/share.js';
@@ -10,6 +14,11 @@ import { initSync, parse } from '../wasm/swiftlet_playground.js';
 
 const POSTS = 'src/blog/posts/';
 
+hljs.registerLanguage('rust', rust);
+hljs.registerLanguage('python', python);
+// Also registers its aliases, such as `js`.
+hljs.registerLanguage('javascript', javascript);
+
 /** @param {string} text */
 const escape = (text) => text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
@@ -18,6 +27,16 @@ const highlight = (grammar) =>
 	highlightGrammar(grammar)
 		.map(({ text, type }) => (type ? `<span class="${type}">${escape(text)}</span>` : escape(text)))
 		.join('');
+
+/**
+ * Colours a code block, or only escapes it if its language is not known.
+ * @param {string} code
+ * @param {string} language
+ */
+function highlightCode(code, language) {
+	if (language === 'grammar') return highlight(code);
+	return hljs.getLanguage(language) ? hljs.highlight(code, { language }).value : escape(code);
+}
 
 /**
  * Reads a post: `name: value` lines between two `---` lines, then Markdown.
@@ -113,7 +132,7 @@ export function loadPost(slug, root) {
 			code({ text, lang = '' }) {
 				const [name, ...options] = lang.split(' ');
 				if (name === 'example') return example(text, options, root);
-				return `<pre><code>${name === 'grammar' ? highlight(text) : escape(text)}</code></pre>\n`;
+				return `<pre><code>${highlightCode(text, name)}</code></pre>\n`;
 			}
 		}
 	});
