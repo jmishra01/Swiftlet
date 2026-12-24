@@ -1,11 +1,15 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24
+
+Changes in `v0.7.2..v0.8.0`
+
+In Rust, this release adds the `grammar!` macro, which checks grammars while your program compiles and makes parsing faster, and `parse_with`, which parses without building a tree. Grammars and trees stay the same. In Rust, read **Changed** before you upgrade. For Python and npm, only the changes to tree nodes and `max_memory` matter.
 
 ### Added
 - Rust: `Parser::parse_with` parses a text directly into your own values. It calls your code for every token and rule instead of building a tree. A 1 MB JSON text takes about 40% less time with LALR than parsing it, converting the tree and freeing it. Earley still builds a tree first for grammars with conflicts, so it is not faster there. See the example `parse_with_actions`.
 - Rust: the `grammar!` macro in the new crate `swiftlet-macros` checks a grammar when your program compiles. Invalid grammars, missing start rules, and conflicts with CLR or LALR become compiler errors. With CLR and LALR, the finished tables become part of your program, so that it does not have to load the grammar: in Rust, the first parser of a program for a JSON grammar takes about 0.06 ms to create instead of 10 ms.
-- Rust: with CLR and LALR, `grammar!` also writes Rust code that finds the tokens. A 1 MB JSON text takes about 25% less time with `parse` than without the macro, and about 33% less with `parse_with`. Terminals that this does not suit, such as those with look-around, are still found with regexes. The results are the same.
+- Rust: with CLR and LALR, `grammar!` also writes Rust code that finds the tokens. With `keep_all_tokens` set to false, a 1 MB JSON text takes about 25% less time with `parse` than without the macro, and about 33% less with `parse_with`. If all tokens are kept, `parse` gains about 15%. Terminals that this does not suit, such as those with look-around, are still found with regexes. The results are the same.
 - Rust: with `actions = Name`, `grammar!` also generates a trait for `parse_with` that has a method for every rule and alias. A missing or misspelled one is a compiler error, instead of a rule name that no `match` arm handles.
 - Rust: `Parser::node_names` returns the names that the nodes of a tree can have.
 

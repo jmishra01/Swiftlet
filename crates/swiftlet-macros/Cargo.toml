@@ -1,6 +1,6 @@
 [package]
 name = "swiftlet-macros"
-version = "0.7.2"
+version = "0.8.0"
 edition = "2024"
 rust-version = "1.88"
 description = "Checks Swiftlet grammars at compile time"
@@ -14,7 +14,7 @@ categories = ["parser-implementations", "parsing"]
 proc-macro = true
 
 [dependencies]
-swiftlet = { path = "../swiftlet", version = "0.7.2" }
+swiftlet = { path = "../swiftlet", version = "0.8.0" }
 proc-macro2 = "1.0.106"
 quote = "1.0.45"
 regex-automata = { version = "0.4.13", default-features = false, features = ["std", "syntax", "unicode", "hybrid"] }
