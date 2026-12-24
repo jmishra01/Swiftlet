@@ -3,6 +3,8 @@
 //!
 //! [`encode`] writes everything that a CLR or LALR parser needs into bytes: the rules, the terminals
 //! and the tables. [`decode`] reads them back, which is much faster than loading the grammar.
+//!
+//! [`describe`] returns what `grammar!` needs to know to write a [`Lexer`] for the same parser.
 
 use crate::engine::ParserEngine;
 use crate::grammar::{Algorithm, Rule};
@@ -196,6 +198,75 @@ pub(crate) fn read_symbol(reader: &mut Reader, symbols: &[Arc<Symbol>]) -> Optio
     symbols.get(reader.index()?).cloned()
 }
 
+/// A token that a [`Lexer`] has found.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Found {
+    /// Number of the terminal.
+    pub terminal: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Generated code that looks for the next token in a text, from an offset on. The first argument is
+/// the number of the set of terminals that are expected.
+///
+/// Returns `None` if there is no token, or if it cannot tell. The tables decide then.
+pub type Lexer = fn(usize, &str, usize) -> Option<Found>;
+
+/// What a terminal matches.
+#[derive(Clone, Debug)]
+pub enum Pattern<'a> {
+    Text(&'a str),
+    /// A regex for the start of the remaining text.
+    Regex {
+        source: &'a str,
+        ignore_case: bool,
+        multi_line: bool,
+        dot_matches_new_line: bool,
+        unicode: bool,
+        verbose: bool,
+    },
+}
+
+/// A terminal that a parser expects.
+#[derive(Clone, Debug)]
+pub struct Terminal<'a> {
+    pub number: usize,
+    pub priority: isize,
+    pub pattern: Pattern<'a>,
+}
+
+/// What the generated code for a parser depends on.
+#[derive(Clone, Debug)]
+pub struct Description<'a> {
+    /// The different sets of terminals that are expected in some state. If several match, the
+    /// one with the highest priority is used, then the longest, then the first of the list.
+    pub expected: Vec<Vec<Terminal<'a>>>,
+    pub ignored: Vec<Pattern<'a>>,
+    /// The names of the nodes that the rules build, by the number of the rule.
+    pub rules: Vec<&'a str>,
+}
+
+/// Describes a CLR or LALR parser, and returns `None` for others.
+pub fn describe(parser: &Parser) -> Option<Description<'_>> {
+    let engine = &parser.parser_engine;
+    let tables = engine.tables()?;
+    let expected = tables.table().expected_sets().map(|terminals| {
+        let terminals = terminals.iter().map(|(number, def)| Terminal {
+            number: *number,
+            priority: def.priority,
+            pattern: def.describe(),
+        });
+        terminals.collect()
+    });
+    let ignored = engine.frontend().ignored_terminals().iter();
+    Some(Description {
+        expected: expected.collect(),
+        ignored: ignored.map(|def| def.describe()).collect(),
+        rules: tables.names().iter().map(|name| name.as_str()).collect(),
+    })
+}
+
 /// Returns the data of a CLR or LALR parser without conflicts, and `None` for others.
 ///
 /// The same grammar always gives the same bytes.
@@ -233,8 +304,8 @@ pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
 }
 
 /// Creates the parser that `data` describes, or returns `None` if the data is from another version
-/// of this crate or for another start rule or algorithm.
-pub fn decode(data: &[u8], config: ParserConfig) -> Option<Parser> {
+/// of this crate or for another start rule or algorithm. `lexer` must be made for the same data.
+pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option<Parser> {
     let mut reader = Reader(data);
     let is_clr = match config.algorithm {
         Algorithm::Earley => return None,
@@ -261,17 +332,18 @@ pub fn decode(data: &[u8], config: ParserConfig) -> Option<Parser> {
     let ignored = reader.list(|reader| Some(read_symbol(reader, &symbols)?.get_value()))?;
     let rules = reader.list(|reader| Rule::read(reader, &symbols).map(Arc::new))?;
 
-    let lexer = LexerConf::new(terminals);
-    let table = LrTable::read(&mut reader, &symbols, &lexer, &rules)?;
+    let lexer_conf = LexerConf::new(terminals);
+    let table = LrTable::read(&mut reader, &symbols, &lexer_conf, &rules)?;
     if !reader.0.is_empty() {
         return None;
     }
     // The last rule is the one that the tables add to those of the grammar.
     let (_, grammar_rules) = rules.split_last()?;
     let grammar = GrammarRules::from_list(grammar_rules.to_vec(), ignored);
-    let frontend = Arc::new(GrammarRuntime::new(Arc::new(lexer), Arc::new(grammar)));
+    let frontend = Arc::new(GrammarRuntime::new(Arc::new(lexer_conf), Arc::new(grammar)));
     let config = Arc::new(config);
-    let tables = LrParser::from_table(frontend.clone(), config.clone(), rules, table);
+    let tables =
+        LrParser::from_table(frontend.clone(), config.clone(), rules, table).with_generated(lexer);
     Some(Parser {
         parser_engine: ParserEngine::from_tables(frontend, config, tables),
     })
@@ -282,8 +354,8 @@ pub fn decode(data: &[u8], config: ParserConfig) -> Option<Parser> {
 /// # Panics
 ///
 /// Panics if the data cannot be used and the grammar is invalid.
-pub fn parser(data: &[u8], grammar: &str, config: ParserConfig) -> Parser {
-    decode(data, config.clone()).unwrap_or_else(|| {
+pub fn parser(data: &[u8], grammar: &str, config: ParserConfig, lexer: Option<Lexer>) -> Parser {
+    decode(data, config.clone(), lexer).unwrap_or_else(|| {
         Swiftlet::from_str(grammar)
             .expect("the grammar was checked at compile time")
             .parser(config)
@@ -335,10 +407,10 @@ mod tests {
         };
         let original = Swiftlet::from_str(grammar).unwrap().parser(config.clone());
         let mut data = encode(&original).unwrap();
-        assert!(decode(&data, config.clone()).is_some());
+        assert!(decode(&data, config.clone(), None).is_some());
         // The text starts after its length.
         data[1] = b'x';
-        assert!(decode(&data, config.clone()).is_none());
-        assert!(parser(&data, grammar, config).parse("a").is_ok());
+        assert!(decode(&data, config.clone(), None).is_none());
+        assert!(parser(&data, grammar, config, None).parse("a").is_ok());
     }
 }

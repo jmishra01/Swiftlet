@@ -146,6 +146,10 @@ impl GrammarRuntime {
         &self.lexer
     }
 
+    pub(crate) fn ignored_terminals(&self) -> &[Arc<TerminalDef>] {
+        &self.ignore_terminals
+    }
+
     /// Returns the parser configuration.
     pub fn get_parser(&self) -> &Arc<GrammarRules> {
         &self.parser

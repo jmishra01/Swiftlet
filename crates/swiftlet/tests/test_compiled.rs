@@ -64,7 +64,7 @@ fn check(grammar: &str, config: &ParserConfig, texts: &[String]) -> bool {
     // Programs would otherwise differ from build to build.
     assert_eq!(encode(&create()).as_ref(), Some(&data), "{grammar}");
 
-    let parser = decode(&data, config.clone()).unwrap();
+    let parser = decode(&data, config.clone(), None).unwrap();
     assert_eq!(encode(&parser).as_ref(), Some(&data), "{grammar}");
     assert_eq!(parser.node_names(), original.node_names(), "{grammar}");
     assert!(parser.check().is_ok());
@@ -158,16 +158,16 @@ fn unsuitable_data_is_not_read() {
     let swiftlet = Swiftlet::from_str(CALC).unwrap();
     let data = encode(&swiftlet.parser(config.clone())).unwrap();
     for length in 0..data.len() {
-        assert!(decode(&data[..length], config.clone()).is_none());
+        assert!(decode(&data[..length], config.clone(), None).is_none());
     }
     let with = |algorithm, start: &str| ParserConfig {
         algorithm,
         start: start.to_string(),
         ..ParserConfig::default()
     };
-    assert!(decode(&data, with(Algorithm::LALR, "start")).is_some());
-    assert!(decode(&data, with(Algorithm::CLR, "start")).is_none());
-    assert!(decode(&data, with(Algorithm::LALR, "sum")).is_none());
-    assert!(decode(&data, with(Algorithm::Earley, "start")).is_none());
+    assert!(decode(&data, with(Algorithm::LALR, "start"), None).is_some());
+    assert!(decode(&data, with(Algorithm::CLR, "start"), None).is_none());
+    assert!(decode(&data, with(Algorithm::LALR, "sum"), None).is_none());
+    assert!(decode(&data, with(Algorithm::Earley, "start"), None).is_none());
     assert!(encode(&swiftlet.parser(ParserConfig::default())).is_none());
 }
