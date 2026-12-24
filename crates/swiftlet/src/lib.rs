@@ -63,6 +63,7 @@ mod transform;
 use crate::ast::Ast;
 pub use crate::engine::ParserEngine;
 use crate::grammar::Algorithm;
+use crate::lexer::TerminalDef;
 use crate::load_grammar::load_grammar;
 use crate::parser_frontends::GrammarRuntime;
 use error::SwiftletError;
@@ -94,6 +95,19 @@ pub struct ParserConfig {
     pub algorithm: Algorithm,
     pub ambiguity: Ambiguity,
     pub debug: bool,
+    /// About how many bytes one call to [`Parser::parse`] may use, or `None` for no limit.
+    ///
+    /// A parse that needs more fails with [`MemoryLimit`](error::ParseError::MemoryLimit). Set
+    /// this if you do not trust the text or the grammar: with [`Ambiguity::Explicit`], a text of
+    /// 40 characters can have billions of trees. This is an estimate of the parser's own data and
+    /// of the tree, so leave some room. It does not limit the time that a parse takes.
+    pub max_memory: Option<usize>,
+    /// Whether strings written in a rule, such as `"+"`, are part of the tree.
+    ///
+    /// With `false`, they are left out, as Lark does by default. Named terminals and regexes stay.
+    /// So does `"if"` if the grammar defines `IF: "if"`, because both are the same terminal. A
+    /// `?rule` counts its children without the strings, so `"(" expr ")"` becomes just the `expr`.
+    pub keep_all_tokens: bool,
 }
 
 impl Default for ParserConfig {
@@ -103,7 +117,16 @@ impl Default for ParserConfig {
             algorithm: Algorithm::Earley,
             ambiguity: Ambiguity::Resolve,
             debug: false,
+            max_memory: None,
+            keep_all_tokens: true,
         }
+    }
+}
+
+impl ParserConfig {
+    /// Returns whether tokens of `terminal` are left out of the tree by `keep_all_tokens`.
+    pub(crate) fn drops(&self, terminal: &TerminalDef) -> bool {
+        !self.keep_all_tokens && terminal.is_in_rule
     }
 }
 
@@ -111,8 +134,13 @@ impl Display for ParserConfig {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {} }}",
-            self.start, self.algorithm, self.ambiguity, self.debug
+            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {}, max_memory: {:?}, keep_all_tokens: {} }}",
+            self.start,
+            self.algorithm,
+            self.ambiguity,
+            self.debug,
+            self.max_memory,
+            self.keep_all_tokens
         )
     }
 }

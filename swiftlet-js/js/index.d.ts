@@ -12,6 +12,17 @@ export interface SwiftletOptions {
 	 * the default), or list all of them under a tree named `_ambiguity` (`"explicit"`).
 	 */
 	ambiguity?: 'resolve' | 'explicit';
+	/**
+	 * About how many bytes one parse may use. A parse that needs more fails with an error of kind
+	 * `"memory"`, and the parser can still be used. Default: no limit, so a parse that runs out
+	 * of memory is a `"crash"`.
+	 */
+	maxMemory?: number;
+	/**
+	 * Whether strings written in a rule, such as `"+"`, are part of the tree. With `false`, they are
+	 * left out, but named terminals and regexes stay. Default: `true`.
+	 */
+	keepAllTokens?: boolean;
 }
 
 /** What a rule matched. */
@@ -42,10 +53,11 @@ export type Node = Tree | Token;
 /**
  * - `"grammar"`: the grammar is wrong, or has a conflict.
  * - `"syntax"`: the text does not match the grammar. Only this kind has a position.
+ * - `"memory"`: the parse needs more than `maxMemory`.
  * - `"freed"`: the parser was used after `free()`.
  * - `"crash"`: Swiftlet failed, and stays unusable until the page or worker is reloaded.
  */
-export type SwiftletErrorKind = 'grammar' | 'syntax' | 'freed' | 'crash';
+export type SwiftletErrorKind = 'grammar' | 'syntax' | 'memory' | 'freed' | 'crash';
 
 export class SwiftletError extends Error {
 	private constructor();

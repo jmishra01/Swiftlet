@@ -6,6 +6,13 @@ Changes in `v0.6.0..v0.6.1`
 
 This release makes parsing faster, most of all with CLR and LALR. Grammars, trees and error messages stay the same. Everything applies to Rust, Python and npm.
 
+### Added
+- `max_memory` (`maxMemory` in JavaScript) limits about how many bytes one parse may use, with all three algorithms. A parse that needs more fails with an error, instead of using up the memory of the computer. This can happen with short texts: with explicit ambiguity, 16 operands of `e: e "-" e` have 9.7 million trees. There is no limit by default.
+- `keep_all_tokens` (`keepAllTokens` in JavaScript). Set it to false to leave strings written in a rule, such as `"+"`, out of the tree, as Lark does. Named terminals and regexes stay. The default is true, so trees do not change.
+
+### Changed
+- Rust: `ParserConfig` has the new fields `max_memory` and `keep_all_tokens`, and `ParseError` the new variant `MemoryLimit`. Add `..ParserConfig::default()` if you list all fields.
+
 ### Performance
 - CLR and LALR hardly slow down with the number of keywords in a grammar, because they only try terminals that can start with the next character. In Rust, 5,000 tokens parse 2.5 times faster with 20 keywords, and 6 times faster with 150.
 - CLR and LALR allocate less memory for `*`, `+`, groups, `_rules` and `?rules`. All three algorithms match simple terminals, such as numbers, names and quoted strings, without a regex. Together with the change above, a 53 KB JSON text takes about half the time in Rust with CLR and LALR. Earley gains little.

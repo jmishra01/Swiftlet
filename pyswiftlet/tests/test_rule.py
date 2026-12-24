@@ -1,6 +1,7 @@
 import unittest
 
-from helpers import make_parse_test
+from helpers import ALGORITHMS, make_parse_test
+from swiftlet import Swiftlet
 
 
 RULE_CASES = {
@@ -181,7 +182,17 @@ RULE_CASES = {
 
 
 class RuleTests(unittest.TestCase):
-    pass
+    def test_keep_all_tokens(self) -> None:
+        grammar = 'start: INT "+" INT\n%import INT'
+        for algorithm in ALGORITHMS:
+            for options, expected in (
+                ({}, ["1", "+", "2"]),
+                ({"keep_all_tokens": False}, ["1", "2"]),
+            ):
+                with self.subTest(algorithm=algorithm, options=options):
+                    parser = Swiftlet(grammar, algorithm=algorithm, **options)
+                    children = parser.parse("1+2").get_children()
+                    self.assertEqual([token.get_word() for token in children], expected)
 
 
 for test_name, (grammar, texts, start) in RULE_CASES.items():

@@ -19,6 +19,7 @@ fn main() {
         algorithm: Algorithm::Earley,
         ambiguity: Ambiguity::Explicit,
         debug: true,
+        ..ParserConfig::default()
     });
 
     let text_parser = Swiftlet::from_str(text)

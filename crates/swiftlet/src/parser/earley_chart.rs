@@ -3,6 +3,7 @@
 
 use crate::grammar::Rule;
 use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token};
+use crate::parser::memory::TOKEN;
 #[cfg(any(feature = "debug", test))]
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
@@ -379,6 +380,8 @@ pub(crate) struct Chart<'g> {
     pub(crate) tokens: Blocks<Arc<Token>>,
     /// Further derivations of the items that have several.
     more: FxHashMap<u32, Vec<Backpointer>>,
+    /// Number of derivations in `more`.
+    more_count: usize,
     /// Where the last column starts in `items` and in `entries`.
     first_item: u32,
     first_entry: u32,
@@ -409,6 +412,7 @@ impl<'g> Chart<'g> {
             entries: Blocks::new(),
             tokens: Blocks::new(),
             more: FxHashMap::default(),
+            more_count: 0,
             first_item: 0,
             first_entry: 0,
             latest: vec![NONE; rules.starts.len()],
@@ -504,6 +508,15 @@ impl<'g> Chart<'g> {
         to_id(self.items.len())
     }
 
+    /// Estimates how many bytes the chart takes up.
+    pub(crate) fn bytes(&self) -> usize {
+        self.items.len() * size_of::<Item>()
+            + self.entries.len() * size_of::<Entry>()
+            + self.tokens.len() * (size_of::<Arc<Token>>() + TOKEN)
+            + self.more.len() * 2 * size_of::<(u32, Vec<Backpointer>)>()
+            + self.more_count * size_of::<Backpointer>()
+    }
+
     /// Returns the items of the last column.
     pub(crate) fn column(&self) -> impl Iterator<Item = u32> + use<> {
         self.first_item..self.end()
@@ -595,6 +608,7 @@ impl<'g> Chart<'g> {
         );
         if !is_empty || !self.derivations(item).any(|other| *other == backpointer) {
             self.more.entry(item).or_default().push(backpointer);
+            self.more_count += 1;
         }
     }
 

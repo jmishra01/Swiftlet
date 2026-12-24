@@ -92,6 +92,25 @@ test('explicit ambiguity lists every tree', async () => {
 	assert.equal(tree.children.length, 2);
 });
 
+test('maxMemory stops a parse, and the parser still works', async () => {
+	const options = { ambiguity: 'explicit', maxMemory: 2 ** 24 };
+	const parser = await Swiftlet.create('start: e\ne: e "-" e | "1"', options);
+	const text = Array(20).fill('1').join('-');
+	assert.throws(() => parser.parse(text), { kind: 'memory', message: /limit of 16777216 bytes/ });
+	assert.equal(parser.parse('1-1-1').children.length, 2);
+	for (const maxMemory of [-1, 0.5, '9', null]) {
+		await assert.rejects(Swiftlet.create('start: "a"', { maxMemory }), TypeError);
+	}
+});
+
+test('keepAllTokens: false leaves out strings in rules', async () => {
+	const grammar = 'start: INT "+" INT\n%import INT';
+	const words = (parser) => parser.parse('1+2').children.map((token) => token.text);
+	assert.deepEqual(words(await Swiftlet.create(grammar)), ['1', '+', '2']);
+	assert.deepEqual(words(await Swiftlet.create(grammar, { keepAllTokens: false })), ['1', '2']);
+	await assert.rejects(Swiftlet.create(grammar, { keepAllTokens: 0 }), TypeError);
+});
+
 test('offsets work with emoji', async () => {
 	const text = '😀 é';
 	const parser = await Swiftlet.create('start: WORD+\nWORD: /[^ ]+/\n%ignore " "');

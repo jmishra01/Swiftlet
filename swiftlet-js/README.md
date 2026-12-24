@@ -68,6 +68,8 @@ await Swiftlet.create(grammar, { start: 'start', algorithm: 'earley', ambiguity:
 | `start` | The rule to start from. Default: `'start'` |
 | `algorithm` | `'earley'` (default) handles any grammar. `'clr'` is faster, but some grammars have conflicts. `'lalr'` is like `'clr'` with smaller tables and slightly more conflicts |
 | `ambiguity` | For Earley: `'resolve'` (default) picks one tree, `'explicit'` lists all of them under `_ambiguity` |
+| `maxMemory` | About how many bytes one parse may use, such as `256 * 1024 * 1024`. Default: no limit. Set it if you do not trust the text or the grammar |
+| `keepAllTokens` | `false` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. Default: `true` |
 
 `parser.check()` throws if the grammar has a conflict that `'clr'` or `'lalr'` cannot settle.
 `parser.free()` releases memory early; otherwise that happens on garbage collection.
@@ -88,7 +90,7 @@ try {
 ```
 
 `error.kind` is `'syntax'` for a text that does not match, and `'grammar'` for a problem in the
-grammar. After the rare `'crash'`, reload the page or worker before parsing again.
+grammar. It is `'memory'` for a parse that needs more than `maxMemory`. After the rare `'crash'`, reload the page or worker before parsing again.
 
 ## Bundlers
 

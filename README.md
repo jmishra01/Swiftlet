@@ -74,6 +74,8 @@ measured and how to run them yourself.
 * Builds a parse-tree (AST) based on the grammar.
 * Display each step of parser, when debug set true.
 * Line and column tracking.
+* Optional memory limit for each parse (`max_memory`), for text or grammars that you do not trust.
+* Optionally leaves strings such as `"+"` out of the tree (`keep_all_tokens: false`), as Lark does.
 
 ## Example
 

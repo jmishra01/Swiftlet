@@ -11,6 +11,7 @@ use crate::{
     lexer::{Pattern, Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
+    parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
     parser_frontends::{GrammarRules, GrammarRuntime},
     terms,
@@ -115,6 +116,8 @@ pub(crate) struct LrParser {
     parser_conf: Arc<ParserConfig>,
     rules: Vec<Arc<Rule>>,
     table: LrTable,
+    /// Whether tokens are left out of the tree, for each terminal of the table.
+    is_dropped: Vec<bool>,
 }
 
 impl LrParser {
@@ -144,11 +147,23 @@ impl LrParser {
             use_priorities,
         );
 
+        let lexer = parser_frontend.get_lexer();
+        let is_dropped = table
+            .terminals()
+            .iter()
+            .map(|symbol| {
+                lexer
+                    .get_terminal_def(symbol)
+                    .is_some_and(|def| parser_conf.drops(def))
+            })
+            .collect();
+
         Self {
             parser_frontend,
             parser_conf,
             rules,
             table,
+            is_dropped,
         }
     }
 
@@ -296,6 +311,7 @@ impl LrParser {
         pos: usize,
         stack: &mut Vec<StackEntry>,
         nodes: &mut Vec<Ast>,
+        memory: &Memory,
     ) -> Result<(), SwiftletError> {
         let rule = &self.rules[pos];
 
@@ -314,6 +330,7 @@ impl LrParser {
         if !is_inlined {
             let children = nodes.drain(first_node..).collect();
             nodes.push(Ast::Tree(rule.origin.get_value(), children));
+            memory.add(memory::tree(rule.origin.as_str()))?;
         }
 
         if let Some(entry) = stack.last()
@@ -424,7 +441,11 @@ impl LrParser {
     fn lookahead(&self, tokenizer: &Tokenizer, terminal: usize, probe: &TokenProbe) -> Lookahead {
         Lookahead {
             terminal,
-            found: tokenizer.token_match(self.table.symbol(terminal), probe),
+            found: tokenizer.token_match(
+                self.table.symbol(terminal),
+                probe,
+                self.is_dropped[terminal],
+            ),
         }
     }
 
@@ -693,6 +714,7 @@ impl LrParser {
             first_node: 0,
         }];
         let mut nodes = Vec::new();
+        let memory = Memory::new(self.parser_conf.max_memory);
         let mut lookahead = next_token(tokenizer, 0);
         let mut reductions = 0;
         let mut max_reductions = MAX_REDUCTIONS;
@@ -721,6 +743,11 @@ impl LrParser {
                     let token = lookahead.found.token;
                     if !token.terminal_is_hidden {
                         nodes.push(Ast::Token(token));
+                        if let Err(error) = memory.add(memory::LEAF + memory::TOKEN) {
+                            // The nodes built so far may be deeply nested.
+                            drop_all(nodes);
+                            return Err(error);
+                        }
                     }
                     reductions = 0;
                     max_reductions = MAX_REDUCTIONS + stack.len() * self.rules.len();
@@ -728,7 +755,11 @@ impl LrParser {
                 }
                 Cell::Reduce(rule) => {
                     reductions += 1;
-                    self.reduce_action(rule as usize, &mut stack, &mut nodes)?;
+                    let rule = rule as usize;
+                    if let Err(error) = self.reduce_action(rule, &mut stack, &mut nodes, &memory) {
+                        drop_all(nodes);
+                        return Err(error);
+                    }
                 }
                 Cell::Conflict => {
                     let actions = self.table.conflict(state, lookahead.terminal);

@@ -1,4 +1,4 @@
-use crate::ast::Ast;
+use crate::ast::{Ast, drop_all};
 use crate::error::{LexerError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
@@ -6,6 +6,7 @@ use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, DottedRules, Item, Step};
 use crate::parser::lalr::LalrParser;
 use crate::parser::lr::LrParser;
+use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Ambiguity, ParserConfig, non_terms};
@@ -24,9 +25,16 @@ struct Candidate<'g> {
 }
 
 impl Candidate<'_> {
-    fn token(&self, tokenizer: &Tokenizer) -> Arc<Token> {
+    fn token(&self, tokenizer: &Tokenizer, config: &ParserConfig) -> Arc<Token> {
         let probe = &self.probe;
-        tokenizer.build_token(probe.start, probe.next_start, probe.line, self.symbol)
+        let is_dropped = config.drops(self.terminal);
+        tokenizer.build_token(
+            probe.start,
+            probe.next_start,
+            probe.line,
+            self.symbol,
+            is_dropped,
+        )
     }
 }
 
@@ -169,13 +177,16 @@ impl EarleyParser {
     /// Works through an explicit task stack, so deeply nested input cannot overflow the
     /// call stack. All nodes share one list, so rules that get no node of their own neither
     /// allocate nor move anything.
-    fn build_sequence(&self, chart: &Chart, item: u32) -> Vec<Ast> {
+    fn build_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Ast>, SwiftletError> {
+        let memory = self.memory();
+        memory.add(chart.bytes())?;
         let mut tasks = vec![BuildTask::Item(item)];
         let mut nodes: Vec<Ast> = Vec::new();
         // Where the children of the open rules start in `nodes`.
         let mut open: Vec<usize> = Vec::new();
 
         while let Some(task) = tasks.pop() {
+            let mut counted = Ok(());
             match task {
                 BuildTask::Item(item) => match chart.items[item].backpointer {
                     Backpointer::Init => {}
@@ -210,6 +221,7 @@ impl EarleyParser {
                     let token = &chart.tokens[token];
                     if !token.terminal_is_hidden {
                         nodes.push(Ast::Token(token.clone()));
+                        counted = memory.add(memory::LEAF);
                     }
                 }
                 BuildTask::Open => open.push(nodes.len()),
@@ -219,11 +231,17 @@ impl EarleyParser {
                     if !Self::is_inlined(rule, &nodes[first..]) {
                         let children = nodes.drain(first..).collect();
                         nodes.push(Ast::Tree(rule.origin.get_value(), children));
+                        counted = memory.add(memory::tree(rule.origin.as_str()));
                     }
                 }
             }
+            if let Err(error) = counted {
+                // The nodes built so far may be deeply nested.
+                drop_all(nodes);
+                return Err(error);
+            }
         }
-        nodes
+        Ok(nodes)
     }
 
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
@@ -251,16 +269,6 @@ impl EarleyParser {
     /// because it is hidden, expanded or aliased.
     fn is_inlined(rule: &Rule, children: &[Ast]) -> bool {
         rule.is_hidden || (rule.expand && children.len() == 1) || seq_in_rule_alias(rule, children)
-    }
-
-    /// Returns what a completed `rule` with the children `seq` contributes to the children of the
-    /// rule that uses it.
-    fn contribution(rule: &Rule, seq: Vec<Ast>) -> Vec<Ast> {
-        if Self::is_inlined(rule, &seq) {
-            seq
-        } else {
-            vec![Ast::Tree(rule.origin.get_value(), seq)]
-        }
     }
 
     /// Counts how often each item below `root` is used by the derivations of other items.
@@ -297,15 +305,18 @@ impl EarleyParser {
     /// derivation that contains itself is left out, which keeps the result finite.
     ///
     /// The derivations of an item that is used more than once are built once and then shared.
-    fn build_all_sequence(&self, chart: &Chart, item: u32) -> Vec<Vec<Ast>> {
+    fn build_all_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Vec<Ast>>, SwiftletError> {
+        let memory = self.memory();
         let mut tasks = vec![BuildAllTask::Item(item)];
-        let mut values: Vec<Rc<Vec<Vec<Ast>>>> = Vec::new();
+        let mut values: Vec<Rc<Sequences>> = Vec::new();
         let mut uses = Self::count_uses(chart, item);
-        let mut finished: FxHashMap<u32, Rc<Vec<Vec<Ast>>>> = FxHashMap::default();
+        memory.add(chart.bytes() + uses.len() * 2 * size_of::<(u32, usize)>())?;
+        let mut finished: FxHashMap<u32, Rc<Sequences>> = FxHashMap::default();
         // Items being built, with the value of `cycles` when they were started.
         let mut active: FxHashMap<u32, usize> = FxHashMap::default();
         // Number of derivations left out so far for containing themselves.
         let mut cycles = 0_usize;
+        let none = || Rc::new(Sequences::none(&memory));
 
         while let Some(task) = tasks.pop() {
             match task {
@@ -324,7 +335,7 @@ impl EarleyParser {
                         values.push(shared);
                         continue;
                     }
-                    values.push(Rc::default());
+                    values.push(none());
                     if active.contains_key(&key) {
                         cycles += 1;
                         continue;
@@ -345,49 +356,34 @@ impl EarleyParser {
                         finished.insert(key, value.clone());
                     }
                 }
-                BuildAllTask::Empty => values.push(Rc::new(vec![vec![]])),
+                BuildAllTask::Empty => values.push(Rc::new(Sequences::empty(&memory)?)),
                 BuildAllTask::Merge => {
-                    let derivations = values.pop().unwrap_or_default();
-                    if let Some(all) = values.last_mut() {
-                        if all.is_empty() {
-                            *all = derivations;
-                        } else {
-                            Rc::make_mut(all).extend(Rc::unwrap_or_clone(derivations));
-                        }
+                    let derivations = values.pop().unwrap_or_else(none);
+                    let mut all = values.pop().unwrap_or_else(none);
+                    if all.len() == 0 {
+                        all = derivations;
+                    } else {
+                        let mut merged = Sequences::owned(all)?;
+                        merged.merge(Sequences::owned(derivations)?);
+                        all = Rc::new(merged);
                     }
+                    values.push(all);
                 }
                 BuildAllTask::Token(token) => {
-                    if let Some(all) = values.last_mut() {
-                        for seq in Rc::make_mut(all) {
-                            seq.push(Ast::Token(token.clone()));
-                        }
-                    }
+                    let mut all = Sequences::owned(values.pop().unwrap_or_else(none))?;
+                    all.push(&Ast::Token(token))?;
+                    values.push(Rc::new(all));
                 }
                 BuildAllTask::Attach(rule) => {
-                    let seqs = values.pop().unwrap_or_default();
-                    let heads = values.pop().unwrap_or_default();
-                    let tails: Vec<Vec<Ast>> = Rc::unwrap_or_clone(seqs)
-                        .into_iter()
-                        .map(|seq| Self::contribution(rule, seq))
-                        .collect();
-                    let joined = if heads.len() == 1 && tails.len() == 1 {
-                        let mut heads = Rc::unwrap_or_clone(heads);
-                        heads[0].extend(tails.into_iter().flatten());
-                        heads
-                    } else {
-                        let mut joined = Vec::with_capacity(heads.len() * tails.len());
-                        for head in heads.iter() {
-                            for tail in tails.iter() {
-                                joined.push(head.iter().chain(tail).cloned().collect());
-                            }
-                        }
-                        joined
-                    };
-                    values.push(Rc::new(joined));
+                    let mut tails = Sequences::owned(values.pop().unwrap_or_else(none))?;
+                    let heads = values.pop().unwrap_or_else(none);
+                    tails.wrap(rule.origin.as_str(), |seq| Self::is_inlined(rule, seq))?;
+                    values.push(Rc::new(Sequences::join(heads, tails)?));
                 }
             }
         }
-        Rc::unwrap_or_clone(values.pop().unwrap_or_default())
+        let all = Sequences::owned(values.pop().unwrap_or_else(none))?;
+        Ok(all.into_list())
     }
 
     /// Turns the start rule's contribution into the root node.
@@ -424,7 +420,9 @@ impl ParserBackend for EarleyParser {
         }
         let mut has_alternatives = false;
         let result = self.parse_preferred(token_iter, &mut has_alternatives);
-        if result.is_err() && has_alternatives {
+        // Following all tokens takes more memory still.
+        let is_unexpected = matches!(result, Err(SwiftletError::Lexer(_)));
+        if is_unexpected && has_alternatives {
             return self.parse_all_tokens(token_iter);
         }
         result
@@ -441,13 +439,18 @@ impl EarleyParser {
         use_leo: bool,
         tokenizer: &Tokenizer,
         candidates: &mut Vec<Candidate<'g>>,
-    ) {
+    ) -> Result<(), SwiftletError> {
+        let memory = self.memory();
+        let is_limited = self.parser_config.max_memory.is_some();
         candidates.clear();
         if from == chart.column_start() {
             tokenizer.look_ahead(|ahead| chart.look_ahead(ahead));
         }
         let mut item = from;
         while item < chart.end() {
+            if is_limited {
+                memory.check(chart.bytes())?;
+            }
             let place = chart.items[item].place;
             if !chart.can_advance(item) {
                 item += 1;
@@ -488,6 +491,7 @@ impl EarleyParser {
                 .then_with(|| b.probe.next_start.cmp(&a.probe.next_start))
                 .then_with(|| a.terminal.tie_break().cmp(&b.terminal.tie_break()))
         });
+        Ok(())
     }
 
     /// Runs the Earley algorithm, committing to the best token at each position.
@@ -512,7 +516,7 @@ impl EarleyParser {
         // Each scanned token adds a column.
         for _index in 0_usize.. {
             let from = chart.column_start();
-            self.process_column(&mut chart, from, true, tokenizer, &mut candidates);
+            self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
 
             #[cfg(feature = "debug")]
             if self.parser_config.debug {
@@ -554,7 +558,7 @@ impl EarleyParser {
                 // Items that wait for the same terminal share the token.
                 let token = match previous {
                     Some((symbol, token)) if Arc::ptr_eq(symbol, candidate.symbol) => token,
-                    _ => chart.add_token(candidate.token(tokenizer)),
+                    _ => chart.add_token(candidate.token(tokenizer, &self.parser_config)),
                 };
                 previous = Some((candidate.symbol, token));
                 chart.insert(chart.scan(candidate.item, token));
@@ -563,14 +567,14 @@ impl EarleyParser {
         }
 
         if tokenizer.at_end()
-            && let Some(ast) = self.accept(&mut chart)
+            && let Some(ast) = self.accept(&mut chart)?
         {
             return Ok(ast);
         }
         if chart.skips_dead() {
             chart.restart_column_with_all_items();
             let from = chart.column_start();
-            self.process_column(&mut chart, from, true, tokenizer, &mut candidates);
+            self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
         }
         self.unexpected(&chart, tokenizer)
     }
@@ -592,11 +596,11 @@ impl EarleyParser {
             while processed < chart.end() {
                 let from = processed;
                 // Leo transitions are left to `parse_preferred`.
-                self.process_column(&mut chart, from, false, tokenizer, &mut candidates);
+                self.process_column(&mut chart, from, false, tokenizer, &mut candidates)?;
                 processed = chart.end();
                 for candidate in &candidates {
                     let probe = &candidate.probe;
-                    let token = chart.add_token(candidate.token(tokenizer));
+                    let token = chart.add_token(candidate.token(tokenizer, &self.parser_config));
                     let item = chart.scan(candidate.item, token);
                     if probe.next_start == position {
                         chart.insert(item);
@@ -609,7 +613,7 @@ impl EarleyParser {
             }
 
             if tokenizer.at_end()
-                && let Some(ast) = self.accept(&mut chart)
+                && let Some(ast) = self.accept(&mut chart)?
             {
                 return Ok(ast);
             }
@@ -636,6 +640,11 @@ impl EarleyParser {
         Chart::new(&self.rules, self.keeps_one_derivation(), skips_dead)
     }
 
+    /// Starts counting the memory of one step of a parse.
+    fn memory(&self) -> Memory {
+        Memory::new(self.parser_config.max_memory)
+    }
+
     /// Returns whether one derivation per item is enough to build the result.
     fn keeps_one_derivation(&self) -> bool {
         matches!(self.parser_config.ambiguity, Ambiguity::Resolve) && !self.has_preferences
@@ -648,18 +657,20 @@ impl EarleyParser {
     }
 
     /// Builds the tree if the start rule is complete in the last column.
-    fn accept(&self, chart: &mut Chart) -> Option<Ast> {
-        let item = self.accepted_item(chart)?;
-        match self.parser_config.ambiguity {
+    fn accept(&self, chart: &mut Chart) -> Result<Option<Ast>, SwiftletError> {
+        let Some(item) = self.accepted_item(chart) else {
+            return Ok(None);
+        };
+        Ok(match self.parser_config.ambiguity {
             Ambiguity::Resolve => {
                 if self.has_preferences {
-                    self.prefer_derivations(chart, item);
+                    self.prefer_derivations(chart, item)?;
                 }
-                Some(self.root(self.build_sequence(chart, item)))
+                Some(self.root(self.build_sequence(chart, item)?))
             }
             Ambiguity::Explicit => {
                 let mut trees: Vec<Ast> = self
-                    .build_all_sequence(chart, item)
+                    .build_all_sequence(chart, item)?
                     .into_iter()
                     .map(|seq| self.root(seq))
                     .collect();
@@ -669,7 +680,7 @@ impl EarleyParser {
                     _ => Some(Ast::Tree("_ambiguity".to_string(), trees)),
                 }
             }
-        }
+        })
     }
 
     /// Moves the best derivation of every item below `root` to the front, where
@@ -678,7 +689,7 @@ impl EarleyParser {
     /// `%left` and `%right` decide first: see `compare_precedence`. Otherwise the best derivation
     /// has the highest sum of rule priorities, and on a tie the first one found stays.
     /// Derivations that contain themselves are skipped.
-    fn prefer_derivations(&self, chart: &mut Chart, root: u32) {
+    fn prefer_derivations(&self, chart: &mut Chart, root: u32) -> Result<(), SwiftletError> {
         /// An item being evaluated: the derivation to look at next, and the best one so far.
         struct Frame {
             item: u32,
@@ -697,7 +708,15 @@ impl EarleyParser {
         let mut active: FxHashSet<u32> = FxHashSet::from_iter([root]);
         let mut stack = vec![frame(root)];
 
+        let memory = self.memory();
+        memory.add(chart.bytes())?;
+
         while let Some(top) = stack.last_mut() {
+            // A finished item has a score, and one being evaluated is in the other two.
+            memory.check(
+                scores.len() * 2 * size_of::<(u32, (usize, usize))>()
+                    + active.len() * 2 * size_of::<Frame>(),
+            )?;
             let item = top.item;
             let Some(backpointer) = chart.derivation(item, top.next) else {
                 // Without a result the item only led back to one being evaluated. It gets no
@@ -752,6 +771,7 @@ impl EarleyParser {
                 }
             }
         }
+        Ok(())
     }
 
     /// Returns whether `%left` and `%right` prefer the derivation `new` of an item to `best`, or

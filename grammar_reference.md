@@ -115,6 +115,10 @@ supported. Add `i` after the closing quote to ignore case: `"select"i`.
 
 A range such as `"a".."z"` matches one character between the two endpoints.
 
+Strings in a rule are part of the tree. To leave them out, set `keep_all_tokens` to false in the
+parser configuration. Named terminals and regexes stay. So does `"if"` if the grammar defines
+`IF: "if"`, because both are the same terminal.
+
 Example: [gr_string_literals.rs](crates/swiftlet/examples/gr_string_literals.rs)
 
 ------------------------------------------------------------------------
