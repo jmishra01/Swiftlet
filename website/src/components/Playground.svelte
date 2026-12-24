@@ -46,8 +46,8 @@
 	});
 
 	/** @param {Input} from @returns {Input} */
-	function pick({ grammar, text, start, algorithm, ambiguity }) {
-		return { grammar, text, start, algorithm, ambiguity };
+	function pick({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true }) {
+		return { grammar, text, start, algorithm, ambiguity, keepAllTokens };
 	}
 
 	onMount(() => {
@@ -148,6 +148,13 @@
 		<select id="ambiguity" bind:value={input.ambiguity} disabled={input.algorithm !== 'earley'}>
 			<option value="resolve">Pick one</option>
 			<option value="explicit">Show all</option>
+		</select>
+	</label>
+	<label title="Strings written in a rule, such as &quot;+&quot;. The option is called keep_all_tokens.">
+		Strings in rules
+		<select id="keep-all-tokens" bind:value={input.keepAllTokens}>
+			<option value={true}>Keep</option>
+			<option value={false}>Leave out</option>
 		</select>
 	</label>
 	<label>

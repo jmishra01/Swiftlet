@@ -10,8 +10,8 @@ import { initSync, parse } from '../src/wasm/swiftlet_playground.js';
 initSync({ module: readFileSync(new URL('../src/wasm/swiftlet_playground_bg.wasm', import.meta.url)) });
 
 /** @param {import('../src/playground/types.js').Input} input */
-const run = ({ grammar, text, start, algorithm, ambiguity }) =>
-	JSON.parse(parse(grammar, text, start, algorithm, ambiguity === 'explicit'));
+const run = ({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true }) =>
+	JSON.parse(parse(grammar, text, start, algorithm, ambiguity === 'explicit', keepAllTokens));
 
 for (const example of examples) {
 	test(`example "${example.title}" parses`, () => {
@@ -56,9 +56,23 @@ test('folding hides everything below a node', () => {
 test('a shared link restores the input', () => {
 	const input = { grammar: 'start: "é😀"', text: 'é😀', start: 'start', ambiguity: 'resolve' };
 	for (const algorithm of ['earley', 'clr', 'lalr']) {
-		assert.deepEqual(decode(encode({ ...input, algorithm })), { ...input, algorithm });
+		for (const keepAllTokens of [true, false]) {
+			const all = { ...input, algorithm, keepAllTokens };
+			assert.deepEqual(decode(encode(all)), all);
+		}
 	}
 	assert.equal(decode('not a link'), null);
+});
+
+test('a link from before keepAllTokens keeps the strings', () => {
+	const old = { grammar: 'start: "a"', text: 'a', start: 'start', algorithm: 'clr', ambiguity: 'resolve' };
+	assert.deepEqual(decode(btoa(JSON.stringify(old))), { ...old, keepAllTokens: true });
+	assert.equal(encode(old), encode({ ...old, keepAllTokens: true }));
+});
+
+test('strings in rules can be left out of the tree', () => {
+	const { rows } = run({ ...examples[0], text: '(1 + 2)', keepAllTokens: false });
+	assert.equal(toText(rows), 'start\n  add\n    INT "1"\n    INT "2"');
 });
 
 test('LALR builds the same trees as CLR', () => {

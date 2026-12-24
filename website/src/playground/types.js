@@ -17,6 +17,7 @@
  * @property {string} start
  * @property {'earley' | 'clr' | 'lalr'} algorithm
  * @property {'resolve' | 'explicit'} ambiguity
+ * @property {boolean} [keepAllTokens]  Whether strings in rules are part of the tree. Default: true.
  *
  * @typedef {{ rows: Row[], error?: undefined, ms: number } | { rows?: undefined, error: Failure, ms?: number }} Outcome
  */
