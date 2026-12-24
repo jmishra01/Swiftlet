@@ -15,6 +15,6 @@ const text = '10 - 2 + 5';
 export function load() {
 	initSync({ module: readFileSync('src/wasm/swiftlet_playground_bg.wasm') });
 	/** @type {{ rows: import('../playground/types.js').Row[] }} */
-	const { rows } = JSON.parse(parse(grammar, text, 'start', 'earley', false));
+	const { rows } = JSON.parse(parse(grammar, text, 'start', 'earley', false, true));
 	return { grammar, text, rows };
 }
