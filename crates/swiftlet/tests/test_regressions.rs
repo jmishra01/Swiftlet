@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swiftlet::ast::Ast;
-use swiftlet::error::{ParseError, SwiftletError};
+use swiftlet::error::{LexerError, ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
 
@@ -834,4 +834,71 @@ fn one_character_strings_can_match_several_bytes() {
             ("éÉx", "start(é É x)"),
         ],
     );
+}
+
+/// Earley switches to LR tables after a while if the grammar has no conflicts. That must not
+/// change any result.
+#[test]
+fn earley_gives_the_same_result_after_many_texts() {
+    let cases = [
+        // Both terminals match `a`, and Earley follows both. The first tree that it completes is
+        // not the one of the first terminal.
+        (
+            "start: p | q\np: r\nr: A\nq: B\nA: /[ab]/\nB: /[ab]/",
+            &["a", "ab"][..],
+        ),
+        (
+            "start: (A x)* A?\nx: E B | E\nE: /c?/\nA: \"a\"\nB: \"b\"",
+            &["aab", "ac"],
+        ),
+        // Precedence settles the conflicts, but there are still two trees.
+        (
+            "%left \"+\"\nstart: e\ne: e \"+\" e | \"1\"",
+            &["1+1+1", "1+"],
+        ),
+        (
+            "start: (\"a\" | b)+\nb: \"b\" \"c\"?",
+            &["abcb", "ac", "abd"],
+        ),
+        (
+            "start: NAME (\"/\" NAME)?\nNAME: /[a-z]+/\nC: /\\/\\/[a-z]*/\n%ignore C",
+            &["a//b", "a/b"],
+        ),
+    ];
+    for (grammar, texts) in cases {
+        for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+            let parser = parser(grammar, Algorithm::Earley, ambiguity);
+            let parse = |text: &str| match parser.parse(text) {
+                Ok(tree) => show(&tree),
+                Err(err) => err.to_string(),
+            };
+            let first: Vec<String> = texts.iter().map(|text| parse(text)).collect();
+            for _ in 0..2000 {
+                texts.iter().for_each(|text| drop(parse(text)));
+            }
+            let last: Vec<String> = texts.iter().map(|text| parse(text)).collect();
+            assert_eq!(first, last, "{grammar}");
+        }
+    }
+}
+
+/// Earley leaves out items that the next character rules out, but messages still name them.
+#[test]
+fn earley_errors_list_everything_that_could_follow() {
+    let parser = parser(
+        "start: \"a\" (\"b\" | \"c\" x | y)\nx: \"d\"\ny: \"e\" | \"f\" y",
+        Algorithm::Earley,
+        Ambiguity::Resolve,
+    );
+    let expected = |text| match parser.parse(text) {
+        Err(SwiftletError::Lexer(LexerError::Tokenization { mut expected, .. })) => {
+            expected.sort();
+            expected.join(" ")
+        }
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(expected("z"), "a");
+    assert_eq!(expected("az"), "b c e f");
+    assert_eq!(expected("acz"), "d");
+    assert_eq!(expected("af"), "e f");
 }

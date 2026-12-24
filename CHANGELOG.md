@@ -9,6 +9,8 @@ This release makes parsing faster, most of all with CLR and LALR. Grammars, tree
 ### Performance
 - CLR and LALR hardly slow down with the number of keywords in a grammar, because they only try terminals that can start with the next character. In Rust, 5,000 tokens parse 2.5 times faster with 20 keywords, and 6 times faster with 150.
 - CLR and LALR allocate less memory for `*`, `+`, groups, `_rules` and `?rules`. All three algorithms match simple terminals, such as numbers, names and quoted strings, without a regex. Together with the change above, a 53 KB JSON text takes about half the time in Rust with CLR and LALR. Earley gains little.
+- Earley uses LALR tables for grammars without conflicts, once it has parsed enough text to make up for creating them. In Rust, a 53 KB JSON text takes about a third of the time, as little as with LALR. Texts with an error near the end can take about 20% longer.
+- Earley skips rules that cannot start with the next character, and allocates less memory to build trees. This also helps before there are tables, and with grammars that have conflicts.
 
 ### Rust: v0.6.0 & Python: v0.6.0 & npm: v0.6.0 - 2026-12-24
 

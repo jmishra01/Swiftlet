@@ -159,6 +159,20 @@ impl LrParser {
         })
     }
 
+    /// Like `parse_preferred`, but fails if several tokens are equally good somewhere, or if a
+    /// token matches nothing. Without conflicts in the tables, a tree that this returns is the
+    /// only one that an Earley parser can find with its preferred tokens.
+    pub(crate) fn parse_unique(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        self.run(tokenizer, |tokenizer, state| {
+            self.next_token::<true>(tokenizer, state)
+        })
+    }
+
+    /// Returns whether no action table entry is a conflict.
+    pub(crate) fn is_free_of_conflicts(&self) -> bool {
+        self.table.first_conflict().is_none()
+    }
+
     /// Describes the conflict between `actions` when `terminal` comes next.
     fn conflict(&self, terminal: &Arc<Symbol>, actions: &IndexSet<ParseAction>) -> SwiftletError {
         let mut choices: Vec<String> = actions
@@ -323,6 +337,13 @@ impl LrParser {
     /// The terminal list is pre-sorted at construction time so no allocation occurs here. Only
     /// terminals that can start with the next character are probed.
     fn get_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
+        self.next_token::<false>(tokenizer, state)
+    }
+
+    /// Does the work of `get_lookahead`. With `UNIQUE`, it returns the sentinel that fails the
+    /// parse if another token is as good as the best one, or if only an empty one matches.
+    #[inline]
+    fn next_token<const UNIQUE: bool>(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
             println!();
@@ -335,6 +356,8 @@ impl LrParser {
 
         // Only the winner becomes a token.
         let mut empty_match = None;
+        // Whether the best match is a string in a rule, and whether another one equals it.
+        let (mut is_in_rule, mut is_tied) = (false, false);
         let can_start = |byte| self.table.expects(state, byte);
         let only_terminal = |byte| self.table.only_expected(state, byte);
         // With a single candidate there is nothing to compare.
@@ -357,10 +380,21 @@ impl LrParser {
                             (found.start, probe.next_start) > (probe.start, found.next_start)
                         }) {
                             best = Some((*terminal, probe));
+                            (is_in_rule, is_tied) = (def.is_in_rule, false);
+                        } else if UNIQUE
+                            && def.is_in_rule == is_in_rule
+                            && best.as_ref().is_some_and(|(_, found)| {
+                                (found.start, found.next_start) == (probe.start, probe.next_start)
+                            })
+                        {
+                            is_tied = true;
                         }
                     }
                 }
             });
+        }
+        if UNIQUE && (is_tied || (best.is_none() && empty_match.is_some())) {
+            return self.sentinel(UNEXPECTED);
         }
         if let Some((terminal, probe)) = best {
             let lookahead = self.lookahead(tokenizer, terminal, &probe);
