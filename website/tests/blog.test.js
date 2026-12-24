@@ -1,9 +1,20 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { listPosts, loadPost } from '../src/blog/blog.js';
 import { decode } from '../src/playground/share.js';
 
 const posts = listPosts();
+
+/** @param {string} html */
+const toPlain = (html) =>
+	html
+		.replace(/<[^>]*>/g, '')
+		.replaceAll('&lt;', '<')
+		.replaceAll('&gt;', '>')
+		.replaceAll('&quot;', '"')
+		.replaceAll('&#x27;', "'")
+		.replaceAll('&amp;', '&');
 
 test('posts are listed from new to old', () => {
 	assert.ok(posts.length > 0);
@@ -23,6 +34,22 @@ for (const { slug } of posts) {
 		}
 	});
 }
+
+test('Rust, Python and JavaScript code is highlighted without losing text', () => {
+	const languages = new Set();
+	for (const { slug } of posts) {
+		const source = readFileSync(`src/blog/posts/${slug}.md`, 'utf8');
+		const { html } = loadPost(slug, '/');
+		const blocks = [...html.matchAll(/<pre><code>(.*?)<\/code><\/pre>/gs)].map(([, block]) => block);
+		for (const [, language, code] of source.matchAll(/^```(rust|python|js)\n(.*?)\n```$/gms)) {
+			const block = blocks.find((block) => toPlain(block) === code);
+			assert.ok(block, `${slug} lost some of its ${language} code:\n${code}`);
+			assert.match(block, /<span class="hljs-/);
+			languages.add(language);
+		}
+	}
+	assert.deepEqual([...languages].sort(), ['js', 'python', 'rust']);
+});
 
 test('an unknown post is not found', () => {
 	assert.equal(loadPost('nope', '/'), null);

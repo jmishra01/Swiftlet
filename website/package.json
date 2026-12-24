@@ -21,6 +21,7 @@
 		"@sveltejs/kit": "^3.7.0",
 		"@sveltejs/vite-plugin-svelte": "^7.4.0",
 		"@types/node": "^24.19.5",
+		"highlight.js": "^11.13.0",
 		"marked": "^18.4.4",
 		"svelte": "^5.63.0",
 		"svelte-check": "^4.8.2",

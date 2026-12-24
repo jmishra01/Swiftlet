@@ -20,7 +20,7 @@ date: 2026-12-24
 ---
 ```
 
-Links to other pages of the site start with `/`, such as `/grammar/#precedence`. A `grammar` code block is coloured.
+Links to other pages of the site start with `/`, such as `/grammar/#precedence`. `grammar`, `rust`, `python` and `js` code blocks are coloured.
 An `example` block has a grammar, a `---` line and a text. The site parses it while it is built, shows the tree and
 links to the playground. It uses Earley, or the options after its name: `clr` or `lalr`, `explicit` to list all trees,
 and `error` if parsing is meant to fail. If an example does not do what it says, the build fails.

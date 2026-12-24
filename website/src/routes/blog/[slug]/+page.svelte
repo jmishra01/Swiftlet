@@ -70,7 +70,23 @@
 	article :global(.rule) {
 		color: var(--code-rule);
 	}
-	article :global(.comment) {
+	article :global(:is(.comment, .hljs-comment)) {
 		color: var(--muted);
+	}
+	article :global(:is(.hljs-keyword, .hljs-literal, .hljs-meta)) {
+		color: var(--code-directive);
+	}
+	article :global(:is(.hljs-string, .hljs-regexp, .hljs-number)) {
+		color: var(--code-literal);
+	}
+	article :global(:is(.hljs-title, .hljs-built_in)) {
+		color: var(--code-rule);
+	}
+	article :global(:is(.hljs-type, .hljs-symbol, .hljs-title.class_)) {
+		color: var(--code-terminal);
+	}
+	/* Code inside a template string. */
+	article :global(.hljs-subst) {
+		color: var(--ink);
 	}
 </style>
