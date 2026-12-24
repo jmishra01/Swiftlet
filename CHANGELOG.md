@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.7.0 & Python: v0.7.0 & npm: v0.7.0 - 2026-12-24
+
+Changes in `v0.6.0..v0.7.0`
+
+This release makes parsing faster with all three algorithms, and adds options to limit the memory of a parse and to leave strings in rules out of the tree. Unless you set these options, grammars and trees stay the same. In Rust, read **Changed** before you upgrade. Everything else applies to Rust, Python and npm.
 
 ### Added
 - `max_memory` (`maxMemory` in JavaScript) limits about how many bytes one parse may use, with all three algorithms. A parse that needs more fails with an error, instead of using up the memory of the computer. This can happen with short texts: with explicit ambiguity, 16 operands of `e: e "-" e` have 9.7 million trees. There is no limit by default.
