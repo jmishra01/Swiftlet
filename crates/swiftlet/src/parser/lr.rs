@@ -116,6 +116,8 @@ pub(crate) struct LrParser {
     parser_conf: Arc<ParserConfig>,
     rules: Vec<Arc<Rule>>,
     table: LrTable,
+    /// Whether tokens are left out of the tree, for each terminal of the table.
+    is_dropped: Vec<bool>,
 }
 
 impl LrParser {
@@ -145,11 +147,23 @@ impl LrParser {
             use_priorities,
         );
 
+        let lexer = parser_frontend.get_lexer();
+        let is_dropped = table
+            .terminals()
+            .iter()
+            .map(|symbol| {
+                lexer
+                    .get_terminal_def(symbol)
+                    .is_some_and(|def| parser_conf.drops(def))
+            })
+            .collect();
+
         Self {
             parser_frontend,
             parser_conf,
             rules,
             table,
+            is_dropped,
         }
     }
 
@@ -427,7 +441,11 @@ impl LrParser {
     fn lookahead(&self, tokenizer: &Tokenizer, terminal: usize, probe: &TokenProbe) -> Lookahead {
         Lookahead {
             terminal,
-            found: tokenizer.token_match(self.table.symbol(terminal), probe),
+            found: tokenizer.token_match(
+                self.table.symbol(terminal),
+                probe,
+                self.is_dropped[terminal],
+            ),
         }
     }
 

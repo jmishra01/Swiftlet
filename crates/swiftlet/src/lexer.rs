@@ -412,7 +412,8 @@ pub struct Token {
     end: usize,
     line: usize,
     pub terminal: Arc<Symbol>,
-    /// Precomputed: `terminal` starts with `_` but not `__` (hidden - suppressed from AST).
+    /// Precomputed: the token is left out of the tree, because `terminal` starts with `_` but not
+    /// `__`, or because the parser does not keep strings written in rules.
     pub terminal_is_hidden: bool,
 }
 
@@ -727,14 +728,11 @@ impl Tokenizer {
         end: usize,
         line: usize,
         terminal: &Arc<Symbol>,
+        is_dropped: bool,
     ) -> Arc<Token> {
-        Arc::new(Token::new(
-            self.text.clone(),
-            start,
-            end,
-            line,
-            terminal.clone(),
-        ))
+        let mut token = Token::new(self.text.clone(), start, end, line, terminal.clone());
+        token.terminal_is_hidden |= is_dropped;
+        Arc::new(token)
     }
 
     /// Builds the probe trajectory from `self.start`: every `(offset, line)` at which a
@@ -854,9 +852,20 @@ impl Tokenizer {
     }
 
     /// Builds the token that `probe` found for `terminal`, with the cursor position after it.
-    pub(crate) fn token_match(&self, terminal: &Arc<Symbol>, probe: &TokenProbe) -> TokenMatch {
+    pub(crate) fn token_match(
+        &self,
+        terminal: &Arc<Symbol>,
+        probe: &TokenProbe,
+        is_dropped: bool,
+    ) -> TokenMatch {
         TokenMatch {
-            token: self.build_token(probe.start, probe.next_start, probe.line, terminal),
+            token: self.build_token(
+                probe.start,
+                probe.next_start,
+                probe.line,
+                terminal,
+                is_dropped,
+            ),
             next_start: probe.next_start,
             next_line: probe.next_line,
         }

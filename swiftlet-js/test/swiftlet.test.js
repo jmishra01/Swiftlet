@@ -103,6 +103,14 @@ test('maxMemory stops a parse, and the parser still works', async () => {
 	}
 });
 
+test('keepAllTokens: false leaves out strings in rules', async () => {
+	const grammar = 'start: INT "+" INT\n%import INT';
+	const words = (parser) => parser.parse('1+2').children.map((token) => token.text);
+	assert.deepEqual(words(await Swiftlet.create(grammar)), ['1', '+', '2']);
+	assert.deepEqual(words(await Swiftlet.create(grammar, { keepAllTokens: false })), ['1', '2']);
+	await assert.rejects(Swiftlet.create(grammar, { keepAllTokens: 0 }), TypeError);
+});
+
 test('offsets work with emoji', async () => {
 	const text = '😀 é';
 	const parser = await Swiftlet.create('start: WORD+\nWORD: /[^ ]+/\n%ignore " "');

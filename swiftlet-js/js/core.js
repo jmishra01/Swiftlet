@@ -114,7 +114,7 @@ export function createApi(loadDefault) {
 			this.#parser = parser;
 		}
 
-		static async create(grammar, { start = 'start', algorithm = 'earley', ambiguity = 'resolve', maxMemory } = {}) {
+		static async create(grammar, { start = 'start', algorithm = 'earley', ambiguity = 'resolve', maxMemory, keepAllTokens = true } = {}) {
 			requireString('grammar', grammar);
 			requireString('start', start);
 			requireOneOf('algorithm', algorithm, ALGORITHMS);
@@ -122,8 +122,11 @@ export function createApi(loadDefault) {
 			if (maxMemory !== undefined && !(Number.isSafeInteger(maxMemory) && maxMemory >= 0)) {
 				throw new TypeError('maxMemory must be a whole number of bytes');
 			}
+			if (typeof keepAllTokens !== 'boolean') {
+				throw new TypeError('keepAllTokens must be true or false');
+			}
 			await init();
-			return new Swiftlet(guard(() => new Parser(grammar, start, algorithm, ambiguity === 'explicit', maxMemory)));
+			return new Swiftlet(guard(() => new Parser(grammar, start, algorithm, ambiguity === 'explicit', maxMemory, keepAllTokens)));
 		}
 
 		parse(text) {

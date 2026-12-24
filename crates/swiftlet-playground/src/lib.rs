@@ -124,6 +124,7 @@ fn run(
         },
         debug: false,
         max_memory: None,
+        keep_all_tokens: true,
     };
     let offsets = utf16_offsets(text);
     let ast = Swiftlet::from_str(grammar)

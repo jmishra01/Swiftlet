@@ -99,16 +99,21 @@ methods get a list. The next sections explain each of them.
 
 ## Grammar
 
-### Swiftlet keeps all tokens
+### Swiftlet keeps all tokens by default
 
 This is the difference that affects most grammars. Lark leaves out strings such as `"("` unless you set
-`keep_all_tokens=True`. Swiftlet always keeps them:
+`keep_all_tokens=True`. Swiftlet keeps them unless you set `keep_all_tokens=False`:
 
 | Grammar | Text | Children in Lark | Children in Swiftlet |
 |---|---|---|---|
 | `pair: KEY ":" VALUE` | `a:1` | `a`, `1` | `a`, `:`, `1` |
 
-To leave a token out, define a terminal whose name starts with `_` and use that instead of the string:
+After 0.6.0, `Swiftlet(grammar, keep_all_tokens=False)` leaves strings out as Lark does, so most rules need no change.
+One difference remains: if the grammar also defines a keyword under its own name, such as `IF: "if"`, then `"if"` in a
+rule stays in the tree. Lark leaves it out.
+
+In older versions, or to leave out only some tokens, define a terminal whose name starts with `_` and use that instead
+of the string:
 
 ```
 pair: KEY _COLON VALUE
@@ -162,7 +167,7 @@ SQL_COMMENT: /--[^\n]*/
 | `A~1..3` | `A (A A?)?` |
 | `/b/~2` in a terminal | `/b{2}/` |
 | `x: \| B` (an empty alternative) | `x: B?` |
-| `!rule: "a"` | `rule: "a"`, since tokens are always kept |
+| `!rule: "a"` | `rule: "a"`, which keeps the token by default. With `keep_all_tokens=False`, give the string a name: `rule: A` and `A: "a"` |
 | `# comment` | `// comment` |
 | `sep{item, ","}` (a template) | write the rule out for each use |
 | `/(?<=a)b/` (looks behind the token) | not supported, change the grammar |
@@ -205,6 +210,7 @@ NAME: /[a-z]+/
 | `parser="lalr"` | `algorithm="lalr"`, or `"clr"` for a few more grammars |
 | `start="rule"` | `start="rule"` |
 | `ambiguity="resolve"` or `"explicit"` | the same |
+| `keep_all_tokens=False` (the default) | `keep_all_tokens=False` (the default is `True`) |
 
 There are no options for the lexer. All algorithms only look for tokens that can come next, much like Lark's
 `contextual` lexer.

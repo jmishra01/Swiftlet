@@ -86,10 +86,18 @@ impl Parser {
         algorithm: &str,
         explicit: bool,
         max_memory: Option<f64>,
+        keep_all_tokens: bool,
     ) -> Result<Parser, JsValue> {
         // This is a whole number. If it does not fit, the largest one is used instead.
         let max_memory = max_memory.map(|bytes| bytes as usize);
-        Ok(Self::load(grammar, start, algorithm, explicit, max_memory)?)
+        Ok(Self::load(
+            grammar,
+            start,
+            algorithm,
+            explicit,
+            max_memory,
+            keep_all_tokens,
+        )?)
     }
 
     /// Parses `text` and returns its nodes as JSON.
@@ -112,6 +120,7 @@ impl Parser {
         algorithm: &str,
         explicit: bool,
         max_memory: Option<usize>,
+        keep_all_tokens: bool,
     ) -> Result<Self, Failure> {
         let config = ParserConfig {
             start: start.to_string(),
@@ -128,6 +137,7 @@ impl Parser {
             },
             debug: false,
             max_memory,
+            keep_all_tokens,
         };
         // Whatever fails while loading is about the grammar, even if it has a position.
         let inner = Swiftlet::from_str(grammar)
@@ -276,7 +286,7 @@ mod tests {
     const GRAMMAR: &str = "start: WORD+\nWORD: /[^\\s!]+/\n%import WS\n%ignore WS";
 
     fn load(grammar: &str, algorithm: &str) -> Parser {
-        Parser::load(grammar, "start", algorithm, false, None).unwrap()
+        Parser::load(grammar, "start", algorithm, false, None, true).unwrap()
     }
 
     #[test]
@@ -312,7 +322,7 @@ mod tests {
             ("start: x", "start"),
             (GRAMMAR, "no"),
         ] {
-            let error = Parser::load(grammar, start, "earley", false, None)
+            let error = Parser::load(grammar, start, "earley", false, None, true)
                 .err()
                 .unwrap();
             assert_eq!(error.kind, Kind::Grammar);

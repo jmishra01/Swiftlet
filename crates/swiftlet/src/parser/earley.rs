@@ -25,9 +25,16 @@ struct Candidate<'g> {
 }
 
 impl Candidate<'_> {
-    fn token(&self, tokenizer: &Tokenizer) -> Arc<Token> {
+    fn token(&self, tokenizer: &Tokenizer, config: &ParserConfig) -> Arc<Token> {
         let probe = &self.probe;
-        tokenizer.build_token(probe.start, probe.next_start, probe.line, self.symbol)
+        let is_dropped = config.drops(self.terminal);
+        tokenizer.build_token(
+            probe.start,
+            probe.next_start,
+            probe.line,
+            self.symbol,
+            is_dropped,
+        )
     }
 }
 
@@ -551,7 +558,7 @@ impl EarleyParser {
                 // Items that wait for the same terminal share the token.
                 let token = match previous {
                     Some((symbol, token)) if Arc::ptr_eq(symbol, candidate.symbol) => token,
-                    _ => chart.add_token(candidate.token(tokenizer)),
+                    _ => chart.add_token(candidate.token(tokenizer, &self.parser_config)),
                 };
                 previous = Some((candidate.symbol, token));
                 chart.insert(chart.scan(candidate.item, token));
@@ -593,7 +600,7 @@ impl EarleyParser {
                 processed = chart.end();
                 for candidate in &candidates {
                     let probe = &candidate.probe;
-                    let token = chart.add_token(candidate.token(tokenizer));
+                    let token = chart.add_token(candidate.token(tokenizer, &self.parser_config));
                     let item = chart.scan(candidate.item, token);
                     if probe.next_start == position {
                         chart.insert(item);
