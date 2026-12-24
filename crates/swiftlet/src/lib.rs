@@ -49,6 +49,8 @@
 pub mod actions;
 pub mod ast;
 mod common;
+#[doc(hidden)]
+pub mod compiled;
 mod engine;
 pub mod error;
 pub mod grammar;

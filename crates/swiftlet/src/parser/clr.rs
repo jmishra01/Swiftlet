@@ -175,6 +175,11 @@ impl ClrParser {
 }
 
 impl ClrParser {
+    /// Creates the parser from finished tables.
+    pub(crate) fn from_tables(lr: LrParser) -> Self {
+        Self { lr }
+    }
+
     /// Returns the table-driven parser.
     pub(crate) fn tables(&self) -> &LrParser {
         &self.lr

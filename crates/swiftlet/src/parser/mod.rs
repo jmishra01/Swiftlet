@@ -9,7 +9,7 @@ pub mod earley;
 mod earley_chart;
 pub mod lalr;
 pub(crate) mod lr;
-mod lr_table;
+pub(crate) mod lr_table;
 mod memory;
 mod utils;
 

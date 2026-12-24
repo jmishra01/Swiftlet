@@ -1,6 +1,7 @@
 //! Matches simple patterns, such as `\d+` or `"[^"]*"`, with loops over bytes. Tokens tend to be
 //! short, so that starting a regex search often costs more than the search itself.
 
+use crate::compiled::{Reader, Writer};
 use regex_syntax::hir::{Class, Hir, HirKind, Look};
 
 /// Outcome of looking for a pattern at the start of a text.
@@ -67,6 +68,40 @@ impl CharClass {
             }
             Class::Bytes(_) => None,
         }
+    }
+
+    /// Writes which bytes are members. All bytes outside ASCII mean the same.
+    fn write(&self, writer: &mut Writer) {
+        for bytes in self.0[..0x80].chunks(64) {
+            let bits = bytes.iter().rev().fold(0, |bits, member| {
+                bits << 1 | u64::from(*member == Member::Yes)
+            });
+            writer.number(bits);
+        }
+        writer.number(match self.0[0x80] {
+            Member::No => 0,
+            Member::Yes => 1,
+            Member::Unknown => 2,
+        });
+    }
+
+    fn read(reader: &mut Reader) -> Option<Self> {
+        let mut members = Box::new([Member::No; 256]);
+        for bytes in members[..0x80].chunks_mut(64) {
+            let bits = reader.number()?;
+            for (index, member) in bytes.iter_mut().enumerate() {
+                if bits & (1 << index) != 0 {
+                    *member = Member::Yes;
+                }
+            }
+        }
+        members[0x80..].fill(match reader.number()? {
+            0 => Member::No,
+            1 => Member::Yes,
+            2 => Member::Unknown,
+            _ => return None,
+        });
+        Some(Self(members))
     }
 
     /// Returns the only character of the class if it is a single one from ASCII.
@@ -190,6 +225,47 @@ impl Step {
         Self::Part(part)
     }
 
+    fn write(&self, writer: &mut Writer) {
+        match self {
+            Self::Byte(byte) => {
+                writer.number(0);
+                writer.number(u64::from(*byte));
+            }
+            Self::Run {
+                class,
+                can_be_empty,
+            } => {
+                writer.number(1);
+                class.write(writer);
+                writer.flag(*can_be_empty);
+            }
+            Self::Part(part) => {
+                writer.number(2);
+                writer.list(part.choices.iter(), |writer, choice| {
+                    writer.list(choice.iter(), |writer, class| class.write(writer));
+                });
+                writer.number(u64::from(part.min));
+                writer.number(u64::from(part.max));
+            }
+        }
+    }
+
+    fn read(reader: &mut Reader) -> Option<Self> {
+        Some(match reader.number()? {
+            0 => Self::Byte(reader.number()?.try_into().ok()?),
+            1 => Self::Run {
+                class: CharClass::read(reader)?,
+                can_be_empty: reader.flag()?,
+            },
+            2 => Self::Part(Part {
+                choices: reader.list(|reader| reader.list(CharClass::read))?,
+                min: reader.small()?,
+                max: reader.small()?,
+            }),
+            _ => return None,
+        })
+    }
+
     /// Matches from `at` on. A `Match` holds the end offset.
     #[inline]
     fn scan(&self, text: &[u8], at: usize) -> Scan {
@@ -308,6 +384,18 @@ impl Scanner {
             }
             _ => None,
         }
+    }
+
+    pub(crate) fn write(&self, writer: &mut Writer) {
+        writer.list(self.steps.iter(), |writer, step| step.write(writer));
+        writer.flag(self.is_exact);
+    }
+
+    pub(crate) fn read(reader: &mut Reader) -> Option<Self> {
+        Some(Self {
+            steps: reader.list(Step::read)?,
+            is_exact: reader.flag()?,
+        })
     }
 
     /// Looks for the pattern at the start of `text`.
