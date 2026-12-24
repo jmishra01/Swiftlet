@@ -119,6 +119,7 @@ pip install swiftlet</code></pre>
 	<div>
 		<span>Swiftlet is open source under the MIT license.</span>
 		<a href={resolve('/grammar')}>Grammar reference</a>
+		<a href={resolve('/blog')}>Blog</a>
 		<a href="https://github.com/jmishra01/Swiftlet">GitHub</a>
 		<a href="https://crates.io/crates/swiftlet">crates.io</a>
 	</div>
