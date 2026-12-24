@@ -176,6 +176,17 @@ With `actions = SumActions`, the macro also generates a trait with a method for 
 methods to turn a text directly into your own values, and the compiler tells you if one is missing or misspelled. The
 [documentation of the macro](https://docs.rs/swiftlet-macros) has an example.
 
+There are complete programs in the examples folders. Run them with `cargo run -p swiftlet-macros --example <name>`, or
+`-p swiftlet` for the last two:
+
+| Example | Shows |
+|---|---|
+| [`checked_grammar`](crates/swiftlet-macros/examples/checked_grammar.rs) | a grammar that is checked while the program compiles |
+| [`typed_actions`](crates/swiftlet-macros/examples/typed_actions.rs) | a method for every rule |
+| [`compiled_parser`](crates/swiftlet-macros/examples/compiled_parser.rs) | how much time the tables and the lexer in the program save |
+| [`parse_with_actions`](crates/swiftlet/examples/parse_with_actions.rs) | your own values without a tree, and without the macro |
+| [`node_names`](crates/swiftlet/examples/node_names.rs) | which nodes a tree can have |
+
 ## JavaScript
 To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swiftlet-js/README.md).
 
