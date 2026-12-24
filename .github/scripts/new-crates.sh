@@ -11,7 +11,7 @@ trap 'rm -rf "$work"' EXIT
 new=()
 failed=0
 
-for crate in re-parser swiftlet; do
+for crate in re-parser swiftlet swiftlet-macros; do
     version=$(cargo metadata --no-deps --format-version 1 |
         jq -r --arg name "$crate" '.packages[] | select(.name == $name) | .version')
     archive="$work/$crate.crate"

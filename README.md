@@ -147,6 +147,25 @@ Total: 11
 
 **For more examples, please check examples folder.**
 
+## Checking grammars at compile time
+
+In Rust, the `grammar!` macro from the `swiftlet-macros` crate reports mistakes in a grammar as compiler errors. That
+includes conflicts, if you choose CLR or LALR:
+
+```rust
+swiftlet_macros::grammar! {
+    pub Sum, algorithm = LALR, r#"
+        start: INT ("+" INT)*
+        %import (WS, INT)
+        %ignore WS
+    "#
+}
+
+let tree = Sum::parser().parse("1 + 2")?;
+```
+
+The parser is still created while your program runs, by the first call of `Sum::parser()`. Later calls return the same one.
+
 ## JavaScript
 To use Swiftlet in a browser or Node.js, see the [`swiftlet-wasm` package](swiftlet-js/README.md).
 
