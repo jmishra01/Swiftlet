@@ -1,17 +1,36 @@
 use crate::ParserConfig;
+use crate::actions::{Actions, BuildError, run_on_tree};
 use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
+use crate::parser::lr::ActionBuilder;
 use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser, lalr::LalrParser};
 use crate::parser_frontends::GrammarRuntime;
 use std::sync::Arc;
+
+/// The parser for each algorithm.
+enum Backend {
+    Earley(Box<EarleyParser>),
+    Clr(ClrParser),
+    Lalr(LalrParser),
+}
+
+impl Backend {
+    fn as_parser(&self) -> &dyn ParserBackend {
+        match self {
+            Self::Earley(parser) => parser.as_ref(),
+            Self::Clr(parser) => parser,
+            Self::Lalr(parser) => parser,
+        }
+    }
+}
 
 /// Builds and executes the concrete parser selected by [`ParserConfig`].
 pub struct ParserEngine {
     frontend: Arc<GrammarRuntime>,
     /// `None` when the configured start rule does not exist.
-    parser: Option<Box<dyn ParserBackend + Send + Sync>>,
+    parser: Option<Backend>,
     start: String,
     /// Whether some alias rules carry a suffix that must not show up in the tree.
     has_alias_suffixes: bool,
@@ -28,12 +47,12 @@ impl ParserEngine {
         let has_start = frontend
             .get_parser()
             .contains_rule(&Arc::new(Symbol::NonTerminal(start.as_str().into())));
-        let parser = has_start.then(|| -> Box<dyn ParserBackend + Send + Sync> {
-            match parser_conf.algorithm {
-                Algorithm::Earley => Box::new(EarleyParser::new(parser_frontend, parser_conf)),
-                Algorithm::CLR => Box::new(ClrParser::new(parser_frontend, parser_conf)),
-                Algorithm::LALR => Box::new(LalrParser::new(parser_frontend, parser_conf)),
+        let parser = has_start.then(|| match parser_conf.algorithm {
+            Algorithm::Earley => {
+                Backend::Earley(Box::new(EarleyParser::new(parser_frontend, parser_conf)))
             }
+            Algorithm::CLR => Backend::Clr(ClrParser::new(parser_frontend, parser_conf)),
+            Algorithm::LALR => Backend::Lalr(LalrParser::new(parser_frontend, parser_conf)),
         });
         let has_alias_suffixes = frontend
             .get_parser()
@@ -51,7 +70,7 @@ impl ParserEngine {
     /// Reports a missing start rule, or a grammar that does not suit the algorithm.
     pub(crate) fn check(&self) -> Result<(), SwiftletError> {
         match &self.parser {
-            Some(parser) => parser.check(),
+            Some(parser) => parser.as_parser().check(),
             None => Err(ParseError::RuleNotFound(self.start.clone()).into()),
         }
     }
@@ -70,11 +89,41 @@ impl ParserEngine {
             return Err(ParseError::RuleNotFound(self.start.clone()).into());
         };
         let mut tokens = self.tokenize(text);
-        let mut ast = parser.parse(&mut tokens)?;
+        let mut ast = parser.as_parser().parse(&mut tokens)?;
         if self.has_alias_suffixes {
             ast.strip_alias_suffixes();
         }
         Ok(ast)
+    }
+
+    /// Parses input text into the value that `actions` builds.
+    pub(crate) fn parse_with<'t, A: Actions<'t>>(
+        &self,
+        text: &'t str,
+        actions: &mut A,
+    ) -> Result<A::Value, A::Error> {
+        let Some(parser) = &self.parser else {
+            return Err(SwiftletError::from(ParseError::RuleNotFound(self.start.clone())).into());
+        };
+        let mut tokens = self.tokenize(text);
+        let tables = match parser {
+            Backend::Clr(parser) => parser.tables(),
+            Backend::Lalr(parser) => parser.tables(),
+            Backend::Earley(parser) => {
+                if let Some(result) = parser.parse_with_tables(text, actions) {
+                    return result;
+                }
+                let mut ast = parser.parse_items(&mut tokens)?;
+                if self.has_alias_suffixes {
+                    ast.strip_alias_suffixes();
+                }
+                return run_on_tree(ast, text, actions);
+            }
+        };
+        tables
+            .parse_with(&mut tokens, &mut ActionBuilder { text, actions })
+            .map(|root| root.value)
+            .map_err(BuildError::into_error)
     }
 }
 

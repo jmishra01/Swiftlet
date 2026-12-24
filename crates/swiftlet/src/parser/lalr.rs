@@ -67,6 +67,13 @@ impl LalrParser {
     }
 }
 
+impl LalrParser {
+    /// Returns the table-driven parser.
+    pub(crate) fn tables(&self) -> &LrParser {
+        &self.lr
+    }
+}
+
 impl ParserBackend for LalrParser {
     fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
         self.lr.get_parser_frontend()

@@ -1,3 +1,4 @@
+use crate::actions::{Actions, BuildError};
 use crate::ast::{Ast, drop_all};
 use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
@@ -5,6 +6,7 @@ use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, DottedRules, Item, Step};
 use crate::parser::lalr::LalrParser;
+use crate::parser::lr::ActionBuilder;
 use crate::parser::lr::{Failure, LrParser};
 use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
@@ -429,6 +431,41 @@ impl ParserBackend for EarleyParser {
                 Err(_) => {}
             }
         }
+        self.parse_items(token_iter)
+    }
+}
+
+impl EarleyParser {
+    /// Parses with the LR tables and runs `actions` instead of building a tree.
+    ///
+    /// Returns `None` if there are no tables that lead to the right tree, or if the text does not
+    /// parse with them. Then it takes `parse_items` to tell what the result is.
+    pub(crate) fn parse_with_tables<'t, A: Actions<'t>>(
+        &self,
+        text: &'t str,
+        actions: &mut A,
+    ) -> Option<Result<A::Value, A::Error>> {
+        let mut builder = ActionBuilder { text, actions };
+        let mut result = None;
+        if let Some(shortcut) = &self.shortcut {
+            let mut tokenizer = self.parser_frontend.tokenizer(text);
+            result = Some(shortcut.run_preferred(&mut tokenizer, &mut builder));
+        }
+        if !matches!(result, Some(Ok(_) | Err(BuildError::Action(_))))
+            && let Some(tables) = self.tables(text)
+        {
+            let mut tokenizer = self.parser_frontend.tokenizer(text);
+            result = Some(tables.run_unique(&mut tokenizer, &mut builder));
+        }
+        match result? {
+            Ok(root) => Some(Ok(root.value)),
+            Err(BuildError::Action(error)) => Some(Err(error)),
+            Err(BuildError::Parser(_)) => None,
+        }
+    }
+
+    /// Parses without LR tables.
+    pub(crate) fn parse_items(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
         let mut has_alternatives = false;
         let result = self.parse_preferred(token_iter, &mut has_alternatives);
         // Following all tokens takes more memory still.
