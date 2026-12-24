@@ -347,6 +347,25 @@ same line group by its direction:
 A line lists string literals or terminals, written as in the rules. Parentheses and commas
 work too: `%left ("+", MINUS)`. An operator can only be on one line, and some rule must use it.
 
+### Why two `%left` lines?
+
+The second `%left` puts `"*"` on a level of its own, above `"+"` and `"-"`. With `"*"` on the
+first line, all three would be on the same level:
+
+    %left "+" "-" "*"
+    %right "^"
+
+They would then group from the left, in the order they appear in the text:
+
+| Input | `"*"` on its own line | `"*"` on the first line |
+|---|---|---|
+| `2+3*4` | `2+(3*4)` = 14 | `(2+3)*4` = 20 |
+| `10-2*3` | `10-(2*3)` = 4 | `(10-2)*3` = 24 |
+| `2*3+4` | `(2*3)+4` = 10 | `(2*3)+4` = 10 |
+
+This is a valid grammar, so there is no error, only a different tree. `"+"` and `"-"` do belong
+on one line: `8-3+2` is `(8-3)+2`.
+
 ### How it works
 
 The parser has read `expr "+" expr` and `"*"` comes next. It can finish the rule or read on:
