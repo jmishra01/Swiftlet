@@ -12,8 +12,15 @@
 
 	const links = /** @type {const} */ ([
 		['/playground', 'Playground'],
-		['/grammar', 'Grammar reference']
+		['/grammar', 'Grammar reference'],
+		['/blog', 'Blog']
 	]);
+
+	/** @param {string} path */
+	function current(path) {
+		if (page.route.id === path) return 'page';
+		return page.route.id?.startsWith(`${path}/`) ? 'true' : undefined;
+	}
 </script>
 
 <svelte:head>
@@ -24,7 +31,7 @@
 	<nav>
 		<a class="home" href={resolve('/')}><Bird class="logo" />Swiftlet</a>
 		{#each links as [path, title] (path)}
-			<a href={resolve(path)} aria-current={page.route.id === path ? 'page' : undefined}>{title}</a>
+			<a href={resolve(path)} aria-current={current(path)}>{title}</a>
 		{/each}
 		<a href="https://github.com/jmishra01/Swiftlet">GitHub</a>
 	</nav>
@@ -66,6 +73,11 @@
 		height: 34px;
 	}
 	@media (max-width: 600px) {
+		/* All links fit on one line. */
+		nav {
+			column-gap: 14px;
+			font-size: 15px;
+		}
 		.home {
 			width: 100%;
 		}

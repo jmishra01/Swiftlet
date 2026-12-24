@@ -13,7 +13,7 @@
 		<nav aria-label="Sections">
 			{#each data.sections as { id, title } (id)}<a href="#{id}">{title}</a>{/each}
 		</nav>
-		<article>
+		<article class="prose">
 			<!-- Rendered at build time from grammar_reference.md in this repository. -->
 			{@html data.html}
 		</article>
@@ -49,39 +49,6 @@
 	}
 	nav a:hover {
 		text-decoration: underline;
-	}
-	article {
-		max-width: 760px;
-	}
-	article :global(h2) {
-		margin: 56px 0 12px;
-		font-size: 28px;
-	}
-	article :global(h3) {
-		margin: 32px 0 8px;
-		font-size: 20px;
-	}
-	article > :global(:first-child) {
-		margin-top: 0;
-	}
-	article :global(pre) {
-		overflow-x: auto;
-		padding: 16px;
-		border-radius: 10px;
-		background: light-dark(#eaf7ff, #0a1650);
-		font-size: 16px;
-		line-height: 1.6;
-	}
-	article :global(table) {
-		border-collapse: collapse;
-	}
-	article :global(:is(th, td)) {
-		padding: 8px 20px 8px 0;
-		border-bottom: 1px solid var(--line);
-		text-align: left;
-	}
-	article :global(td code) {
-		white-space: nowrap;
 	}
 	@media (max-width: 820px) {
 		.columns {

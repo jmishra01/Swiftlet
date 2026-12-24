@@ -7,6 +7,24 @@ The playground runs the Rust parser from this repository, compiled to WebAssembl
 [`crates/swiftlet-playground`](../crates/swiftlet-playground). The grammar reference page is made from
 [`grammar_reference.md`](../grammar_reference.md).
 
+## Write a blog post
+
+Add a Markdown file to [`src/blog/posts`](src/blog/posts). Its name becomes the address, and it starts with a title, a
+description and a date:
+
+```
+---
+title: Earley, CLR or LALR?
+description: One sentence for the list of posts and for search engines.
+date: 2026-12-24
+---
+```
+
+Links to other pages of the site start with `/`, such as `/grammar/#precedence`. A `grammar` code block is coloured.
+An `example` block has a grammar, a `---` line and a text. The site parses it while it is built, shows the tree and
+links to the playground. It uses Earley, or the options after its name: `clr` or `lalr`, `explicit` to list all trees,
+and `error` if parsing is meant to fail. If an example does not do what it says, the build fails.
+
 ## Develop
 
 You need Node.js 22 or later, [`wasm-pack`](https://drager.github.io/wasm-pack/) and the
@@ -18,4 +36,4 @@ npm run wasm    # again after each change to the Rust code
 npm run dev
 ```
 
-`npm test` checks the examples against the parser, and `npm run check` checks types.
+`npm test` checks the examples and blog posts against the parser, and `npm run check` checks types.
