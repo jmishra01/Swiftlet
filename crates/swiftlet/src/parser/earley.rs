@@ -126,9 +126,9 @@ impl EarleyParser {
 
     /// Returns the LR tables if the grammar has no conflicts, and if it is worth creating them.
     ///
-    /// The time to create them grows with the square of the size of the grammar: some
-    /// microseconds for a small one, but many milliseconds for hundreds of rules. So this waits
-    /// until the texts were long enough for the tables to have saved about as much time.
+    /// Creating them takes some microseconds for a small grammar, but many milliseconds for
+    /// hundreds of rules. So this waits until the texts were long enough for the tables to have
+    /// saved about as much time.
     fn tables(&self, text: &str) -> Option<&LrParser> {
         let config = &self.parser_config;
         // Precedence settles conflicts, but the grammar is still ambiguous. The debug output is
@@ -144,8 +144,7 @@ impl EarleyParser {
             return tables.as_ref();
         }
         let parsed = self.parsed.fetch_add(text.len(), Ordering::Relaxed);
-        let cost = self.rules.len().saturating_mul(self.rules.len());
-        if parsed.saturating_add(text.len()) < cost {
+        if parsed.saturating_add(text.len()) < self.table_cost() {
             return None;
         }
         let create = || {
@@ -154,6 +153,16 @@ impl EarleyParser {
             tables.is_free_of_conflicts().then_some(tables)
         };
         self.tables.get_or_init(create).as_ref()
+    }
+
+    /// Estimates how many bytes of text take as much longer without LR tables as it takes to
+    /// create them.
+    ///
+    /// Large grammars need more time for their tables, but also for each byte without them. So
+    /// this only grows in proportion to the size of the grammar. Measured for 13 grammars with 14
+    /// to 6000 places, it was between 12 and 76 bytes for each place, and mostly about 20.
+    fn table_cost(&self) -> usize {
+        self.rules.len().saturating_mul(20)
     }
 
     /// Returns whether the LR tables lead to the tree that this parser would choose.
@@ -1463,8 +1472,7 @@ mod tests {
 
         assert_eq!(outcome(&parser, text), expected);
         assert!(parser.tables.get().is_none(), "created too early");
-        let cost = parser.rules.len() * parser.rules.len();
-        for _ in 0..cost.div_ceil(text.len()) {
+        for _ in 0..parser.table_cost().div_ceil(text.len()) {
             assert_eq!(outcome(&parser, text), expected);
         }
         let tables = parser.tables.get().and_then(Option::as_ref);
