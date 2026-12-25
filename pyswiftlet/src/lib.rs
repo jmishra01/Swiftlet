@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
     ast::Ast,
@@ -749,9 +749,8 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
 // Swiftlet
 // ---------------------------------------------------------------------------
 
-/// Error variants returned across the `allow_threads` boundary (no Python objects).
+/// Error variants returned across the `Python::detach` boundary (no Python objects).
 enum ParseErr {
-    Lock,
     Panic(String),
     Parse(String),
 }
@@ -773,7 +772,7 @@ enum ParseErr {
 ///                       are part of the tree (default: ``True``).
 #[pyclass(frozen, module = "swiftlet._core")]
 pub struct Swiftlet {
-    inner: Arc<Mutex<RustParser>>,
+    inner: RustParser,
 }
 
 #[pymethods]
@@ -802,9 +801,7 @@ impl Swiftlet {
             max_memory,
             keep_all_tokens,
         )?;
-        Ok(Self {
-            inner: Arc::new(Mutex::new(parser)),
-        })
+        Ok(Self { inner: parser })
     }
 
     #[staticmethod]
@@ -832,15 +829,13 @@ impl Swiftlet {
             max_memory,
             keep_all_tokens,
         )?;
-        Ok(Self {
-            inner: Arc::new(Mutex::new(parser)),
-        })
+        Ok(Self { inner: parser })
     }
 
     /// Parses *text* and returns a ``Tree`` or ``Token``.
     ///
     /// The GIL is released during the Rust parse so other Python threads
-    /// can run concurrently.
+    /// can run concurrently, also when they parse with the same object.
     ///
     /// With a ``Transformer`` as *transformer*, returns what it makes of the tree. This is faster
     /// than calling it on the result, since no tree is built.
@@ -852,18 +847,16 @@ impl Swiftlet {
         transformer: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         let is_direct = transformer.map(has_default_call).transpose()?;
-        let inner = Arc::clone(&self.inner);
+        let parser = &self.inner;
         let owned_text = text.to_string();
 
         let result = py.detach(move || -> Result<Ast, ParseErr> {
-            let parser = inner.lock().map_err(|_| ParseErr::Lock)?;
             catch_unwind(AssertUnwindSafe(|| parser.parse(&owned_text)))
                 .map_err(|p| ParseErr::Panic(panic_payload_to_string(p)))?
                 .map_err(|e| ParseErr::Parse(e.to_string()))
         });
 
         let ast = result.map_err(|e| match e {
-            ParseErr::Lock => PyRuntimeError::new_err("failed to acquire parser lock"),
             ParseErr::Panic(s) => PyRuntimeError::new_err(s),
             ParseErr::Parse(s) => PyValueError::new_err(s),
         })?;

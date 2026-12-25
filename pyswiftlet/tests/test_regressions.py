@@ -3,6 +3,8 @@
 import subprocess
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 from swiftlet import Swiftlet, Token, Tree
 
@@ -163,6 +165,29 @@ assert len(done) == 6
 """
         result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_threads_can_share_a_parser(self) -> None:
+        grammar = 'start: item ("," item)*\nitem: INT | "(" start ")"\n%import (INT)'
+        texts = [",".join([str(n), f"({n},{n + 1})"] * 50) for n in range(8)]
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                expected = [str(Swiftlet(grammar, algorithm=algorithm).parse(t)) for t in texts]
+                # Not used before the threads start, so that they also race to set it up.
+                parser = Swiftlet(grammar, algorithm=algorithm)
+                barrier = Barrier(len(texts))
+
+                def run(text: str) -> set[str]:
+                    barrier.wait(timeout=30)
+                    results = set()
+                    for _ in range(20):
+                        results.add(str(parser.parse(text)))
+                        with self.assertRaises(ValueError):
+                            parser.parse(text + ",")
+                    return results
+
+                with ThreadPoolExecutor(len(texts)) as pool:
+                    results = list(pool.map(run, texts))
+                self.assertEqual(results, [{tree} for tree in expected])
 
     def test_parsed_tokens_equal_constructed_ones(self) -> None:
         parsed = Swiftlet('start: "é" B\nB: "b"').parse("éb").get_children()[1]
