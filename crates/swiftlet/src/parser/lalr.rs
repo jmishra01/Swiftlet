@@ -11,8 +11,8 @@ use crate::{
     lexer::{Symbol, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::lr::{Action, GoTo, LrParser, ParseAction, get_last_symbol},
-    parser::lr_grammar::{END, LrGrammar, SymbolId, add_terminal, add_terminals},
+    parser::lr::{LrParser, ParseAction},
+    parser::lr_grammar::{END, LrGrammar, LrState, SymbolId, add_terminal, add_terminals},
     parser_frontends::GrammarRuntime,
 };
 use indexmap::{IndexMap, IndexSet};
@@ -53,13 +53,12 @@ impl LalrParser {
             automaton.debug(&grammar);
         }
 
-        let (action, goto) = automaton.tables(&grammar);
+        let states = automaton.into_states(&grammar);
         LrParser::new(
             parser_frontend,
             parser_conf,
-            grammar.rules,
-            action,
-            goto,
+            grammar,
+            &states,
             use_priorities,
         )
     }
@@ -222,40 +221,28 @@ impl Automaton {
         lookaheads
     }
 
-    /// Builds the ACTION and GOTO tables.
-    fn tables(&self, grammar: &LrGrammar) -> (Action, GoTo) {
-        let lookaheads = self.lookaheads(grammar);
-        let mut action: Action = FxHashMap::default();
-        let mut goto: GoTo = FxHashMap::default();
-        for (index, state) in self.states.iter().enumerate() {
-            for (&symbol, &target) in &state.next {
-                let key = (index, grammar.symbol(symbol).clone());
-                match symbol {
-                    SymbolId::Terminal(_) => {
-                        let actions = action.entry(key).or_default();
-                        actions.insert(ParseAction::Shift(target));
+    /// Adds the lookaheads, which is all that the tables still need.
+    fn into_states(self, grammar: &LrGrammar) -> Vec<LrState> {
+        let root = grammar.rules.len() - 1;
+        let mut end = vec![0; grammar.words];
+        add_terminal(&mut end, END);
+        let mut lookaheads = self.lookaheads(grammar);
+        let states = self.states.into_iter().enumerate();
+        states
+            .map(|(index, State { complete, next })| {
+                let finished = complete.into_iter().filter_map(|rule| {
+                    if rule == root {
+                        return Some((ParseAction::Accepted, end.as_slice().into()));
                     }
-                    SymbolId::NonTerminal(_) => {
-                        goto.insert(key, target);
-                    }
+                    let terminals = lookaheads.remove(&(index, rule))?;
+                    Some((ParseAction::Reduce(rule), terminals.into()))
+                });
+                LrState {
+                    finished: finished.collect(),
+                    next: next.into_iter().collect(),
                 }
-            }
-            for &rule in &state.complete {
-                if rule == grammar.rules.len() - 1 {
-                    let actions = action.entry((index, get_last_symbol())).or_default();
-                    actions.insert(ParseAction::Accepted);
-                    continue;
-                }
-                let Some(lookaheads) = lookaheads.get(&(index, rule)) else {
-                    continue;
-                };
-                for terminal in grammar.terminals_in(lookaheads) {
-                    let actions = action.entry((index, terminal.clone())).or_default();
-                    actions.insert(ParseAction::Reduce(rule));
-                }
-            }
-        }
-        (action, goto)
+            })
+            .collect()
     }
 
     /// Prints states and transitions for debug tracing.

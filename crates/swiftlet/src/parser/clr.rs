@@ -11,17 +11,15 @@ use crate::{
     lexer::{Symbol, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::lr::{Action, GoTo, LrParser, ParseAction},
-    parser::lr_grammar::{END, LrGrammar, SymbolId, add_terminal, add_terminals},
+    parser::lr::{LrParser, ParseAction},
+    parser::lr_grammar::{
+        END, LrGrammar, LrState, SymbolId, Terminals, add_terminal, add_terminals,
+    },
     parser_frontends::GrammarRuntime,
 };
 use indexmap::{IndexMap, IndexSet};
-use rustc_hash::{FxBuildHasher, FxHashMap};
-use std::rc::Rc;
+use rustc_hash::FxBuildHasher;
 use std::sync::Arc;
-
-/// A set of terminals, with one bit for the number of each.
-type Terminals = Rc<[u64]>;
 
 /// A rule with the dot at some position, and the terminals that may follow the finished rule.
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -62,6 +60,7 @@ impl ClrGrammar {
     }
 
     /// Returns the terminals that may follow the rule of `item`.
+    #[cfg(any(test, feature = "debug"))]
     pub(crate) fn lookaheads(&self, item: &Item) -> impl Iterator<Item = &Arc<Symbol>> {
         self.grammar.terminals_in(&item.lookaheads)
     }
@@ -199,16 +198,9 @@ impl ClrParser {
             automaton.debug(&grammar);
         }
 
-        let (action, goto) = automaton.tables(&grammar);
+        let states = automaton.into_states(&grammar);
         ClrParser {
-            lr: LrParser::new(
-                parser_frontend,
-                parser_conf,
-                grammar.grammar.rules,
-                action,
-                goto,
-                true,
-            ),
+            lr: LrParser::new(parser_frontend, parser_conf, grammar.grammar, &states, true),
         }
     }
 }
@@ -292,36 +284,23 @@ impl Automaton {
         Self { kernels, states }
     }
 
-    /// Builds the ACTION and GOTO tables.
-    fn tables(&self, grammar: &ClrGrammar) -> (Action, GoTo) {
-        let mut action: Action = FxHashMap::default();
-        let mut goto: GoTo = FxHashMap::default();
-        for (index, state) in self.states.iter().enumerate() {
-            for &(symbol, target) in &state.next {
-                let key = (index, grammar.grammar.symbol(symbol).clone());
-                match symbol {
-                    SymbolId::Terminal(_) => {
-                        let actions = action.entry(key).or_default();
-                        actions.insert(ParseAction::Shift(target));
-                    }
-                    SymbolId::NonTerminal(_) => {
-                        goto.insert(key, target);
-                    }
-                }
-            }
-            for item in &state.complete {
-                let finished = if item.rule == grammar.grammar.rules.len() - 1 {
-                    ParseAction::Accepted
-                } else {
-                    ParseAction::Reduce(item.rule)
-                };
-                for terminal in grammar.lookaheads(item) {
-                    let actions = action.entry((index, terminal.clone())).or_default();
-                    actions.insert(finished.clone());
-                }
-            }
-        }
-        (action, goto)
+    /// Leaves out what the tables do not need.
+    fn into_states(self, grammar: &ClrGrammar) -> Vec<LrState> {
+        let root = grammar.grammar.rules.len() - 1;
+        let action = |rule| match rule {
+            _ if rule == root => ParseAction::Accepted,
+            _ => ParseAction::Reduce(rule),
+        };
+        let states = self.states.into_iter();
+        states
+            .map(|State { complete, next }| LrState {
+                next,
+                finished: complete
+                    .into_iter()
+                    .map(|item| (action(item.rule), item.lookaheads))
+                    .collect(),
+            })
+            .collect()
     }
 
     /// Returns all items of each state.
