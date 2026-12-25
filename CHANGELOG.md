@@ -13,7 +13,8 @@ This release stores tokens directly in the tree, which makes parsing faster and 
 ### Performance
 - Tokens no longer need an allocation each. In Rust, parsing a 20 KB JSON text, reading the tokens and freeing the tree takes about 15% less time with LALR and with Earley. The tree of a 1 MB JSON text takes about 40% less memory with LALR. With `keep_all_tokens` set to false, it takes about 25% less memory and as long as before.
 - With `ambiguity` set to explicit, ambiguous texts take about 5% longer and need more memory, because every derivation has its own copy of the tokens. A text with nine numbers and all its derivations needs about 40% more.
-- CLR parsers are created much faster. In Rust, it takes 0.07 ms instead of 0.24 ms for a JSON grammar, and 2.3 ms instead of 168 ms for the grammar of a small programming language with 125 rules, about as long as with LALR. The tables are the same. If a grammar has several conflicts, `check` may report a different one first.
+- CLR parsers are created much faster. In Rust, it takes 0.07 ms instead of 0.24 ms for a JSON grammar, and 2.3 ms instead of 168 ms for the grammar of a small programming language with 125 rules. The tables are the same. If a grammar has several conflicts, `check` may report a different one first.
+- LALR parsers are created faster, and so are the tables that Earley uses for grammars without conflicts. In Rust, it takes 0.8 ms instead of 2.1 ms for the grammar of the same small language, and 3.5 ms instead of 63 ms for one with 60 levels of operators. Grammars whose tables have very many entries gain less, about 20% in our tests. The tables are the same.
 - The first grammar that a program loads takes about 2 ms instead of 9 ms, with every algorithm, because Swiftlet reads grammars with a CLR parser of its own.
 
 ### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24

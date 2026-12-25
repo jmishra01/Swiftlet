@@ -8,17 +8,15 @@ use crate::error::SwiftletError;
 use crate::{
     ParserConfig,
     ast::Ast,
-    grammar::Rule,
     lexer::{Symbol, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::lr::{
-        Action, GoTo, LrParser, ParseAction, SymbolMap, get_last_symbol, nullable_set, setup,
-    },
+    parser::lr::{Action, GoTo, LrParser, ParseAction, get_last_symbol},
+    parser::lr_grammar::{END, LrGrammar, SymbolId, add_terminal, add_terminals},
     parser_frontends::GrammarRuntime,
 };
 use indexmap::{IndexMap, IndexSet};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::sync::Arc;
 
 /// An LR(0) item: a rule index and the position of the dot.
@@ -47,19 +45,19 @@ impl LalrParser {
         parser_conf: Arc<ParserConfig>,
         use_priorities: bool,
     ) -> LrParser {
-        let (rules, mapped) = setup(parser_frontend.clone(), non_terms!(parser_conf.start));
-        let automaton = Automaton::new(&rules, &mapped);
+        let grammar = LrGrammar::new(parser_frontend.clone(), non_terms!(parser_conf.start));
+        let automaton = Automaton::new(&grammar);
 
         #[cfg(feature = "debug")]
         if parser_conf.debug {
-            automaton.debug(&rules);
+            automaton.debug(&grammar);
         }
 
-        let (action, goto) = automaton.tables(&rules, &mapped);
+        let (action, goto) = automaton.tables(&grammar);
         LrParser::new(
             parser_frontend,
             parser_conf,
-            rules,
+            grammar.rules,
             action,
             goto,
             use_priorities,
@@ -98,39 +96,40 @@ struct State {
     /// Rules that can be reduced here.
     complete: Vec<usize>,
     /// Target state for each symbol that can follow.
-    next: IndexMap<Arc<Symbol>, usize>,
+    next: IndexMap<SymbolId, usize, FxBuildHasher>,
 }
 
-/// The LR(0) automaton of a grammar whose last rule is the augmented start rule.
+/// The LR(0) automaton of a grammar.
 struct Automaton {
     /// The kernel items that identify each state.
-    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
-    kernels: IndexSet<Vec<Item>>,
+    #[cfg_attr(not(any(test, feature = "debug")), allow(dead_code))]
+    kernels: IndexSet<Vec<Item>, FxBuildHasher>,
     states: Vec<State>,
 }
 
 impl Automaton {
-    fn new(rules: &[Arc<Rule>], mapped: &SymbolMap) -> Self {
-        let mut kernels: IndexSet<Vec<Item>> = IndexSet::from_iter([vec![(rules.len() - 1, 0)]]);
+    fn new(grammar: &LrGrammar) -> Self {
+        let start = vec![(grammar.rules.len() - 1, 0)];
+        let mut kernels: IndexSet<Vec<Item>, FxBuildHasher> = IndexSet::from_iter([start]);
         let mut states = Vec::new();
+        // The last state that each non-terminal was expanded in.
+        let mut expanded_in = vec![usize::MAX; grammar.non_terminals.len()];
 
         while let Some(kernel) = kernels.get_index(states.len()) {
             let mut complete = Vec::new();
-            let mut moved: IndexMap<Arc<Symbol>, Vec<Item>> = IndexMap::new();
-            let mut expanded: FxHashSet<&Arc<Symbol>> = FxHashSet::default();
+            let mut moved: IndexMap<SymbolId, Vec<Item>, FxBuildHasher> = IndexMap::default();
             let mut pending = kernel.clone();
             while let Some((rule, dot)) = pending.pop() {
-                let Some(symbol) = rules[rule].expansion.get(dot) else {
+                let Some(&symbol) = grammar.expansions[rule].get(dot) else {
                     complete.push(rule);
                     continue;
                 };
-                moved
-                    .entry(symbol.clone())
-                    .or_default()
-                    .push((rule, dot + 1));
-                if !symbol.is_terminal() && expanded.insert(symbol) {
-                    let productions = mapped.get(symbol).into_iter().flatten();
-                    pending.extend(productions.map(|(rule, _)| (*rule, 0)));
+                moved.entry(symbol).or_default().push((rule, dot + 1));
+                if let SymbolId::NonTerminal(id) = symbol
+                    && expanded_in[id] != states.len()
+                {
+                    expanded_in[id] = states.len();
+                    pending.extend(grammar.productions[id].iter().map(|rule| (*rule, 0)));
                 }
             }
 
@@ -148,102 +147,109 @@ impl Automaton {
 
     /// Computes the terminals that may follow when a rule is reduced in a state, keyed by
     /// `(state, rule)`. The augmented rule is left out.
-    fn lookaheads(
-        &self,
-        rules: &[Arc<Rule>],
-        mapped: &SymbolMap,
-    ) -> FxHashMap<(usize, usize), FxHashSet<Arc<Symbol>>> {
-        let nullable = nullable_set(rules);
-        let transitions: IndexSet<(usize, &Arc<Symbol>)> = self
+    fn lookaheads(&self, grammar: &LrGrammar) -> FxHashMap<(usize, usize), Vec<u64>> {
+        let words = grammar.words;
+        // The state and the non-terminal of each transition over one.
+        let transitions: IndexSet<(usize, usize), FxBuildHasher> = self
             .states
             .iter()
             .enumerate()
             .flat_map(|(state, State { next, .. })| {
-                next.keys()
-                    .filter(|symbol| !symbol.is_terminal())
-                    .map(move |symbol| (state, symbol))
+                next.keys().filter_map(move |symbol| match symbol {
+                    SymbolId::Terminal(_) => None,
+                    SymbolId::NonTerminal(id) => Some((state, *id)),
+                })
             })
             .collect();
+        let number_of = |state, id| transitions.get_index_of(&(state, id)).unwrap();
 
         // Terminals that can be read right after each transition, possibly past empty rules.
-        let start = &rules[rules.len() - 1].expansion[0];
-        let mut follow: Vec<FxHashSet<Arc<Symbol>>> = Vec::with_capacity(transitions.len());
+        let start = grammar.expansions[grammar.rules.len() - 1][0];
+        let mut follow = vec![0; transitions.len() * words];
         let mut reads: Vec<Vec<usize>> = Vec::with_capacity(transitions.len());
-        for &(state, symbol) in &transitions {
-            let target = self.states[state].next[symbol];
-            let mut terminals = FxHashSet::default();
+        for (&(state, id), terminals) in transitions.iter().zip(follow.chunks_mut(words)) {
+            let symbol = SymbolId::NonTerminal(id);
+            let target = self.states[state].next[&symbol];
             let mut read = Vec::new();
             for next in self.states[target].next.keys() {
-                if next.is_terminal() {
-                    terminals.insert(next.clone());
-                } else if nullable.contains(next) {
-                    read.push(transitions.get_index_of(&(target, next)).unwrap());
+                match *next {
+                    SymbolId::Terminal(id) => add_terminal(terminals, id),
+                    SymbolId::NonTerminal(id) if grammar.nullable[id] => {
+                        read.push(number_of(target, id));
+                    }
+                    SymbolId::NonTerminal(_) => {}
                 }
             }
             if state == 0 && symbol == start {
-                terminals.insert(get_last_symbol());
+                add_terminal(terminals, END);
             }
-            follow.push(terminals);
             reads.push(read);
         }
-        propagate(&mut follow, &reads);
+        propagate(&mut follow, words, &reads);
 
         // A transition that ends a rule is also followed by whatever follows the rule itself.
         let mut includes: Vec<Vec<usize>> = vec![Vec::new(); transitions.len()];
         let mut lookback: Vec<((usize, usize), usize)> = Vec::new();
         for (index, &(from, origin)) in transitions.iter().enumerate() {
-            for (rule_id, rule) in mapped.get(origin).into_iter().flatten() {
-                let expansion = &rule.expansion;
+            for &rule in &grammar.productions[origin] {
+                let expansion = &grammar.expansions[rule];
                 let nullable_tail = expansion
                     .iter()
                     .rev()
-                    .take_while(|symbol| nullable.contains(*symbol))
+                    .take_while(|symbol| grammar.is_nullable(**symbol))
                     .count();
                 let mut state = from;
                 for (dot, symbol) in expansion.iter().enumerate() {
-                    if !symbol.is_terminal() && dot + 1 + nullable_tail >= expansion.len() {
-                        let inner = transitions.get_index_of(&(state, symbol)).unwrap();
-                        includes[inner].push(index);
+                    if let SymbolId::NonTerminal(id) = *symbol
+                        && dot + 1 + nullable_tail >= expansion.len()
+                    {
+                        includes[number_of(state, id)].push(index);
                     }
                     state = self.states[state].next[symbol];
                 }
-                lookback.push(((state, *rule_id), index));
+                lookback.push(((state, rule), index));
             }
         }
-        propagate(&mut follow, &includes);
+        propagate(&mut follow, words, &includes);
 
-        let mut lookaheads: FxHashMap<_, FxHashSet<Arc<Symbol>>> = FxHashMap::default();
+        let mut lookaheads: FxHashMap<_, Vec<u64>> = FxHashMap::default();
         for (reduction, transition) in lookback {
-            lookaheads
+            let known = lookaheads
                 .entry(reduction)
-                .or_default()
-                .extend(follow[transition].iter().cloned());
+                .or_insert_with(|| vec![0; words]);
+            add_terminals(known, &follow[transition * words..][..words]);
         }
         lookaheads
     }
 
     /// Builds the ACTION and GOTO tables.
-    fn tables(&self, rules: &[Arc<Rule>], mapped: &SymbolMap) -> (Action, GoTo) {
-        let lookaheads = self.lookaheads(rules, mapped);
+    fn tables(&self, grammar: &LrGrammar) -> (Action, GoTo) {
+        let lookaheads = self.lookaheads(grammar);
         let mut action: Action = FxHashMap::default();
         let mut goto: GoTo = FxHashMap::default();
         for (index, state) in self.states.iter().enumerate() {
-            for (symbol, target) in &state.next {
-                let key = (index, symbol.clone());
-                if symbol.is_terminal() {
-                    let actions = action.entry(key).or_default();
-                    actions.insert(ParseAction::Shift(*target));
-                } else {
-                    goto.insert(key, *target);
+            for (&symbol, &target) in &state.next {
+                let key = (index, grammar.symbol(symbol).clone());
+                match symbol {
+                    SymbolId::Terminal(_) => {
+                        let actions = action.entry(key).or_default();
+                        actions.insert(ParseAction::Shift(target));
+                    }
+                    SymbolId::NonTerminal(_) => {
+                        goto.insert(key, target);
+                    }
                 }
             }
             for &rule in &state.complete {
-                if rule == rules.len() - 1 {
+                if rule == grammar.rules.len() - 1 {
                     let actions = action.entry((index, get_last_symbol())).or_default();
                     actions.insert(ParseAction::Accepted);
                     continue;
                 }
-                for terminal in lookaheads.get(&(index, rule)).into_iter().flatten() {
+                let Some(lookaheads) = lookaheads.get(&(index, rule)) else {
+                    continue;
+                };
+                for terminal in grammar.terminals_in(lookaheads) {
                     let actions = action.entry((index, terminal.clone())).or_default();
                     actions.insert(ParseAction::Reduce(rule));
                 }
@@ -254,27 +260,28 @@ impl Automaton {
 
     /// Prints states and transitions for debug tracing.
     #[cfg(feature = "debug")]
-    fn debug(&self, rules: &[Arc<Rule>]) {
+    fn debug(&self, grammar: &LrGrammar) {
         println!("LR(0) States:");
         println!("=============");
         for (index, (kernel, state)) in self.kernels.iter().zip(&self.states).enumerate() {
             println!("I-{index}:");
             for (rule, dot) in kernel {
                 let (origin, before_dot, after_dot) =
-                    crate::parser::utils::dot_state(&rules[*rule], *dot);
+                    crate::parser::utils::dot_state(&grammar.rules[*rule], *dot);
                 println!("\t{rule:>3}; {origin} -> {before_dot} ● {after_dot}");
             }
             for (symbol, target) in &state.next {
-                println!("\t{} => I-{target}", symbol.as_str());
+                println!("\t{} => I-{target}", grammar.symbol(*symbol).as_str());
             }
         }
         println!();
     }
 }
 
-/// Grows every set until it contains the sets it depends on, `depends_on[i]` for set `i`.
-fn propagate(sets: &mut [FxHashSet<Arc<Symbol>>], depends_on: &[Vec<usize>]) {
-    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); sets.len()];
+/// Grows every set of terminals until it contains the sets it depends on, `depends_on[i]` for set
+/// `i`. Each set takes up `words` words of `sets`.
+fn propagate(sets: &mut [u64], words: usize, depends_on: &[Vec<usize>]) {
+    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); depends_on.len()];
     for (index, sources) in depends_on.iter().enumerate() {
         for &source in sources {
             if source != index {
@@ -282,17 +289,19 @@ fn propagate(sets: &mut [FxHashSet<Arc<Symbol>>], depends_on: &[Vec<usize>]) {
             }
         }
     }
-    let mut pending: IndexSet<usize> = (0..sets.len()).collect();
+    let mut pending: Vec<usize> = (0..depends_on.len()).collect();
+    let mut is_pending = vec![true; depends_on.len()];
+    let mut terminals = vec![0; words];
     while let Some(source) = pending.pop() {
-        let terminals = std::mem::take(&mut sets[source]);
+        is_pending[source] = false;
+        terminals.copy_from_slice(&sets[source * words..][..words]);
         for &index in &dependents[source] {
-            let known = sets[index].len();
-            sets[index].extend(terminals.iter().cloned());
-            if sets[index].len() > known {
-                pending.insert(index);
+            let has_grown = add_terminals(&mut sets[index * words..][..words], &terminals);
+            if has_grown && !is_pending[index] {
+                is_pending[index] = true;
+                pending.push(index);
             }
         }
-        sets[source] = terminals;
     }
 }
 
@@ -302,6 +311,7 @@ mod tests {
     use crate::load_grammar::load_grammar;
     use crate::parser::clr::tests::assert_is_canonical;
     use crate::parser::clr::{Automaton as ClrAutomaton, ClrGrammar};
+    use rustc_hash::FxHashSet;
 
     /// Checks the automaton against its definition: the canonical LR(1) automaton with all states
     /// merged that only differ in their lookaheads. Returns the number of states of both.
@@ -310,8 +320,9 @@ mod tests {
         let frontend = load_grammar(&format!("{grammar}\n"))
             .unwrap_or_else(|error| panic!("{error}\n{grammar}"));
         let start = non_terms!("start");
-        let (rules, mapped) = setup(frontend.clone(), start.clone());
-        let automaton = Automaton::new(&rules, &mapped);
+        let lr_grammar = LrGrammar::new(frontend.clone(), start.clone());
+        let rules = &lr_grammar.rules;
+        let automaton = Automaton::new(&lr_grammar);
         let clr_grammar = ClrGrammar::new(frontend, start);
         let clr_automaton = ClrAutomaton::new(&clr_grammar);
         let canonical: Vec<_> = clr_automaton.items(&clr_grammar).collect();
@@ -342,12 +353,17 @@ mod tests {
         let used: FxHashSet<usize> = state_of.iter().copied().collect();
         assert_eq!(used.len(), automaton.states.len(), "{grammar}");
         for (from, symbol, to) in clr_automaton.transitions(&clr_grammar) {
-            let target = automaton.states[state_of[from]].next[symbol];
-            assert_eq!(target, state_of[to], "{grammar}");
+            let mut next = automaton.states[state_of[from]].next.iter();
+            let target = next.find(|(id, _)| lr_grammar.symbol(**id) == symbol);
+            assert_eq!(target.map(|(_, to)| *to), Some(state_of[to]), "{grammar}");
         }
-        let mut lookaheads = automaton.lookaheads(&rules, &mapped);
-        // Reductions that can never happen have no lookahead, and no item in canonical LR(1).
-        lookaheads.retain(|_, terminals| !terminals.is_empty());
+        let lookaheads: FxHashMap<_, FxHashSet<_>> = automaton
+            .lookaheads(&lr_grammar)
+            .into_iter()
+            // Reductions that can never happen have no lookahead, and no item in canonical LR(1).
+            .filter(|(_, terminals)| terminals.iter().any(|bits| *bits != 0))
+            .map(|(key, terminals)| (key, lr_grammar.terminals_in(&terminals).cloned().collect()))
+            .collect();
         assert_eq!(lookaheads, merged, "{grammar}");
         (automaton.states.len(), canonical.len())
     }

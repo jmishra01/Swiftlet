@@ -8,11 +8,11 @@ use crate::error::SwiftletError;
 use crate::{
     ParserConfig,
     ast::Ast,
-    grammar::Rule,
     lexer::{Symbol, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::lr::{Action, GoTo, LrParser, ParseAction, get_last_symbol, nullable_set, setup},
+    parser::lr::{Action, GoTo, LrParser, ParseAction},
+    parser::lr_grammar::{END, LrGrammar, SymbolId, add_terminal, add_terminals},
     parser_frontends::GrammarRuntime,
 };
 use indexmap::{IndexMap, IndexSet};
@@ -22,16 +22,6 @@ use std::sync::Arc;
 
 /// A set of terminals, with one bit for the number of each.
 type Terminals = Rc<[u64]>;
-
-/// Number of the terminal that marks the end of the input.
-const END: usize = 0;
-
-/// The number of a symbol. Terminals and non-terminals are numbered separately.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
-enum SymbolId {
-    Terminal(usize),
-    NonTerminal(usize),
-}
 
 /// A rule with the dot at some position, and the terminals that may follow the finished rule.
 #[derive(Clone, Eq, Hash, PartialEq)]
@@ -50,86 +40,30 @@ struct Rest {
 
 /// What the construction of the automaton needs to know about the grammar.
 pub(crate) struct ClrGrammar {
-    /// The last one is the augmented start rule.
-    rules: Vec<Arc<Rule>>,
-    terminals: Vec<Arc<Symbol>>,
-    non_terminals: Vec<Arc<Symbol>>,
-    /// The symbols of each rule.
-    expansions: Vec<Vec<SymbolId>>,
+    grammar: LrGrammar,
     /// What follows each symbol of each rule.
     rests: Vec<Vec<Rest>>,
-    /// The rules of each non-terminal.
-    productions: Vec<Vec<usize>>,
-    /// Length of a set of terminals.
-    words: usize,
 }
 
 impl ClrGrammar {
     pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
-        let (rules, mapped) = setup(parser_frontend, start);
-
-        let mut terminals: IndexSet<Arc<Symbol>> = IndexSet::from_iter([get_last_symbol()]);
-        let mut non_terminals: IndexSet<Arc<Symbol>> = IndexSet::new();
-        let expansions: Vec<Vec<SymbolId>> = rules
-            .iter()
-            .map(|rule| {
-                let symbols = rule.expansion.iter().map(|symbol| {
-                    if symbol.is_terminal() {
-                        SymbolId::Terminal(terminals.insert_full(symbol.clone()).0)
-                    } else {
-                        SymbolId::NonTerminal(non_terminals.insert_full(symbol.clone()).0)
-                    }
-                });
-                symbols.collect()
-            })
-            .collect();
-        let productions: Vec<Vec<usize>> = non_terminals
-            .iter()
-            .map(|symbol| {
-                let productions = mapped.get(symbol).into_iter().flatten();
-                productions.map(|(rule, _)| *rule).collect()
-            })
-            .collect();
-
-        let nullable = nullable_set(&rules);
-        let nullable: Vec<bool> = non_terminals
-            .iter()
-            .map(|symbol| nullable.contains(symbol))
-            .collect();
-        let words = terminals.len().div_ceil(64);
-        let first = first_sets(&expansions, &productions, &nullable, words);
-        let rests = expansions
+        let grammar = LrGrammar::new(parser_frontend, start);
+        let first = first_sets(&grammar);
+        let rests = grammar
+            .expansions
             .iter()
             .map(|expansion| {
                 (1..=expansion.len())
-                    .map(|dot| Rest::new(&expansion[dot..], &first, &nullable, words))
+                    .map(|dot| Rest::new(&expansion[dot..], &first, &grammar))
                     .collect()
             })
             .collect();
-
-        Self {
-            rules,
-            terminals: terminals.into_iter().collect(),
-            non_terminals: non_terminals.into_iter().collect(),
-            expansions,
-            rests,
-            productions,
-            words,
-        }
-    }
-
-    fn symbol(&self, id: SymbolId) -> &Arc<Symbol> {
-        match id {
-            SymbolId::Terminal(id) => &self.terminals[id],
-            SymbolId::NonTerminal(id) => &self.non_terminals[id],
-        }
+        Self { grammar, rests }
     }
 
     /// Returns the terminals that may follow the rule of `item`.
     pub(crate) fn lookaheads(&self, item: &Item) -> impl Iterator<Item = &Arc<Symbol>> {
-        let is_member = |id: usize| item.lookaheads[id / 64] & (1 << (id % 64)) != 0;
-        let terminals = self.terminals.iter().enumerate();
-        terminals.filter_map(move |(id, terminal)| is_member(id).then_some(terminal))
+        self.grammar.terminals_in(&item.lookaheads)
     }
 
     /// Returns the items of the state that starts from the items of `kernel`.
@@ -137,14 +71,15 @@ impl ClrGrammar {
     /// All rules of a non-terminal that is next somewhere get the same lookaheads, so these are
     /// collected for each non-terminal.
     pub(crate) fn closure(&self, kernel: &[Item]) -> Vec<Item> {
-        let words = self.words;
+        let grammar = &self.grammar;
+        let words = grammar.words;
         let mut reached = Reached {
-            lookaheads: vec![0; self.non_terminals.len() * words],
+            lookaheads: vec![0; grammar.non_terminals.len() * words],
             pending: Vec::new(),
-            is_pending: vec![false; self.non_terminals.len()],
+            is_pending: vec![false; grammar.non_terminals.len()],
         };
         for item in kernel {
-            if let Some(SymbolId::NonTerminal(next)) = self.expansions[item.rule].get(item.dot) {
+            if let Some(SymbolId::NonTerminal(next)) = grammar.expansions[item.rule].get(item.dot) {
                 let rest = &self.rests[item.rule][item.dot];
                 reached.add(*next, rest, &item.lookaheads);
             }
@@ -154,8 +89,8 @@ impl ClrGrammar {
             reached.is_pending[origin] = false;
             lookaheads.clear();
             lookaheads.extend_from_slice(&reached.lookaheads[origin * words..][..words]);
-            for &rule in &self.productions[origin] {
-                if let Some(SymbolId::NonTerminal(next)) = self.expansions[rule].first() {
+            for &rule in &grammar.productions[origin] {
+                if let Some(SymbolId::NonTerminal(next)) = grammar.expansions[rule].first() {
                     reached.add(*next, &self.rests[rule][0], &lookaheads);
                 }
             }
@@ -168,7 +103,7 @@ impl ClrGrammar {
                 continue;
             }
             let lookaheads: Terminals = lookaheads.into();
-            items.extend(self.productions[origin].iter().map(|rule| Item {
+            items.extend(grammar.productions[origin].iter().map(|rule| Item {
                 rule: *rule,
                 dot: 0,
                 lookaheads: lookaheads.clone(),
@@ -207,24 +142,19 @@ impl Reached {
 }
 
 impl Rest {
-    fn new(symbols: &[SymbolId], first: &[Vec<u64>], nullable: &[bool], words: usize) -> Self {
+    fn new(symbols: &[SymbolId], first: &[Vec<u64>], grammar: &LrGrammar) -> Self {
         let mut rest = Self {
-            first: vec![0; words],
+            first: vec![0; grammar.words],
             is_nullable: true,
         };
         for symbol in symbols {
             match *symbol {
-                SymbolId::Terminal(id) => {
-                    rest.first[id / 64] |= 1 << (id % 64);
-                    rest.is_nullable = false;
-                }
+                SymbolId::Terminal(id) => add_terminal(&mut rest.first, id),
                 SymbolId::NonTerminal(id) => {
-                    for (bits, more) in rest.first.iter_mut().zip(&first[id]) {
-                        *bits |= more;
-                    }
-                    rest.is_nullable = nullable[id];
+                    add_terminals(&mut rest.first, &first[id]);
                 }
             }
+            rest.is_nullable = grammar.is_nullable(*symbol);
             if !rest.is_nullable {
                 break;
             }
@@ -234,23 +164,15 @@ impl Rest {
 }
 
 /// Computes the terminals that each non-terminal can start with.
-fn first_sets(
-    expansions: &[Vec<SymbolId>],
-    productions: &[Vec<usize>],
-    nullable: &[bool],
-    words: usize,
-) -> Vec<Vec<u64>> {
-    let mut first = vec![vec![0; words]; productions.len()];
+fn first_sets(grammar: &LrGrammar) -> Vec<Vec<u64>> {
+    let mut first = vec![vec![0; grammar.words]; grammar.non_terminals.len()];
     let mut has_grown = true;
     while has_grown {
         has_grown = false;
-        for (origin, rules) in productions.iter().enumerate() {
+        for (origin, rules) in grammar.productions.iter().enumerate() {
             for &rule in rules {
-                let start = Rest::new(&expansions[rule], &first, nullable, words);
-                for (known, bits) in first[origin].iter_mut().zip(start.first) {
-                    has_grown |= bits & !*known != 0;
-                    *known |= bits;
-                }
+                let start = Rest::new(&grammar.expansions[rule], &first, grammar);
+                has_grown |= add_terminals(&mut first[origin], &start.first);
             }
         }
     }
@@ -282,7 +204,7 @@ impl ClrParser {
             lr: LrParser::new(
                 parser_frontend,
                 parser_conf,
-                grammar.rules,
+                grammar.grammar.rules,
                 action,
                 goto,
                 true,
@@ -336,10 +258,10 @@ pub(crate) struct Automaton {
 
 impl Automaton {
     pub(crate) fn new(grammar: &ClrGrammar) -> Self {
-        let mut end = vec![0; grammar.words];
-        end[END / 64] |= 1 << (END % 64);
+        let mut end = vec![0; grammar.grammar.words];
+        add_terminal(&mut end, END);
         let start = Item {
-            rule: grammar.rules.len() - 1,
+            rule: grammar.grammar.rules.len() - 1,
             dot: 0,
             lookaheads: end.into(),
         };
@@ -350,7 +272,7 @@ impl Automaton {
             let mut complete = Vec::new();
             let mut moved: IndexMap<SymbolId, Vec<Item>, FxBuildHasher> = IndexMap::default();
             for mut item in grammar.closure(kernel) {
-                match grammar.expansions[item.rule].get(item.dot) {
+                match grammar.grammar.expansions[item.rule].get(item.dot) {
                     Some(symbol) => {
                         item.dot += 1;
                         moved.entry(*symbol).or_default().push(item);
@@ -376,7 +298,7 @@ impl Automaton {
         let mut goto: GoTo = FxHashMap::default();
         for (index, state) in self.states.iter().enumerate() {
             for &(symbol, target) in &state.next {
-                let key = (index, grammar.symbol(symbol).clone());
+                let key = (index, grammar.grammar.symbol(symbol).clone());
                 match symbol {
                     SymbolId::Terminal(_) => {
                         let actions = action.entry(key).or_default();
@@ -388,7 +310,7 @@ impl Automaton {
                 }
             }
             for item in &state.complete {
-                let finished = if item.rule == grammar.rules.len() - 1 {
+                let finished = if item.rule == grammar.grammar.rules.len() - 1 {
                     ParseAction::Accepted
                 } else {
                     ParseAction::Reduce(item.rule)
@@ -419,7 +341,7 @@ impl Automaton {
             .enumerate()
             .flat_map(move |(from, state)| {
                 let next = state.next.iter();
-                next.map(move |(symbol, to)| (from, grammar.symbol(*symbol), *to))
+                next.map(move |(symbol, to)| (from, grammar.grammar.symbol(*symbol), *to))
             })
     }
 
@@ -432,7 +354,7 @@ impl Automaton {
             println!("I-{index}:");
             for item in items {
                 let (origin, before_dot, after_dot) =
-                    crate::parser::utils::dot_state(&grammar.rules[item.rule], item.dot);
+                    crate::parser::utils::dot_state(&grammar.grammar.rules[item.rule], item.dot);
                 for lookahead in grammar.lookaheads(&item) {
                     println!(
                         "\t{:>3}; {origin} -> {before_dot} ● {after_dot} ; {}",
@@ -458,20 +380,12 @@ impl ClrGrammar {
     fn debug_first_sets(&self) {
         println!("First Set");
         println!("=========");
-        let nullable = nullable_set(&self.rules);
-        let nullable: Vec<bool> = self
-            .non_terminals
-            .iter()
-            .map(|symbol| nullable.contains(symbol))
-            .collect();
-        let first = first_sets(&self.expansions, &self.productions, &nullable, self.words);
-        for (symbol, first) in self.non_terminals.iter().zip(first) {
-            let item = Item {
-                rule: 0,
-                dot: 0,
-                lookaheads: first.into(),
-            };
-            let names: Vec<&str> = self.lookaheads(&item).map(|sym| sym.as_str()).collect();
+        let grammar = &self.grammar;
+        for (symbol, first) in grammar.non_terminals.iter().zip(first_sets(grammar)) {
+            let names: Vec<&str> = grammar
+                .terminals_in(&first)
+                .map(|sym| sym.as_str())
+                .collect();
             println!("\t{:?} => {names:?}", symbol.as_str());
         }
         println!();
@@ -481,8 +395,9 @@ impl ClrGrammar {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::grammar::Rule;
     use crate::load_grammar::load_grammar;
-    use crate::parser::lr::SymbolMap;
+    use crate::parser::lr::{SymbolMap, get_last_symbol, nullable_set, setup};
     use std::collections::{BTreeMap, BTreeSet};
 
     /// An item with a single lookahead: rule, dot and terminal.
