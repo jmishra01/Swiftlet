@@ -17,6 +17,7 @@ This release stores tokens directly in the tree, which makes parsing faster and 
 - CLR parsers are created much faster. In Rust, it takes 0.05 ms instead of 0.24 ms for a JSON grammar, and 1.2 ms instead of 168 ms for the grammar of a small programming language with 125 rules. The tables are the same. If a grammar has several conflicts, `check` may report a different one first.
 - LALR parsers are created faster, and so are the tables that Earley uses for grammars without conflicts. In Rust, it takes 0.4 ms instead of 2.1 ms for the grammar of the same small language, 2.8 ms instead of 63 ms for one with 60 levels of operators, and 2.4 ms instead of 192 ms for one with 400 kinds of statements. For the last one, it also needs 16 MB of memory at most instead of 196 MB. The tables are the same.
 - The first grammar that a program loads takes about 1.3 ms instead of 9 ms, with every algorithm, because Swiftlet reads grammars with a CLR parser of its own.
+- Python: threads that share a `Swiftlet` object parse at the same time instead of waiting for each other. With four threads, the parsing itself takes about 60% less time with CLR and LALR, and about 30% less with Earley. Creating the Python tree still needs the GIL, so the total gain is smaller.
 
 ### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24
 
