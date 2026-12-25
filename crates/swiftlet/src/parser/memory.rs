@@ -2,7 +2,6 @@
 
 use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};
-use crate::lexer::Token;
 use std::cell::Cell;
 use std::mem::{size_of, take};
 use std::rc::Rc;
@@ -13,10 +12,7 @@ const ALLOCATION: usize = 16;
 /// A list of nodes that is an element of another list.
 const LIST: usize = size_of::<Vec<Ast>>() + ALLOCATION;
 
-/// A token that is shared by reference, with its two counters.
-pub(crate) const TOKEN: usize = size_of::<Token>() + 2 * size_of::<usize>();
-
-/// A place in a list of nodes. This is all that a token of the chart takes up in a tree.
+/// A place in a list of nodes, which is all that a token takes up in a tree.
 pub(crate) const LEAF: usize = size_of::<Ast>();
 
 /// A tree node without its children. Its name is shared with the rule.

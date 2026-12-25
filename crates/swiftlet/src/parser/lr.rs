@@ -166,7 +166,7 @@ impl Builder for TreeBuilder {
     type Node = Ast;
     type Error = SwiftletError;
 
-    const TOKEN_BYTES: usize = memory::LEAF + memory::TOKEN;
+    const TOKEN_BYTES: usize = memory::LEAF;
     const RULE_BYTES: usize = memory::TREE;
 
     #[inline]
@@ -790,7 +790,7 @@ impl LrParser {
     }
 
     /// Creates the token that `lookahead` stands for.
-    fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead) -> Arc<Token> {
+    fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead) -> Token {
         let Lookahead { terminal, probe } = lookahead;
         tokenizer.build_token(
             probe.start,

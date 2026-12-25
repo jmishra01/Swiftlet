@@ -27,7 +27,7 @@ struct Candidate<'g> {
 }
 
 impl Candidate<'_> {
-    fn token(&self, tokenizer: &Tokenizer, config: &ParserConfig) -> Arc<Token> {
+    fn token(&self, tokenizer: &Tokenizer, config: &ParserConfig) -> Token {
         let probe = &self.probe;
         let is_dropped = config.drops(self.terminal);
         tokenizer.build_token(
@@ -61,7 +61,7 @@ enum BuildAllTask<'g> {
     /// Push one empty sequence.
     Empty,
     /// Append a token to the top value.
-    Token(Arc<Token>),
+    Token(Token),
     /// Take the top two values: the children of an item so far, and those of the completed
     /// rule on top, which are added to them.
     Attach(&'g Rule),

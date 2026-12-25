@@ -1,5 +1,19 @@
 # Changelog
 
+### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-25
+
+Changes in `v0.8.0..v0.9.0`
+
+This release stores tokens directly in the tree, which makes parsing faster and trees smaller. Grammars and trees stay the same. In Rust, read **Changed** before you upgrade. For Python and npm, only the change to `max_memory` matters.
+
+### Changed
+- Rust: `Ast::Token` holds a `Token` instead of an `Arc<Token>`, and `Ast::as_token`, `Ast::tokens` and `Ast::find_tokens` return `&Token`. Code that only reads tokens, such as `token.word()`, works as before. Write `Ast::Token(token)` instead of `Ast::Token(Arc::new(token))`, and `token.clone()` to keep a token without its tree.
+- `max_memory` counts less for every token, because tokens take up less memory. The same limit allows larger trees.
+
+### Performance
+- Tokens no longer need an allocation each. In Rust, parsing a 20 KB JSON text, reading the tokens and freeing the tree takes about 15% less time with LALR and with Earley. The tree of a 1 MB JSON text takes about 40% less memory with LALR. With `keep_all_tokens` set to false, it takes about 25% less memory and as long as before.
+- With `ambiguity` set to explicit, ambiguous texts take about 5% longer and need more memory, because every derivation has its own copy of the tokens. A text with nine numbers and all its derivations needs about 40% more.
+
 ### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24
 
 Changes in `v0.7.2..v0.8.0`
