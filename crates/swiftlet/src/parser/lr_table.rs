@@ -4,15 +4,14 @@
 use crate::compiled::{Reader, Symbols, Writer, read_symbol};
 use crate::grammar::Rule;
 use crate::lexer::{LexerConf, LookAhead, OnlyTerminal, Symbol, TerminalDef};
-use crate::parser::lr::{Action, GoTo, ParseAction, get_last_symbol, unexpected_symbol};
-use indexmap::IndexSet;
+use crate::parser::lr::ParseAction;
+use crate::parser::lr_grammar::{
+    LrGrammar, LrState, SymbolId, add_terminal, add_terminals, has_terminal, numbers_in,
+};
+use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use rustc_hash::FxHashMap;
+use std::cmp::Reverse;
 use std::sync::Arc;
-
-/// Number of the terminal that marks the end of the input.
-pub(crate) const END: usize = 0;
-/// Number of the terminal that stands for text no expected terminal matches. It has no actions.
-pub(crate) const UNEXPECTED: usize = 1;
 
 /// Marks a missing GOTO entry.
 const NO_STATE: u32 = u32::MAX;
@@ -40,6 +39,14 @@ impl Cell {
             Cell::Shift(state) => Some(2 + 2 * state),
             Cell::Reduce(rule) => Some(3 + 2 * rule),
             Cell::Conflict => None,
+        }
+    }
+
+    fn new(action: ParseAction) -> Self {
+        match action {
+            ParseAction::Shift(state) => Cell::Shift(state as u32),
+            ParseAction::Reduce(rule) => Cell::Reduce(rule as u32),
+            ParseAction::Accepted => Cell::Accept,
         }
     }
 
@@ -153,7 +160,7 @@ pub(crate) struct LrTable {
     /// One row for each state, with a cell for each terminal.
     actions: Vec<Cell>,
     /// The actions behind each `Cell::Conflict`, by state and terminal.
-    conflicts: FxHashMap<(usize, usize), IndexSet<ParseAction>>,
+    conflicts: FxHashMap<(usize, usize), Vec<ParseAction>>,
     /// One row for each state, with the next state for each non-terminal.
     gotos: Vec<u32>,
     /// Number of non-terminals that rules define.
@@ -168,84 +175,111 @@ pub(crate) struct LrTable {
 }
 
 impl LrTable {
+    /// Creates the table for the states of an automaton for `grammar`.
     pub(crate) fn new(
-        lexer: &LexerConf,
-        rules: &[Arc<Rule>],
-        action: Action,
-        goto: &GoTo,
+        frontend: &GrammarRuntime,
+        grammar: &LrGrammar,
+        states: &[LrState],
         use_priorities: bool,
     ) -> Self {
+        let rules = &grammar.rules;
         let (non_terminal_ids, origins) = number_origins(rules);
         let non_terminals = non_terminal_ids.len();
+        // The number of each non-terminal in this table, if a rule defines it.
+        let columns: Vec<Option<usize>> = grammar
+            .non_terminals
+            .iter()
+            .map(|symbol| non_terminal_ids.get(symbol).copied())
+            .collect();
 
-        let mut terminals = vec![get_last_symbol(), unexpected_symbol()];
-        let mut terminal_ids: FxHashMap<Arc<Symbol>, usize> =
-            terminals.iter().cloned().zip(0..).collect();
-        for (_, symbol) in action.keys() {
-            if !terminal_ids.contains_key(symbol) {
-                terminal_ids.insert(symbol.clone(), terminals.len());
-                terminals.push(symbol.clone());
-            }
+        let lexer = frontend.get_lexer();
+        let mut in_order: Vec<(usize, &Arc<TerminalDef>)> = grammar
+            .terminals
+            .iter()
+            .enumerate()
+            .filter_map(|(id, symbol)| Some((id, lexer.get_terminal_def(symbol)?)))
+            .collect();
+        in_order.sort_by_key(|(_, def)| (Reverse(def.priority), def.tie_break()));
+
+        // Leaves out the end of the text, which is not a token.
+        let mut tokens = vec![0; grammar.words];
+        for (id, _) in &in_order {
+            add_terminal(&mut tokens, *id);
         }
 
-        let from = action.keys().map(|(state, _)| *state);
-        let to = goto.iter().flat_map(|((from, _), to)| [*from, *to]);
-        let shifts = action.values().flatten().filter_map(|action| match action {
-            ParseAction::Shift(state) => Some(*state),
-            _ => None,
-        });
-        let states = from
-            .chain(to)
-            .chain(shifts)
-            .max()
-            .map_or(1, |last| last + 1);
-
-        let mut gotos = vec![NO_STATE; states * non_terminals];
-        for ((state, symbol), next) in goto {
-            if let Some(id) = non_terminal_ids.get(symbol) {
-                gotos[state * non_terminals + id] = *next as u32;
-            }
-        }
-
-        let mut actions = vec![Cell::Error; states * terminals.len()];
+        let width = grammar.terminals.len();
+        let mut actions = vec![Cell::Error; states.len() * width];
+        let mut gotos = vec![NO_STATE; states.len() * non_terminals];
         let mut conflicts = FxHashMap::default();
-        let mut expected = vec![Vec::new(); states];
-        for ((state, symbol), choices) in action {
-            let terminal = terminal_ids[&symbol];
-            if let Some(def) = lexer.get_terminal_def(&symbol) {
-                expected[state].push((terminal, def.clone()));
-            }
-            let cell = decide(rules, &choices, use_priorities);
-            actions[state * terminals.len() + terminal] = cell;
-            if cell == Cell::Conflict {
-                conflicts.insert((state, terminal), choices);
-            }
-        }
         // Many states expect the same terminals.
-        let mut expected_ids: FxHashMap<Vec<usize>, usize> = FxHashMap::default();
-        let mut expected_in = Vec::with_capacity(states);
-        let mut expected_sets = Vec::new();
-        for mut terminals in expected {
-            terminals.sort_by(|(_, a): &(usize, Arc<TerminalDef>), (_, b)| {
-                b.priority
-                    .cmp(&a.priority)
-                    .then_with(|| a.tie_break().cmp(&b.tie_break()))
+        let mut expected_ids: FxHashMap<Vec<u64>, usize> = FxHashMap::default();
+        let mut expected_in = Vec::with_capacity(states.len());
+        let mut expected = Vec::new();
+        let mut known = vec![0; grammar.words];
+        let mut clashing = vec![0; grammar.words];
+        for (index, state) in states.iter().enumerate() {
+            let row = &mut actions[index * width..][..width];
+            known.fill(0);
+            clashing.fill(0);
+            for &(symbol, target) in &state.next {
+                match symbol {
+                    SymbolId::Terminal(id) => {
+                        row[id] = Cell::Shift(target as u32);
+                        add_terminal(&mut known, id);
+                    }
+                    SymbolId::NonTerminal(id) => {
+                        if let Some(column) = columns[id] {
+                            gotos[index * non_terminals + column] = target as u32;
+                        }
+                    }
+                }
+            }
+            for (action, terminals) in &state.finished {
+                let cell = Cell::new(*action);
+                for id in numbers_in(terminals) {
+                    row[id] = cell;
+                }
+                for ((clashing, known), more) in clashing.iter_mut().zip(&known).zip(&**terminals) {
+                    *clashing |= known & more;
+                }
+                add_terminals(&mut known, terminals);
+            }
+            for id in numbers_in(&clashing) {
+                let mut choices = state.actions(id);
+                apply_precedence(
+                    frontend.get_parser(),
+                    rules,
+                    &grammar.terminals[id],
+                    &mut choices,
+                );
+                row[id] = decide(rules, &choices, use_priorities);
+                if row[id] == Cell::Conflict {
+                    conflicts.insert((index, id), choices);
+                }
+            }
+
+            for (known, tokens) in known.iter_mut().zip(&tokens) {
+                *known &= tokens;
+            }
+            let next = expected.len();
+            let set = expected_ids.get(&known).copied().unwrap_or_else(|| {
+                let terminals = in_order.iter().filter(|(id, _)| has_terminal(&known, *id));
+                let terminals = terminals.map(|(id, def)| (*id, (*def).clone())).collect();
+                expected.push(Expected::new(terminals));
+                expected_ids.insert(known.clone(), next);
+                next
             });
-            let ids = terminals.iter().map(|(id, _)| *id).collect();
-            expected_in.push(*expected_ids.entry(ids).or_insert_with(|| {
-                expected_sets.push(Expected::new(terminals));
-                expected_sets.len() - 1
-            }));
+            expected_in.push(set);
         }
 
         Self {
-            terminals,
+            terminals: grammar.terminals.clone(),
             actions,
             conflicts,
             gotos,
             non_terminals,
             origins,
-            expected: expected_sets,
+            expected,
             expected_in,
         }
     }
@@ -371,15 +405,17 @@ impl LrTable {
     }
 
     /// Returns the actions behind a `Cell::Conflict`.
-    pub(crate) fn conflict(&self, state: usize, terminal: usize) -> &IndexSet<ParseAction> {
+    pub(crate) fn conflict(&self, state: usize, terminal: usize) -> &[ParseAction] {
         &self.conflicts[&(state, terminal)]
     }
 
     /// Returns the terminal and the actions of the conflict to report for the grammar.
-    pub(crate) fn first_conflict(&self) -> Option<(&Arc<Symbol>, &IndexSet<ParseAction>)> {
+    pub(crate) fn first_conflict(&self) -> Option<(&Arc<Symbol>, &[ParseAction])> {
         self.conflicts
             .iter()
-            .map(|((state, terminal), actions)| (*state, self.symbol(*terminal), actions))
+            .map(|((state, terminal), actions)| {
+                (*state, self.symbol(*terminal), actions.as_slice())
+            })
             .min_by_key(|(state, terminal, _)| (*state, terminal.as_str()))
             .map(|(_, terminal, actions)| (terminal, actions))
     }
@@ -396,32 +432,111 @@ fn number_origins(rules: &[Arc<Rule>]) -> (FxHashMap<&Arc<Symbol>, usize>, Vec<u
     (ids, origins)
 }
 
+impl LrState {
+    /// Returns all actions that are possible when `terminal` comes next.
+    fn actions(&self, terminal: usize) -> Vec<ParseAction> {
+        let is_next = |(symbol, _): &&(SymbolId, usize)| *symbol == SymbolId::Terminal(terminal);
+        let shift = self.next.iter().find(is_next);
+        let finished = self.finished.iter();
+        let finished = finished.filter(|(_, terminals)| has_terminal(terminals, terminal));
+        shift
+            .map(|(_, target)| ParseAction::Shift(*target))
+            .into_iter()
+            .chain(finished.map(|(action, _)| *action))
+            .collect()
+    }
+}
+
+/// Settles the shift-reduce conflicts that `%left` and `%right` cover.
+fn apply_precedence(
+    grammar: &GrammarRules,
+    rules: &[Arc<Rule>],
+    terminal: &Arc<Symbol>,
+    actions: &mut Vec<ParseAction>,
+) {
+    let is_shift = |action: &ParseAction| matches!(action, ParseAction::Shift(_));
+    if !grammar.uses_precedence() || !actions.iter().any(is_shift) {
+        return;
+    }
+    let mut shifts = true;
+    actions.retain(|action| {
+        let ParseAction::Reduce(rule) = action else {
+            return true;
+        };
+        let prefers_reduce = grammar.prefers_reduce(&rules[*rule], terminal);
+        shifts &= prefers_reduce != Some(true);
+        prefers_reduce != Some(false)
+    });
+    if !shifts {
+        actions.retain(|action| !is_shift(action));
+    }
+}
+
 /// Picks the action to take. Priorities only settle a choice between reductions, and only if they
 /// all differ. `%left` and `%right` have been applied already.
-fn decide(rules: &[Arc<Rule>], actions: &IndexSet<ParseAction>, use_priorities: bool) -> Cell {
-    let cell = |action: &ParseAction| match action {
-        ParseAction::Shift(state) => Cell::Shift(*state as u32),
-        ParseAction::Reduce(rule) => Cell::Reduce(*rule as u32),
-        ParseAction::Accepted => Cell::Accept,
-    };
-    if actions.len() == 1 {
-        return cell(&actions[0]);
+fn decide(rules: &[Arc<Rule>], actions: &[ParseAction], use_priorities: bool) -> Cell {
+    if let [action] = actions {
+        return Cell::new(*action);
     }
     if !use_priorities {
         return Cell::Conflict;
     }
     let mut choices = Vec::with_capacity(actions.len());
-    for action in actions {
+    for &action in actions {
         let rule = match action {
-            ParseAction::Reduce(rule) => *rule,
+            ParseAction::Reduce(rule) => rule,
             ParseAction::Accepted => 0,
             ParseAction::Shift(_) => return Cell::Conflict,
         };
-        choices.push((rules[rule].rule_option.priority(), cell(action)));
+        choices.push((rules[rule].rule_option.priority(), Cell::new(action)));
     }
     choices.sort_by_key(|(priority, _)| *priority);
     if choices.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return Cell::Conflict;
     }
     choices.pop().map_or(Cell::Error, |(_, cell)| cell)
+}
+
+#[cfg(feature = "debug")]
+impl LrTable {
+    /// Prints the ACTION and GOTO tables for debug tracing.
+    pub(crate) fn debug(&self, rules: &[Arc<Rule>]) {
+        let width = self.terminals.len();
+        let pad = |symbols: &mut dyn Iterator<Item = &Arc<Symbol>>| {
+            symbols
+                .map(|symbol| symbol.as_str().len())
+                .max()
+                .unwrap_or(0)
+                + 2
+        };
+
+        println!("\nAction Table\n============");
+        let pad_to = pad(&mut self.terminals.iter());
+        for (index, cell) in self.actions.iter().enumerate() {
+            let (state, terminal) = (index / width, index % width);
+            let name = self.terminals[terminal].as_str();
+            match cell {
+                Cell::Error => {}
+                Cell::Conflict => {
+                    let actions = self.conflict(state, terminal);
+                    println!("\t{state} | {name:pad_to$}-> {actions:?}");
+                }
+                _ => println!("\t{state} | {name:pad_to$}-> {cell:?}"),
+            }
+        }
+
+        println!("\nGoto Table\n----------");
+        let pad_to = pad(&mut rules.iter().map(|rule| &rule.origin));
+        for (state, gotos) in self.gotos.chunks(self.non_terminals).enumerate() {
+            for (id, next) in gotos
+                .iter()
+                .enumerate()
+                .filter(|(_, next)| **next != NO_STATE)
+            {
+                let rule = self.origins.iter().position(|origin| *origin == id);
+                let name = rule.map_or("", |rule| rules[rule].origin.as_str());
+                println!("\t{state} | {name:pad_to$}-> {next}");
+            }
+        }
+    }
 }

@@ -5,7 +5,8 @@ use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
 use crate::compiled::{Found, Lexer};
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::{TokenProbe, count_newlines};
-use crate::parser::lr_table::{Cell, END, LrTable, UNEXPECTED};
+use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
+use crate::parser::lr_table::{Cell, LrTable};
 use crate::{
     ParserConfig,
     ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name},
@@ -15,7 +16,7 @@ use crate::{
     parser::ParserBackend,
     parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
-    parser_frontends::{GrammarRules, GrammarRuntime},
+    parser_frontends::GrammarRuntime,
     terms,
 };
 use indexmap::IndexSet;
@@ -25,11 +26,9 @@ use std::sync::Arc;
 use std::vec::Drain;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
-pub(crate) type Action = FxHashMap<(usize, Arc<Symbol>), IndexSet<ParseAction>>;
-pub(crate) type GoTo = FxHashMap<(usize, Arc<Symbol>), usize>;
 
 /// Describes a parser table action for an LR automaton (internal use only).
-#[derive(Debug, Hash, PartialEq, Eq, Clone)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ParseAction {
     Shift(usize),
     Reduce(usize),
@@ -85,30 +84,6 @@ pub(crate) fn nullable_set(rules: &[Arc<Rule>]) -> FxHashSet<Arc<Symbol>> {
         }
         if nullable.len() == known {
             return nullable;
-        }
-    }
-}
-
-/// Settles the shift-reduce conflicts that `%left` and `%right` cover.
-fn apply_precedence(grammar: &GrammarRules, rules: &[Arc<Rule>], action: &mut Action) {
-    if !grammar.uses_precedence() {
-        return;
-    }
-    for ((_, terminal), actions) in action.iter_mut() {
-        if !actions.iter().any(|a| matches!(a, ParseAction::Shift(_))) {
-            continue;
-        }
-        let mut shifts = true;
-        actions.retain(|action| {
-            let ParseAction::Reduce(rule) = action else {
-                return true;
-            };
-            let prefers_reduce = grammar.prefers_reduce(&rules[*rule], terminal);
-            shifts &= prefers_reduce != Some(true);
-            prefers_reduce != Some(false)
-        });
-        if !shifts {
-            actions.retain(|action| !matches!(action, ParseAction::Shift(_)));
         }
     }
 }
@@ -345,32 +320,24 @@ impl Shape {
 }
 
 impl LrParser {
-    /// Creates a parser from finished tables; `Reduce` actions index into `rules`.
+    /// Creates a parser from the states of an automaton for `grammar`.
     ///
     /// Without `use_priorities`, conflicts between reductions stay conflicts.
     pub(crate) fn new(
         parser_frontend: Arc<GrammarRuntime>,
         parser_conf: Arc<ParserConfig>,
-        rules: Vec<Arc<Rule>>,
-        mut action: Action,
-        goto: GoTo,
+        grammar: LrGrammar,
+        states: &[LrState],
         use_priorities: bool,
     ) -> Self {
-        apply_precedence(parser_frontend.get_parser(), &rules, &mut action);
+        let table = LrTable::new(&parser_frontend, &grammar, states, use_priorities);
 
         #[cfg(feature = "debug")]
         if parser_conf.debug {
-            debug_tables(&action, &goto);
+            table.debug(&grammar.rules);
         }
 
-        let table = LrTable::new(
-            parser_frontend.get_lexer(),
-            &rules,
-            action,
-            &goto,
-            use_priorities,
-        );
-        Self::from_table(parser_frontend, parser_conf, rules, table)
+        Self::from_table(parser_frontend, parser_conf, grammar.rules, table)
     }
 
     /// Creates a parser from a table in its final form.
@@ -488,7 +455,7 @@ impl LrParser {
     }
 
     /// Describes the conflict between `actions` when `terminal` comes next.
-    fn conflict(&self, terminal: &Arc<Symbol>, actions: &IndexSet<ParseAction>) -> SwiftletError {
+    fn conflict(&self, terminal: &Arc<Symbol>, actions: &[ParseAction]) -> SwiftletError {
         let mut choices: Vec<String> = actions
             .iter()
             .map(|action| match action {
@@ -1344,62 +1311,4 @@ impl LrParser {
         })
         .into())
     }
-}
-
-/// Prints the ACTION and GOTO tables for debug tracing.
-#[cfg(feature = "debug")]
-fn debug_tables(action: &Action, goto: &GoTo) {
-    let action_table = "Action Table";
-    println!("\n{}", action_table);
-    println!("{}", "=".repeat(action_table.len()));
-
-    let max_symbol_len = |symbols: &mut dyn Iterator<Item = &Arc<Symbol>>| {
-        let mut max_len = 0;
-        for symbol in symbols {
-            max_len = max_len.max(symbol.get_value().len());
-        }
-        max_len
-    };
-
-    let mut _action = action
-        .iter()
-        .map(|((index, symbol), v)| (index, symbol.clone(), v.clone()))
-        .collect::<Vec<_>>();
-    _action.sort_unstable_by(|a, b| a.0.cmp(b.0));
-
-    let _symbol_max_len = max_symbol_len(&mut _action.iter().map(|(_, symbol, _)| symbol));
-
-    _action.iter().for_each(|(index, symbol, v)| {
-        let _symbol_value = symbol.get_value();
-        println!(
-            "\t{} | {}{}-> {:?}",
-            index,
-            symbol.get_value(),
-            " ".repeat(_symbol_max_len + 2 - _symbol_value.len()),
-            v
-        );
-    });
-
-    let goto_table = "Goto Table";
-    println!("\n{}", goto_table);
-    println!("{}", "-".repeat(goto_table.len()));
-
-    let mut _goto = goto
-        .iter()
-        .map(|((index, symbol), next_index)| (index, symbol.clone(), next_index))
-        .collect::<Vec<_>>();
-    _goto.sort_unstable_by(|a, b| a.0.cmp(b.0));
-
-    let _goto_max_len = max_symbol_len(&mut _goto.iter().map(|(_, symbol, _)| symbol));
-
-    _goto.iter().for_each(|(index, symbol, next_index)| {
-        let _symbol_value = symbol.get_value();
-        println!(
-            "\t{} | {}{}-> {}",
-            index,
-            _symbol_value,
-            " ".repeat(_goto_max_len + 2 - _symbol_value.len()),
-            next_index
-        );
-    });
 }

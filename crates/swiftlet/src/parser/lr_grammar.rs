@@ -3,13 +3,19 @@
 
 use crate::grammar::Rule;
 use crate::lexer::Symbol;
-use crate::parser::lr::{get_last_symbol, nullable_set, setup};
+use crate::parser::lr::{ParseAction, get_last_symbol, nullable_set, setup, unexpected_symbol};
 use crate::parser_frontends::GrammarRuntime;
 use indexmap::IndexSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 /// Number of the terminal that marks the end of the input.
 pub(crate) const END: usize = 0;
+/// Number of the terminal that stands for text no expected terminal matches. No rule uses it.
+pub(crate) const UNEXPECTED: usize = 1;
+
+/// A set of terminals, with one bit for the number of each.
+pub(crate) type Terminals = Rc<[u64]>;
 
 /// The number of a symbol. Terminals and non-terminals are numbered separately.
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -18,9 +24,18 @@ pub(crate) enum SymbolId {
     NonTerminal(usize),
 }
 
+/// What a state of an automaton leads to.
+pub(crate) struct LrState {
+    /// Target state for each symbol that can follow.
+    pub(crate) next: Vec<(SymbolId, usize)>,
+    /// What to do for each finished rule, and the terminals that it may be done before.
+    pub(crate) finished: Vec<(ParseAction, Terminals)>,
+}
+
 pub(crate) struct LrGrammar {
     /// The last one is the augmented start rule.
     pub(crate) rules: Vec<Arc<Rule>>,
+    /// `END` and `UNEXPECTED` come first.
     pub(crate) terminals: Vec<Arc<Symbol>>,
     pub(crate) non_terminals: Vec<Arc<Symbol>>,
     /// The symbols of each rule.
@@ -29,7 +44,7 @@ pub(crate) struct LrGrammar {
     pub(crate) productions: Vec<Vec<usize>>,
     /// Whether each non-terminal can match nothing.
     pub(crate) nullable: Vec<bool>,
-    /// Length of a set of terminals, which has one bit for the number of each.
+    /// Length of a set of terminals.
     pub(crate) words: usize,
 }
 
@@ -37,7 +52,8 @@ impl LrGrammar {
     pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
         let (rules, mapped) = setup(parser_frontend, start);
 
-        let mut terminals: IndexSet<Arc<Symbol>> = IndexSet::from_iter([get_last_symbol()]);
+        let mut terminals: IndexSet<Arc<Symbol>> =
+            IndexSet::from_iter([get_last_symbol(), unexpected_symbol()]);
         let mut non_terminals: IndexSet<Arc<Symbol>> = IndexSet::new();
         let expansions = rules
             .iter()
@@ -76,6 +92,7 @@ impl LrGrammar {
         }
     }
 
+    #[cfg(any(test, feature = "debug"))]
     pub(crate) fn symbol(&self, id: SymbolId) -> &Arc<Symbol> {
         match id {
             SymbolId::Terminal(id) => &self.terminals[id],
@@ -88,16 +105,29 @@ impl LrGrammar {
     }
 
     /// Returns the terminals in `set`.
+    #[cfg(any(test, feature = "debug"))]
     pub(crate) fn terminals_in(&self, set: &[u64]) -> impl Iterator<Item = &Arc<Symbol>> {
-        let is_member = |id: usize| set[id / 64] & (1 << (id % 64)) != 0;
-        let terminals = self.terminals.iter().enumerate();
-        terminals.filter_map(move |(id, terminal)| is_member(id).then_some(terminal))
+        numbers_in(set).map(|id| &self.terminals[id])
     }
 }
 
 /// Adds a terminal to `set`.
 pub(crate) fn add_terminal(set: &mut [u64], id: usize) {
     set[id / 64] |= 1 << (id % 64);
+}
+
+/// Returns the numbers of the terminals in `set`.
+pub(crate) fn numbers_in(set: &[u64]) -> impl Iterator<Item = usize> {
+    set.iter().enumerate().flat_map(|(word, &bits)| {
+        let rest = std::iter::successors(Some(bits), |bits| Some(bits & bits.wrapping_sub(1)));
+        rest.take_while(|bits| *bits != 0)
+            .map(move |bits| word * 64 + bits.trailing_zeros() as usize)
+    })
+}
+
+/// Returns whether `set` contains a terminal.
+pub(crate) fn has_terminal(set: &[u64], id: usize) -> bool {
+    set[id / 64] & (1 << (id % 64)) != 0
 }
 
 /// Adds the terminals of `more` to `set`. Returns whether any of them are new.
