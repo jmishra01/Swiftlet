@@ -159,10 +159,12 @@ impl EarleyParser {
     /// create them.
     ///
     /// Large grammars need more time for their tables, but also for each byte without them. So
-    /// this only grows in proportion to the size of the grammar. Measured for 13 grammars with 14
-    /// to 6000 places, it was between 12 and 76 bytes for each place, and mostly about 20.
+    /// this only grows in proportion to the size of the grammar. Measured for 15 grammars with 14
+    /// to 6000 places, it was mostly 3 to 10 bytes for each place, but 21 for JSON and 41 for a
+    /// few long rules. The fixed part keeps the loss small for such grammars if there is little
+    /// text.
     fn table_cost(&self) -> usize {
-        self.rules.len().saturating_mul(20)
+        self.rules.len().saturating_mul(3).saturating_add(500)
     }
 
     /// Returns whether the LR tables lead to the tree that this parser would choose.
