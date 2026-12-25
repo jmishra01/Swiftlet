@@ -115,7 +115,7 @@ fn build_parser(
 /// The text of a token.
 enum Word {
     /// Borrowed from the parsed text, which the token keeps alive.
-    Parsed(Arc<RustToken>),
+    Parsed(RustToken),
     Owned(String),
 }
 
@@ -522,7 +522,7 @@ impl<'a> Names<'a> {
 
 /// Creates the Python objects for the nodes of a parse result.
 trait Builder<'a> {
-    fn token(&mut self, py: Python<'_>, token: &'a Arc<RustToken>) -> PyResult<Py<PyAny>>;
+    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>>;
 
     fn tree(
         &mut self,
@@ -539,9 +539,9 @@ struct TreeBuilder<'a> {
 }
 
 impl<'a> Builder<'a> for TreeBuilder<'a> {
-    fn token(&mut self, py: Python<'_>, token: &'a Arc<RustToken>) -> PyResult<Py<PyAny>> {
+    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>> {
         let token = Token {
-            word: Word::Parsed(Arc::clone(token)),
+            word: Word::Parsed(token.clone()),
             start: self.offsets.get(token.start()),
             end: self.offsets.get(token.end()),
             line: token.line(),
@@ -648,7 +648,7 @@ struct ValueBuilder<'a, 't, 'py> {
 }
 
 impl<'a> Builder<'a> for ValueBuilder<'a, '_, '_> {
-    fn token(&mut self, _: Python<'_>, token: &'a Arc<RustToken>) -> PyResult<Py<PyAny>> {
+    fn token(&mut self, _: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>> {
         let py = self.handlers.transformer.py();
         let terminal = self.names.get(py, token.terminal());
         self.handlers.token(token.word(), terminal.bind(py))

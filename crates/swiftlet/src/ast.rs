@@ -72,7 +72,7 @@ impl Debug for NodeName {
 /// Represents either a token leaf or a named tree node in the parse result.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum Ast {
-    Token(Arc<Token>),
+    Token(Token),
     Tree(NodeName, Vec<Ast>),
 }
 
@@ -117,7 +117,7 @@ impl Ast {
     }
 
     /// Returns the inner token if this is an `Ast::Token`, otherwise `None`
-    pub fn as_token(&self) -> Option<&Arc<Token>> {
+    pub fn as_token(&self) -> Option<&Token> {
         match self {
             Ast::Token(tok) => Some(tok),
             _ => None,
@@ -231,7 +231,7 @@ impl Ast {
     ///
     /// ``ìgnore
     /// let words: Vec<_> = ast.tokens().map(|t| t.word()).collect();
-    pub fn tokens(&self) -> impl Iterator<Item = &Arc<Token>> + '_ {
+    pub fn tokens(&self) -> impl Iterator<Item = &Token> + '_ {
         self.iter_all().filter_map(|n| match n {
             Ast::Token(tok) => Some(tok),
             _ => None,
@@ -244,10 +244,7 @@ impl Ast {
     /// ```ignore
     /// let nums: Vec<_> = ast.find_tokens("INT").map(|t| t.word()).collect();
     /// ```
-    pub fn find_tokens<'a>(
-        &'a self,
-        terminal: &'a str,
-    ) -> impl Iterator<Item = &'a Arc<Token>> + 'a {
+    pub fn find_tokens<'a>(&'a self, terminal: &'a str) -> impl Iterator<Item = &'a Token> + 'a {
         self.iter_all().filter_map(move |n| match n {
             Ast::Token(tok) if tok.terminal() == terminal => Some(tok),
             _ => None,
@@ -278,7 +275,7 @@ impl Ast {
         F: Fn(&Token) -> bool + 'a,
     {
         self.iter_all().filter_map(move |n| match n {
-            Ast::Token(tok) if pred(tok.as_ref()) => Some(tok.word()),
+            Ast::Token(tok) if pred(tok) => Some(tok.word()),
             _ => None,
         })
     }
@@ -442,13 +439,13 @@ mod tests {
     use crate::lexer::Symbol;
 
     fn token_ast(word: &str, terminal: &str) -> Ast {
-        Ast::Token(Arc::new(Token::new(
+        Ast::Token(Token::new(
             Arc::<str>::from(word),
             0,
             word.len(),
             0,
             Arc::new(Symbol::Terminal(terminal.to_string())),
-        )))
+        ))
     }
 
     fn sample_tree() -> Ast {

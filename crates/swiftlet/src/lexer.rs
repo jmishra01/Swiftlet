@@ -634,9 +634,8 @@ impl Hash for Token {
 /// Allocation-free result of a token peek: just the offsets and metadata needed to
 /// rank candidates and, for the winner, build the `Token` afterward.
 ///
-/// Many terminals are peeked at one position but only the winner is consumed, so
-/// deferring the `Arc<Token>` allocation until after selection avoids building tokens
-/// that are immediately discarded.
+/// Many terminals are peeked at one position but only the winner is consumed, so building
+/// the `Token` after selection avoids building tokens that are immediately discarded.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct TokenProbe {
     /// Byte offset where the match starts (after skipping ignored terminals).
@@ -849,10 +848,10 @@ impl Tokenizer {
         line: usize,
         terminal: &Arc<Symbol>,
         is_dropped: bool,
-    ) -> Arc<Token> {
+    ) -> Token {
         let mut token = Token::new(self.text.clone(), start, end, line, terminal.clone());
         token.terminal_is_hidden |= is_dropped;
-        Arc::new(token)
+        token
     }
 
     /// Builds the probe trajectory from `self.start`: every `(offset, line)` at which a

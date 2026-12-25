@@ -3,7 +3,6 @@
 
 use crate::grammar::Rule;
 use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token};
-use crate::parser::memory::TOKEN;
 #[cfg(any(feature = "debug", test))]
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
@@ -386,7 +385,7 @@ pub(crate) struct Chart<'g> {
     resolve: bool,
     pub(crate) items: Blocks<Item>,
     entries: Blocks<Entry>,
-    pub(crate) tokens: Blocks<Arc<Token>>,
+    pub(crate) tokens: Blocks<Token>,
     /// Further derivations of the items that have several.
     more: FxHashMap<u32, Vec<Backpointer>>,
     /// Number of derivations in `more`.
@@ -516,7 +515,7 @@ impl<'g> Chart<'g> {
     pub(crate) fn bytes(&self) -> usize {
         self.items.len() * size_of::<Item>()
             + self.entries.len() * size_of::<Entry>()
-            + self.tokens.len() * (size_of::<Arc<Token>>() + TOKEN)
+            + self.tokens.len() * size_of::<Token>()
             + self.more.len() * 2 * size_of::<(u32, Vec<Backpointer>)>()
             + self.more_count * size_of::<Backpointer>()
     }
@@ -725,7 +724,7 @@ impl<'g> Chart<'g> {
     }
 
     /// Keeps a token for the items that scan it.
-    pub(crate) fn add_token(&mut self, token: Arc<Token>) -> u32 {
+    pub(crate) fn add_token(&mut self, token: Token) -> u32 {
         let id = to_id(self.tokens.len());
         self.tokens.push(token);
         id
