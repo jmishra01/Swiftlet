@@ -300,8 +300,8 @@ fn propagate(sets: &mut [FxHashSet<Arc<Symbol>>], depends_on: &[Vec<usize>]) {
 mod tests {
     use super::*;
     use crate::load_grammar::load_grammar;
-    use crate::parser::clr::{ClrGrammar, canonical_items};
-    use crate::parser::utils::ROOT_RULE;
+    use crate::parser::clr::tests::assert_is_canonical;
+    use crate::parser::clr::{Automaton as ClrAutomaton, ClrGrammar};
 
     /// Checks the automaton against its definition: the canonical LR(1) automaton with all states
     /// merged that only differ in their lookaheads. Returns the number of states of both.
@@ -312,35 +312,38 @@ mod tests {
         let start = non_terms!("start");
         let (rules, mapped) = setup(frontend.clone(), start.clone());
         let automaton = Automaton::new(&rules, &mapped);
-        let (canonical, transitions) = canonical_items(&ClrGrammar::new(frontend, start));
+        let clr_grammar = ClrGrammar::new(frontend, start);
+        let clr_automaton = ClrAutomaton::new(&clr_grammar);
+        let canonical: Vec<_> = clr_automaton.items(&clr_grammar).collect();
 
         let mut merged: FxHashMap<(usize, usize), FxHashSet<Arc<Symbol>>> = FxHashMap::default();
         let mut state_of = Vec::new();
+        let root = rules.len() - 1;
         for items in &canonical {
             let mut kernel: Vec<Item> = items
                 .iter()
-                .filter(|item| item.dot > 0 || item.rule.origin.as_str() == ROOT_RULE)
-                .map(|item| (item.rule_id, item.dot))
+                .filter(|item| item.dot > 0 || item.rule == root)
+                .map(|item| (item.rule, item.dot))
                 .collect();
             kernel.sort_unstable();
             kernel.dedup();
             let state = automaton.kernels.get_index_of(&kernel);
             let state = state.unwrap_or_else(|| panic!("no state for {kernel:?}\n{grammar}"));
             state_of.push(state);
-            for item in items.iter().filter(|item| item.is_complete()) {
-                if item.rule.origin.as_str() != ROOT_RULE {
+            for item in items {
+                if item.rule != root && item.dot == rules[item.rule].len() {
                     merged
-                        .entry((state, item.rule_id))
+                        .entry((state, item.rule))
                         .or_default()
-                        .insert(item.lookahead.clone());
+                        .extend(clr_grammar.lookaheads(item).cloned());
                 }
             }
         }
         let used: FxHashSet<usize> = state_of.iter().copied().collect();
         assert_eq!(used.len(), automaton.states.len(), "{grammar}");
-        for ((from, symbol), to) in &transitions {
-            let target = automaton.states[state_of[*from]].next[symbol];
-            assert_eq!(target, state_of[*to], "{grammar}");
+        for (from, symbol, to) in clr_automaton.transitions(&clr_grammar) {
+            let target = automaton.states[state_of[from]].next[symbol];
+            assert_eq!(target, state_of[to], "{grammar}");
         }
         let mut lookaheads = automaton.lookaheads(&rules, &mapped);
         // Reductions that can never happen have no lookahead, and no item in canonical LR(1).
@@ -388,6 +391,7 @@ mod tests {
                 alternatives.push(["\"a\"", "\"b\"", "\"c\""][random(3) as usize].to_string());
                 grammar += &format!("{name}: {}\n", alternatives.join(" | "));
             }
+            assert_is_canonical(&grammar);
             assert_is_merged_clr(&grammar);
         }
     }

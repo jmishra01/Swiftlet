@@ -1,3 +1,9 @@
+//! Canonical LR(1) parser. Its states tell apart what may follow each rule, so there are more of
+//! them than with LALR, but no conflicts that come from merging states.
+//!
+//! All items of a state that only differ in their lookahead are one `Item` with a set of
+//! lookaheads. Terminals are numbered, so that such a set is a list of bits.
+
 use crate::error::SwiftletError;
 use crate::{
     ParserConfig,
@@ -6,133 +12,249 @@ use crate::{
     lexer::{Symbol, Tokenizer},
     non_terms,
     parser::ParserBackend,
-    parser::lr::{
-        Action, GoTo, LrParser, ParseAction, SymbolMap, get_last_symbol, nullable_set, setup,
-    },
-    parser::utils::{ROOT_RULE, dot_state},
+    parser::lr::{Action, GoTo, LrParser, ParseAction, get_last_symbol, nullable_set, setup},
     parser_frontends::GrammarRuntime,
 };
-use indexmap::IndexSet;
-use rustc_hash::{FxHashMap, FxHashSet};
-use std::fmt::Display;
-use std::iter::Iterator;
+use indexmap::{IndexMap, IndexSet};
+use rustc_hash::{FxBuildHasher, FxHashMap};
+use std::rc::Rc;
 use std::sync::Arc;
 
-// Type Alias
-pub(crate) type SymbolSet = IndexSet<Arc<Symbol>>;
-pub(crate) type ItemSet = FxHashSet<Arc<ClrItem>>;
-pub(crate) type VecItemSet = Vec<ItemSet>;
-pub(crate) type First = FxHashMap<Arc<Symbol>, SymbolSet>;
-type ItemSetKey = Vec<(usize, usize, bool, String)>;
+/// A set of terminals, with one bit for the number of each.
+type Terminals = Rc<[u64]>;
 
-/// Represents a CLR item with a lookahead symbol.
-#[derive(Eq, Hash, PartialEq, Debug)]
-pub(crate) struct ClrItem {
-    pub(crate) rule_id: usize,
+/// Number of the terminal that marks the end of the input.
+const END: usize = 0;
+
+/// The number of a symbol. Terminals and non-terminals are numbered separately.
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum SymbolId {
+    Terminal(usize),
+    NonTerminal(usize),
+}
+
+/// A rule with the dot at some position, and the terminals that may follow the finished rule.
+#[derive(Clone, Eq, Hash, PartialEq)]
+pub(crate) struct Item {
+    pub(crate) rule: usize,
     pub(crate) dot: usize,
-    pub(crate) rule: Arc<Rule>,
-    pub(crate) lookahead: Arc<Symbol>,
+    lookaheads: Terminals,
 }
 
-impl ClrItem {
-    /// Creates an LR item with lookahead.
-    fn new(rule_id: usize, dot: usize, rule: Arc<Rule>, lookahead: Arc<Symbol>) -> ClrItem {
-        ClrItem {
-            rule_id,
-            dot,
-            rule,
-            lookahead,
-        }
-    }
-
-    /// Returns whether dot is at rule end.
-    pub(crate) fn is_complete(&self) -> bool {
-        self.dot == self.rule.len()
-    }
-
-    /// Returns whether `symbol` is the next expected symbol.
-    pub(crate) fn is_next_symbol(&self, symbol: &Arc<Symbol>) -> bool {
-        if self.is_complete() {
-            return false;
-        }
-        self.rule.expansion[self.dot] == *symbol
-    }
-
-    /// Returns next symbol after dot.
-    pub(crate) fn next_symbol(&self) -> Option<&Arc<Symbol>> {
-        if self.is_complete() {
-            return None;
-        }
-        Some(&self.rule.expansion[self.dot])
-    }
-
-    /// Returns a new item with dot advanced by one.
-    fn move_dot(&self) -> Option<Self> {
-        if self.is_complete() {
-            return None;
-        }
-        Some(ClrItem::new(
-            self.rule_id,
-            self.dot + 1,
-            self.rule.clone(),
-            self.lookahead.clone(),
-        ))
-    }
+/// What can follow a symbol within its rule.
+struct Rest {
+    /// The terminals that the rest of the rule can start with.
+    first: Vec<u64>,
+    is_nullable: bool,
 }
 
-impl Display for ClrItem {
-    /// Formats item as `rule_id; A -> alpha ● beta ; lookahead`.
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let (rule, before_dot, after_dot) = dot_state(&self.rule, self.dot);
-        write!(
-            f,
-            "{:>3}; {} -> {} ● {} ; {}",
-            self.rule_id,
-            rule,
-            before_dot,
-            after_dot,
-            self.lookahead.as_ref().as_str()
-        )
-    }
-}
-
-/// Creates a stable comparison key for an item set.
-fn item_set_key(items: &ItemSet) -> ItemSetKey {
-    let mut key = items
-        .iter()
-        .map(|item| {
-            (
-                item.rule_id,
-                item.dot,
-                item.lookahead.is_terminal(),
-                item.lookahead.as_ref().as_str().to_string(),
-            )
-        })
-        .collect::<Vec<_>>();
-    key.sort_unstable();
-    key
-}
-
-/// What the construction of canonical LR(1) item sets needs to know about the grammar.
+/// What the construction of the automaton needs to know about the grammar.
 pub(crate) struct ClrGrammar {
+    /// The last one is the augmented start rule.
     rules: Vec<Arc<Rule>>,
-    mapped: SymbolMap,
-    first: First,
-    nullable: FxHashSet<Arc<Symbol>>,
+    terminals: Vec<Arc<Symbol>>,
+    non_terminals: Vec<Arc<Symbol>>,
+    /// The symbols of each rule.
+    expansions: Vec<Vec<SymbolId>>,
+    /// What follows each symbol of each rule.
+    rests: Vec<Vec<Rest>>,
+    /// The rules of each non-terminal.
+    productions: Vec<Vec<usize>>,
+    /// Length of a set of terminals.
+    words: usize,
 }
 
 impl ClrGrammar {
     pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
         let (rules, mapped) = setup(parser_frontend, start);
+
+        let mut terminals: IndexSet<Arc<Symbol>> = IndexSet::from_iter([get_last_symbol()]);
+        let mut non_terminals: IndexSet<Arc<Symbol>> = IndexSet::new();
+        let expansions: Vec<Vec<SymbolId>> = rules
+            .iter()
+            .map(|rule| {
+                let symbols = rule.expansion.iter().map(|symbol| {
+                    if symbol.is_terminal() {
+                        SymbolId::Terminal(terminals.insert_full(symbol.clone()).0)
+                    } else {
+                        SymbolId::NonTerminal(non_terminals.insert_full(symbol.clone()).0)
+                    }
+                });
+                symbols.collect()
+            })
+            .collect();
+        let productions: Vec<Vec<usize>> = non_terminals
+            .iter()
+            .map(|symbol| {
+                let productions = mapped.get(symbol).into_iter().flatten();
+                productions.map(|(rule, _)| *rule).collect()
+            })
+            .collect();
+
         let nullable = nullable_set(&rules);
-        let first = first_set(&rules, &nullable);
+        let nullable: Vec<bool> = non_terminals
+            .iter()
+            .map(|symbol| nullable.contains(symbol))
+            .collect();
+        let words = terminals.len().div_ceil(64);
+        let first = first_sets(&expansions, &productions, &nullable, words);
+        let rests = expansions
+            .iter()
+            .map(|expansion| {
+                (1..=expansion.len())
+                    .map(|dot| Rest::new(&expansion[dot..], &first, &nullable, words))
+                    .collect()
+            })
+            .collect();
+
         Self {
             rules,
-            mapped,
-            first,
-            nullable,
+            terminals: terminals.into_iter().collect(),
+            non_terminals: non_terminals.into_iter().collect(),
+            expansions,
+            rests,
+            productions,
+            words,
         }
     }
+
+    fn symbol(&self, id: SymbolId) -> &Arc<Symbol> {
+        match id {
+            SymbolId::Terminal(id) => &self.terminals[id],
+            SymbolId::NonTerminal(id) => &self.non_terminals[id],
+        }
+    }
+
+    /// Returns the terminals that may follow the rule of `item`.
+    pub(crate) fn lookaheads(&self, item: &Item) -> impl Iterator<Item = &Arc<Symbol>> {
+        let is_member = |id: usize| item.lookaheads[id / 64] & (1 << (id % 64)) != 0;
+        let terminals = self.terminals.iter().enumerate();
+        terminals.filter_map(move |(id, terminal)| is_member(id).then_some(terminal))
+    }
+
+    /// Returns the items of the state that starts from the items of `kernel`.
+    ///
+    /// All rules of a non-terminal that is next somewhere get the same lookaheads, so these are
+    /// collected for each non-terminal.
+    pub(crate) fn closure(&self, kernel: &[Item]) -> Vec<Item> {
+        let words = self.words;
+        let mut reached = Reached {
+            lookaheads: vec![0; self.non_terminals.len() * words],
+            pending: Vec::new(),
+            is_pending: vec![false; self.non_terminals.len()],
+        };
+        for item in kernel {
+            if let Some(SymbolId::NonTerminal(next)) = self.expansions[item.rule].get(item.dot) {
+                let rest = &self.rests[item.rule][item.dot];
+                reached.add(*next, rest, &item.lookaheads);
+            }
+        }
+        let mut lookaheads = Vec::with_capacity(words);
+        while let Some(origin) = reached.pending.pop() {
+            reached.is_pending[origin] = false;
+            lookaheads.clear();
+            lookaheads.extend_from_slice(&reached.lookaheads[origin * words..][..words]);
+            for &rule in &self.productions[origin] {
+                if let Some(SymbolId::NonTerminal(next)) = self.expansions[rule].first() {
+                    reached.add(*next, &self.rests[rule][0], &lookaheads);
+                }
+            }
+        }
+
+        let mut items = kernel.to_vec();
+        for (origin, lookaheads) in reached.lookaheads.chunks(words).enumerate() {
+            // Without a lookahead, the non-terminal is not next anywhere.
+            if lookaheads.iter().all(|bits| *bits == 0) {
+                continue;
+            }
+            let lookaheads: Terminals = lookaheads.into();
+            items.extend(self.productions[origin].iter().map(|rule| Item {
+                rule: *rule,
+                dot: 0,
+                lookaheads: lookaheads.clone(),
+            }));
+        }
+        items
+    }
+}
+
+/// The non-terminals that are next in some item of a state.
+struct Reached {
+    /// The lookaheads for the rules of each non-terminal, one after the other.
+    lookaheads: Vec<u64>,
+    /// Non-terminals with lookaheads that their rules have not passed on yet.
+    pending: Vec<usize>,
+    is_pending: Vec<bool>,
+}
+
+impl Reached {
+    /// Adds a non-terminal that is next in a rule, before `rest`. `lookaheads` are those of the
+    /// rule.
+    fn add(&mut self, next: usize, rest: &Rest, lookaheads: &[u64]) {
+        let known = &mut self.lookaheads[next * lookaheads.len()..][..lookaheads.len()];
+        let mut has_grown = false;
+        for ((known, first), lookaheads) in known.iter_mut().zip(&rest.first).zip(lookaheads) {
+            // The lookaheads of the rule show through if the rest can be empty.
+            let bits = first | if rest.is_nullable { *lookaheads } else { 0 };
+            has_grown |= bits & !*known != 0;
+            *known |= bits;
+        }
+        if has_grown && !self.is_pending[next] {
+            self.is_pending[next] = true;
+            self.pending.push(next);
+        }
+    }
+}
+
+impl Rest {
+    fn new(symbols: &[SymbolId], first: &[Vec<u64>], nullable: &[bool], words: usize) -> Self {
+        let mut rest = Self {
+            first: vec![0; words],
+            is_nullable: true,
+        };
+        for symbol in symbols {
+            match *symbol {
+                SymbolId::Terminal(id) => {
+                    rest.first[id / 64] |= 1 << (id % 64);
+                    rest.is_nullable = false;
+                }
+                SymbolId::NonTerminal(id) => {
+                    for (bits, more) in rest.first.iter_mut().zip(&first[id]) {
+                        *bits |= more;
+                    }
+                    rest.is_nullable = nullable[id];
+                }
+            }
+            if !rest.is_nullable {
+                break;
+            }
+        }
+        rest
+    }
+}
+
+/// Computes the terminals that each non-terminal can start with.
+fn first_sets(
+    expansions: &[Vec<SymbolId>],
+    productions: &[Vec<usize>],
+    nullable: &[bool],
+    words: usize,
+) -> Vec<Vec<u64>> {
+    let mut first = vec![vec![0; words]; productions.len()];
+    let mut has_grown = true;
+    while has_grown {
+        has_grown = false;
+        for (origin, rules) in productions.iter().enumerate() {
+            for &rule in rules {
+                let start = Rest::new(&expansions[rule], &first, nullable, words);
+                for (known, bits) in first[origin].iter_mut().zip(start.first) {
+                    has_grown |= bits & !*known != 0;
+                    *known |= bits;
+                }
+            }
+        }
+    }
+    first
 }
 
 /// Canonical LR parser with precomputed ACTION and GOTO tables.
@@ -147,20 +269,15 @@ impl ClrParser {
         parser_conf: Arc<ParserConfig>,
     ) -> ClrParser {
         let grammar = ClrGrammar::new(parser_frontend.clone(), non_terms!(parser_conf.start));
+        let automaton = Automaton::new(&grammar);
 
         #[cfg(feature = "debug")]
         if parser_conf.debug {
-            debug_first_set(&grammar.first);
+            grammar.debug_first_sets();
+            automaton.debug(&grammar);
         }
 
-        let (canonical_items, transitions) = canonical_items(&grammar);
-
-        #[cfg(feature = "debug")]
-        if parser_conf.debug {
-            debug_canonical_and_transtion_sets(&canonical_items, &transitions);
-        }
-
-        let (action, goto) = action_and_goto_tables(&canonical_items, &transitions);
+        let (action, goto) = automaton.tables(&grammar);
         ClrParser {
             lr: LrParser::new(
                 parser_frontend,
@@ -200,253 +317,293 @@ impl ParserBackend for ClrParser {
     }
 }
 
-/// Builds ACTION and GOTO tables from canonical items and transitions.
-fn action_and_goto_tables(canonical_items: &VecItemSet, transition: &GoTo) -> (Action, GoTo) {
-    let mut action: Action = FxHashMap::default();
-    let mut goto: GoTo = FxHashMap::default();
-
-    for (index, item) in canonical_items.iter().enumerate() {
-        for it in item.iter() {
-            if it.is_complete() {
-                if it.rule.origin == non_terms!(ROOT_RULE) {
-                    action
-                        .entry((index, get_last_symbol()))
-                        .or_default()
-                        .insert(ParseAction::Accepted);
-                } else {
-                    action
-                        .entry((index, it.lookahead.clone()))
-                        .or_default()
-                        .insert(ParseAction::Reduce(it.rule_id));
-                }
-            } else if let Some(next_symbol) = it.next_symbol()
-                && let Some(transition_index) = transition.get(&(index, next_symbol.clone()))
-            {
-                if next_symbol.is_terminal() {
-                    action
-                        .entry((index, next_symbol.clone()))
-                        .or_default()
-                        .insert(ParseAction::Shift(*transition_index));
-                } else {
-                    goto.insert((index, next_symbol.clone()), *transition_index);
-                }
-            }
-        }
-    }
-
-    (action, goto)
+/// One state of the automaton.
+struct State {
+    /// The items of rules that can be reduced here.
+    complete: Vec<Item>,
+    /// Target state for each symbol that can follow.
+    next: Vec<(SymbolId, usize)>,
 }
 
-/// Computes closure for an item set and collects next transition symbols.
-pub(crate) fn closure(
-    grammar: &ClrGrammar,
-    it_item: impl Iterator<Item = Arc<ClrItem>>,
-) -> (ItemSet, SymbolSet) {
-    let mut next_symbols: SymbolSet = IndexSet::new();
-    let mut items: ItemSet = FxHashSet::default();
-    let mut worklist = Vec::new();
+/// The canonical LR(1) automaton.
+pub(crate) struct Automaton {
+    /// The items that each state starts from, sorted. They determine all its other items, so a
+    /// known state is recognized without computing those.
+    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
+    kernels: IndexSet<Vec<Item>, FxBuildHasher>,
+    states: Vec<State>,
+}
 
-    for item in it_item {
-        if items.insert(item.clone()) {
-            worklist.push(item);
+impl Automaton {
+    pub(crate) fn new(grammar: &ClrGrammar) -> Self {
+        let mut end = vec![0; grammar.words];
+        end[END / 64] |= 1 << (END % 64);
+        let start = Item {
+            rule: grammar.rules.len() - 1,
+            dot: 0,
+            lookaheads: end.into(),
+        };
+        let mut kernels: IndexSet<Vec<Item>, FxBuildHasher> = IndexSet::from_iter([vec![start]]);
+        let mut states = Vec::new();
+
+        while let Some(kernel) = kernels.get_index(states.len()) {
+            let mut complete = Vec::new();
+            let mut moved: IndexMap<SymbolId, Vec<Item>, FxBuildHasher> = IndexMap::default();
+            for mut item in grammar.closure(kernel) {
+                match grammar.expansions[item.rule].get(item.dot) {
+                    Some(symbol) => {
+                        item.dot += 1;
+                        moved.entry(*symbol).or_default().push(item);
+                    }
+                    None => complete.push(item),
+                }
+            }
+            let next = moved
+                .into_iter()
+                .map(|(symbol, mut kernel)| {
+                    kernel.sort_unstable_by_key(|item| (item.rule, item.dot));
+                    (symbol, kernels.insert_full(kernel).0)
+                })
+                .collect();
+            states.push(State { complete, next });
         }
+        Self { kernels, states }
     }
 
-    while let Some(item) = worklist.pop() {
-        if item.is_complete() {
-            continue;
+    /// Builds the ACTION and GOTO tables.
+    fn tables(&self, grammar: &ClrGrammar) -> (Action, GoTo) {
+        let mut action: Action = FxHashMap::default();
+        let mut goto: GoTo = FxHashMap::default();
+        for (index, state) in self.states.iter().enumerate() {
+            for &(symbol, target) in &state.next {
+                let key = (index, grammar.symbol(symbol).clone());
+                match symbol {
+                    SymbolId::Terminal(_) => {
+                        let actions = action.entry(key).or_default();
+                        actions.insert(ParseAction::Shift(target));
+                    }
+                    SymbolId::NonTerminal(_) => {
+                        goto.insert(key, target);
+                    }
+                }
+            }
+            for item in &state.complete {
+                let finished = if item.rule == grammar.rules.len() - 1 {
+                    ParseAction::Accepted
+                } else {
+                    ParseAction::Reduce(item.rule)
+                };
+                for terminal in grammar.lookaheads(item) {
+                    let actions = action.entry((index, terminal.clone())).or_default();
+                    actions.insert(finished.clone());
+                }
+            }
         }
+        (action, goto)
+    }
 
-        let next_symbol = item.next_symbol().unwrap();
-        next_symbols.insert(next_symbol.clone());
+    /// Returns all items of each state.
+    #[cfg(any(test, feature = "debug"))]
+    pub(crate) fn items(&self, grammar: &ClrGrammar) -> impl Iterator<Item = Vec<Item>> {
+        self.kernels.iter().map(|kernel| grammar.closure(kernel))
+    }
 
-        if !next_symbol.is_terminal()
-            && let Some(productions) = grammar.mapped.get(next_symbol)
-        {
-            // FIRST of everything after the symbol; the item's own lookahead shows through when
-            // all of it can be empty.
-            let mut lookahead = SymbolSet::new();
-            let mut rest_is_nullable = true;
-            for symbol in &item.rule.expansion[item.dot + 1..] {
-                if let Some(first) = grammar.first.get(symbol) {
-                    lookahead.extend(first.iter().cloned());
-                }
-                if !grammar.nullable.contains(symbol) {
-                    rest_is_nullable = false;
-                    break;
+    /// Returns `(state, symbol, target state)` for each transition.
+    #[cfg(any(test, feature = "debug"))]
+    pub(crate) fn transitions<'a>(
+        &'a self,
+        grammar: &'a ClrGrammar,
+    ) -> impl Iterator<Item = (usize, &'a Arc<Symbol>, usize)> {
+        self.states
+            .iter()
+            .enumerate()
+            .flat_map(move |(from, state)| {
+                let next = state.next.iter();
+                next.map(move |(symbol, to)| (from, grammar.symbol(*symbol), *to))
+            })
+    }
+
+    /// Prints states and transitions for debug tracing.
+    #[cfg(feature = "debug")]
+    fn debug(&self, grammar: &ClrGrammar) {
+        println!("Canonical Items:");
+        println!("================");
+        for (index, items) in self.items(grammar).enumerate() {
+            println!("I-{index}:");
+            for item in items {
+                let (origin, before_dot, after_dot) =
+                    crate::parser::utils::dot_state(&grammar.rules[item.rule], item.dot);
+                for lookahead in grammar.lookaheads(&item) {
+                    println!(
+                        "\t{:>3}; {origin} -> {before_dot} ● {after_dot} ; {}",
+                        item.rule,
+                        lookahead.as_str()
+                    );
                 }
             }
-            if rest_is_nullable {
-                lookahead.insert(item.lookahead.clone());
-            }
+        }
+        println!();
 
-            for (index, rule) in productions.iter() {
-                for lh in lookahead.iter() {
-                    let next_item = Arc::new(ClrItem::new(*index, 0, rule.clone(), lh.clone()));
-                    if items.insert(next_item.clone()) {
-                        worklist.push(next_item);
+        println!("Transitions:");
+        println!("============");
+        for (from, symbol, to) in self.transitions(grammar) {
+            println!("\t(I-{from:<2}, {}): I-{to}", symbol.as_str());
+        }
+    }
+}
+
+#[cfg(feature = "debug")]
+impl ClrGrammar {
+    /// Prints the FIRST set of every non-terminal for debug tracing.
+    fn debug_first_sets(&self) {
+        println!("First Set");
+        println!("=========");
+        let nullable = nullable_set(&self.rules);
+        let nullable: Vec<bool> = self
+            .non_terminals
+            .iter()
+            .map(|symbol| nullable.contains(symbol))
+            .collect();
+        let first = first_sets(&self.expansions, &self.productions, &nullable, self.words);
+        for (symbol, first) in self.non_terminals.iter().zip(first) {
+            let item = Item {
+                rule: 0,
+                dot: 0,
+                lookaheads: first.into(),
+            };
+            let names: Vec<&str> = self.lookaheads(&item).map(|sym| sym.as_str()).collect();
+            println!("\t{:?} => {names:?}", symbol.as_str());
+        }
+        println!();
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::load_grammar::load_grammar;
+    use crate::parser::lr::SymbolMap;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    /// An item with a single lookahead: rule, dot and terminal.
+    type PlainItem = (usize, usize, String);
+
+    /// Computes the items of a state straight from the definition, one lookahead at a time.
+    fn plain_closure(
+        rules: &[Arc<Rule>],
+        mapped: &SymbolMap,
+        kernel: BTreeSet<PlainItem>,
+    ) -> BTreeSet<PlainItem> {
+        let nullable = nullable_set(rules);
+        // The terminals that a symbol can start with.
+        let first = |symbol: &Arc<Symbol>| {
+            let mut seen = vec![symbol.clone()];
+            let mut index = 0;
+            while let Some(symbol) = seen.get(index).cloned() {
+                for (_, rule) in mapped.get(&symbol).into_iter().flatten() {
+                    for symbol in &rule.expansion {
+                        if !seen.contains(symbol) {
+                            seen.push(symbol.clone());
+                        }
+                        if !nullable.contains(symbol) {
+                            break;
+                        }
+                    }
+                }
+                index += 1;
+            }
+            seen.retain(|symbol| symbol.is_terminal());
+            seen
+        };
+        let mut items = kernel.clone();
+        let mut pending: Vec<PlainItem> = kernel.into_iter().collect();
+        while let Some((rule, dot, lookahead)) = pending.pop() {
+            let Some((symbol, rest)) = rules[rule].expansion[dot..].split_first() else {
+                continue;
+            };
+            let mut lookaheads = BTreeSet::new();
+            let end = rest.iter().position(|symbol| !nullable.contains(symbol));
+            for symbol in &rest[..end.map_or(rest.len(), |end| end + 1)] {
+                lookaheads.extend(first(symbol).iter().map(|symbol| symbol.get_value()));
+            }
+            if end.is_none() {
+                lookaheads.insert(lookahead);
+            }
+            for (rule, _) in mapped.get(symbol).into_iter().flatten() {
+                for lookahead in &lookaheads {
+                    let item = (*rule, 0, lookahead.clone());
+                    if items.insert(item.clone()) {
+                        pending.push(item);
                     }
                 }
             }
         }
+        items
     }
-    (items, next_symbols)
-}
 
-/// Expands canonical LR item sets recursively and records transitions.
-fn find_canonical_items(
-    grammar: &ClrGrammar,
-    canonical_items: &mut VecItemSet,
-    canonical_index: &mut FxHashMap<ItemSetKey, usize>,
-    next_symbols_by_index: &mut Vec<SymbolSet>,
-    transitions: &mut GoTo,
-) {
-    let mut pending = vec![0usize];
+    /// Checks every state that can be reached, and that no two states are equal.
+    #[track_caller]
+    pub(crate) fn assert_is_canonical(grammar_text: &str) {
+        let frontend = load_grammar(&format!("{grammar_text}\n"))
+            .unwrap_or_else(|error| panic!("{error}\n{grammar_text}"));
+        let (rules, mapped) = setup(frontend.clone(), non_terms!("start"));
+        let grammar = ClrGrammar::new(frontend, non_terms!("start"));
+        let automaton = Automaton::new(&grammar);
 
-    while let Some(item_index) = pending.pop() {
-        let symbols: Vec<Arc<Symbol>> = next_symbols_by_index[item_index].iter().cloned().collect();
-
-        for symbol in &symbols {
-            let moved_items: Vec<Arc<ClrItem>> = canonical_items[item_index]
-                .iter()
-                .filter(|x1| x1.is_next_symbol(symbol))
-                .map(|x2| Arc::new(x2.move_dot().unwrap()))
-                .collect();
-
-            let (next_canonical_item, next_list_of_next_symbols) =
-                closure(grammar, moved_items.into_iter());
-            if next_canonical_item.is_empty() {
-                continue;
-            }
-
-            let key = item_set_key(&next_canonical_item);
-            let next_item_index = if let Some(existing_index) = canonical_index.get(&key) {
-                *existing_index
-            } else {
-                let next_item_index = canonical_items.len();
-                canonical_items.push(next_canonical_item);
-                next_symbols_by_index.push(next_list_of_next_symbols);
-                canonical_index.insert(key, next_item_index);
-                pending.push(next_item_index);
-                next_item_index
-            };
-            transitions.insert((item_index, symbol.clone()), next_item_index);
+        let states: Vec<BTreeSet<PlainItem>> = automaton
+            .items(&grammar)
+            .map(|items| {
+                let plain = items.iter().flat_map(|item| {
+                    let lookaheads = grammar.lookaheads(item);
+                    lookaheads.map(|symbol| (item.rule, item.dot, symbol.get_value()))
+                });
+                plain.collect()
+            })
+            .collect();
+        let mut targets: Vec<BTreeMap<String, usize>> = vec![BTreeMap::new(); states.len()];
+        for (from, symbol, to) in automaton.transitions(&grammar) {
+            targets[from].insert(format!("{symbol:?}"), to);
         }
-    }
-}
 
-/// Builds canonical collection of LR(1) item sets and transition graph.
-pub(crate) fn canonical_items(grammar: &ClrGrammar) -> (VecItemSet, GoTo) {
-    // Augmented grammar
-    let first_items = [Arc::new(ClrItem::new(
-        grammar.rules.len() - 1,
-        0,
-        grammar.rules.iter().last().unwrap().clone(),
-        get_last_symbol(),
-    ))];
-
-    let (first_items, list_of_next_symbols) = closure(grammar, first_items.iter().cloned());
-
-    let mut canonical_items: VecItemSet = Vec::from([first_items.clone()]);
-    let mut canonical_index: FxHashMap<ItemSetKey, usize> =
-        FxHashMap::from_iter([(item_set_key(&first_items), 0usize)]);
-    let mut next_symbols_by_index = vec![list_of_next_symbols];
-    let mut transitions: GoTo = FxHashMap::default();
-
-    find_canonical_items(
-        grammar,
-        &mut canonical_items,
-        &mut canonical_index,
-        &mut next_symbols_by_index,
-        &mut transitions,
-    );
-
-    (canonical_items, transitions)
-}
-
-/// Computes FIRST sets used during CLR closure expansion.
-pub(crate) fn first_set(rules: &[Arc<Rule>], nullable: &FxHashSet<Arc<Symbol>>) -> First {
-    let mut first: First = FxHashMap::default();
-    for rule in rules {
-        first.entry(rule.origin.clone()).or_default();
-        for terminal in rule.expansion.iter().filter(|sym| sym.is_terminal()) {
-            first
-                .entry(terminal.clone())
-                .or_default()
-                .insert(terminal.clone());
-        }
-    }
-
-    let mut added = true;
-    while added {
-        added = false;
-        for rule in rules {
-            for symbol in &rule.expansion {
-                // Collected first because `symbol` and the origin may be the same key.
-                let symbols: Vec<Arc<Symbol>> =
-                    first.get(symbol).into_iter().flatten().cloned().collect();
-                let origin = first.entry(rule.origin.clone()).or_default();
-                let known = origin.len();
-                origin.extend(symbols);
-                added |= origin.len() > known;
-                if !nullable.contains(symbol) {
-                    break;
+        let start = BTreeSet::from([(rules.len() - 1, 0, get_last_symbol().get_value())]);
+        assert_eq!(
+            states[0],
+            plain_closure(&rules, &mapped, start),
+            "{grammar_text}"
+        );
+        for (state, items) in states.iter().enumerate() {
+            let mut moved: BTreeMap<String, BTreeSet<PlainItem>> = BTreeMap::new();
+            for (rule, dot, lookahead) in items {
+                if let Some(symbol) = rules[*rule].expansion.get(*dot) {
+                    let items = moved.entry(format!("{symbol:?}")).or_default();
+                    items.insert((*rule, dot + 1, lookahead.clone()));
                 }
             }
+            assert!(moved.keys().eq(targets[state].keys()), "{grammar_text}");
+            for (symbol, kernel) in moved {
+                let expected = plain_closure(&rules, &mapped, kernel);
+                assert_eq!(states[targets[state][&symbol]], expected, "{grammar_text}");
+            }
         }
+        let distinct: BTreeSet<_> = states.iter().collect();
+        assert_eq!(distinct.len(), states.len(), "{grammar_text}");
     }
-    first
-}
 
-// ---------------- CLR Debug ---------------- //
-#[cfg(feature = "debug")]
-#[inline]
-/// Prints FIRST sets for debug tracing.
-fn debug_first_set(first: &First) {
-    println!("First Set");
-    println!("=========");
-    for (k, v) in first.iter() {
-        println!(
-            "\t{:?} => {:?}",
-            k.as_ref().as_str(),
-            v.iter()
-                .map(|x| { x.as_ref().as_str().to_string() })
-                .collect::<Vec<String>>()
-        );
+    #[test]
+    fn states_match_the_definition() {
+        assert_is_canonical("start: l \"=\" r | r\nl: \"*\" r | \"i\"\nr: l");
+        assert_is_canonical("start: \"a\" x y z \"b\"\nx: \"c\"?\ny: x \"d\"?\nz: y x");
+        assert_is_canonical("start: x start x | \"a\"\nx: \"b\"?");
+        // A rule that can never finish has no lookaheads, and so no items.
+        assert_is_canonical("start: \"a\" | x \"b\"\nx: \"c\" x");
+        assert_is_canonical("start: \"a\" | y x\nx: x \"c\"\ny: \"d\"");
     }
-    println!();
-}
 
-/// Prints canonical items and transitions for debug tracing.
-#[cfg(feature = "debug")]
-#[inline]
-fn debug_canonical_and_transtion_sets(canonical_items: &VecItemSet, transitions: &GoTo) {
-    println!("Canonical Items:");
-    println!("================");
-    for (index, items) in canonical_items.iter().enumerate() {
-        println!("I-{}:", index);
-        for item in items.iter() {
-            println!("\t{}", item);
-        }
-    }
-    println!();
-
-    println!("Transitions:");
-    println!("============");
-
-    let mut trans = transitions
-        .iter()
-        .map(|((k1, k2), v)| (k1, k2, v))
-        .collect::<Vec<_>>();
-    trans.sort_by(|a, b| a.0.cmp(b.0));
-
-    for (index, sym, transition) in trans.iter() {
-        println!(
-            "\t(I-{:<2}, {}): I-{}",
-            index,
-            sym.as_ref().as_str(),
-            transition
-        );
+    /// Sets of more than 64 terminals take several words.
+    #[test]
+    fn many_terminals_work() {
+        let strings: Vec<String> = (0..150).map(|i| format!("\"t{i}\"")).collect();
+        let grammar = format!("start: x x\nx: y? ({})\ny: \"y\"", strings.join(" | "));
+        assert_is_canonical(&grammar);
     }
 }
-// ----------------------------------------------- //
