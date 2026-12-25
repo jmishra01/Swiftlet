@@ -1,8 +1,10 @@
 use crate::ast::Ast;
 use crate::grammar::Rule;
+#[cfg(any(test, feature = "debug"))]
 use std::sync::Arc;
 
 /// Returns `(origin, before_dot, after_dot)` for visualizing parser item state.
+#[cfg(any(test, feature = "debug"))]
 pub fn dot_state(rule: &Arc<Rule>, dot: usize) -> (String, String, String) {
     let origin = rule.origin.as_ref().as_str().to_string();
 
