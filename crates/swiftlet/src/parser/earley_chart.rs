@@ -820,6 +820,11 @@ impl<'g> Chart<'g> {
         self.more.len() > 0
     }
 
+    /// Returns whether most derivations are further ones of items that already had one.
+    pub(crate) fn is_crowded(&self) -> bool {
+        self.more.len() > 256 + 2 * self.items.len()
+    }
+
     /// Returns all derivations of `item`.
     pub(crate) fn derivations(&self, item: u32) -> impl Iterator<Item = &Backpointer> + '_ {
         std::iter::successors(Some(self.first_choice(item)), |choice| {

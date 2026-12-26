@@ -388,8 +388,9 @@ When all three algorithms accept a text, they build the same tree. Two things ar
 
 -   With `Ambiguity::Explicit`, it still returns every tree.
 -   It is fast as long as precedence settles all ambiguities that a text runs into. If others
-    remain, or if the grammar has rule priorities, it compares all trees, which is slow for
-    long expressions.
+    remain, it compares all trees, which is slow for long expressions. If the grammar also has
+    rule priorities, the same happens if another terminal matches a token at least as well as
+    the one that is used.
 
 ### Unary minus
 

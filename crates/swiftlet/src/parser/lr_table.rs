@@ -71,7 +71,7 @@ enum Only {
 }
 
 /// The terminals to look for in a state, in matching order.
-struct Expected {
+pub(crate) struct Expected {
     terminals: Vec<(usize, Arc<TerminalDef>)>,
     /// One row for each byte that the text can continue with, and one for the end of the text.
     /// The bits of a row tell which terminals can match there.
@@ -118,15 +118,28 @@ impl Expected {
         }
     }
 
-    /// Returns whether any terminal can match where the text continues with `byte`.
-    fn has(&self, byte: Option<u8>) -> bool {
+    /// Returns whether any terminal can match where the text continues with `byte`, or at the end of
+    /// the text if it is `None`.
+    pub(crate) fn has(&self, byte: Option<u8>) -> bool {
         let words = self.terminals.len().div_ceil(64);
         let row = byte.map_or(Self::ROWS - 1, usize::from) * words;
         self.rows[row..row + words].iter().any(|bits| *bits != 0)
     }
 
+    /// Returns the terminal that starts with `byte` if there is just one.
+    pub(crate) fn only(&self, byte: u8) -> Option<OnlyTerminal<'_>> {
+        match self.only[usize::from(byte)] {
+            Only::None => None,
+            Only::Byte(id) => Some(OnlyTerminal::Byte(id as usize)),
+            Only::Other(index) => {
+                let (id, def) = &self.terminals[index as usize];
+                Some(OnlyTerminal::Other(*id, def))
+            }
+        }
+    }
+
     /// Returns the terminals that may match at the positions of `ahead`.
-    fn matching<'a, 'b>(
+    pub(crate) fn matching<'a, 'b>(
         &'a self,
         ahead: LookAhead<'b>,
     ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> + use<'a, 'b> {
@@ -199,7 +212,7 @@ impl LrTable {
             .enumerate()
             .filter_map(|(id, symbol)| Some((id, lexer.get_terminal_def(symbol)?)))
             .collect();
-        in_order.sort_by_key(|(_, def)| (Reverse(def.priority), def.tie_break()));
+        in_order.sort_by_key(|(_, def)| matching_order(def));
 
         // Leaves out the end of the text, which is not a token.
         let mut tokens = vec![0; grammar.words];
@@ -361,29 +374,38 @@ impl LrTable {
         self.expected_in[state]
     }
 
+    /// Returns the terminals to look for in `state`.
+    pub(crate) fn expected_in(&self, state: usize) -> &Expected {
+        &self.expected[self.expected_in[state]]
+    }
+
+    /// Returns all terminals that can be tokens, as if a state expected every one of them.
+    pub(crate) fn expect_all(&self, lexer: &LexerConf) -> Expected {
+        let mut terminals: Vec<(usize, Arc<TerminalDef>)> = self
+            .terminals
+            .iter()
+            .enumerate()
+            .filter_map(|(id, symbol)| Some((id, lexer.get_terminal_def(symbol)?.clone())))
+            .collect();
+        terminals.sort_by_key(|(_, def)| matching_order(def));
+        Expected::new(terminals)
+    }
+
     /// Returns the terminals to look for in `state`, in matching order. There are none if the
     /// state only waits for a rule that can never be completed.
     pub(crate) fn expected(&self, state: usize) -> &[(usize, Arc<TerminalDef>)] {
-        &self.expected[self.expected_in[state]].terminals
+        &self.expected_in(state).terminals
     }
 
     /// Returns whether a terminal expected in `state` can start with `byte`, or match at the end of
     /// the text if it is `None`.
     pub(crate) fn expects(&self, state: usize, byte: Option<u8>) -> bool {
-        self.expected[self.expected_in[state]].has(byte)
+        self.expected_in(state).has(byte)
     }
 
     /// Returns the terminal expected in `state` that starts with `byte` if there is just one.
     pub(crate) fn only_expected(&self, state: usize, byte: u8) -> Option<OnlyTerminal<'_>> {
-        let expected = &self.expected[self.expected_in[state]];
-        match expected.only[usize::from(byte)] {
-            Only::None => None,
-            Only::Byte(id) => Some(OnlyTerminal::Byte(id as usize)),
-            Only::Other(index) => {
-                let (id, def) = &expected.terminals[index as usize];
-                Some(OnlyTerminal::Other(*id, def))
-            }
-        }
+        self.expected_in(state).only(byte)
     }
 
     /// Like `expected`, but leaves out terminals that cannot match what comes next.
@@ -392,7 +414,7 @@ impl LrTable {
         state: usize,
         ahead: LookAhead<'b>,
     ) -> impl Iterator<Item = &'a (usize, Arc<TerminalDef>)> + use<'a, 'b> {
-        self.expected[self.expected_in[state]].matching(ahead)
+        self.expected_in(state).matching(ahead)
     }
 
     /// Returns all terminals, in the order of their numbers.
@@ -419,6 +441,11 @@ impl LrTable {
             .min_by_key(|(state, terminal, _)| (*state, terminal.as_str()))
             .map(|(_, terminal, actions)| (terminal, actions))
     }
+}
+
+/// Sorts terminals by priority, then literals before patterns, then definition order.
+fn matching_order(def: &TerminalDef) -> (Reverse<isize>, (bool, bool, usize)) {
+    (Reverse(def.priority), def.tie_break())
 }
 
 /// Numbers the non-terminals that `rules` define, and returns the number for each rule as well.
