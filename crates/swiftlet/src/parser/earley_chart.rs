@@ -502,6 +502,10 @@ pub(crate) struct Chart<'g> {
     run_count: usize,
     /// Whether to leave out items that cannot advance.
     skips_dead: bool,
+    /// Whether Leo transitions are allowed, see `complete`.
+    allows_leo: bool,
+    /// Whether an item was added with a Leo transition.
+    used_leo: bool,
     /// Whether to also leave out completed rules that nothing can follow. Set from the first
     /// `CROWDED` column on.
     checks_follow: bool,
@@ -533,6 +537,9 @@ impl<'g> Chart<'g> {
             runs: Vec::new(),
             run_count: 0,
             skips_dead,
+            // The debug output is about the plain algorithm.
+            allows_leo: resolve || skips_dead,
+            used_leo: false,
             checks_follow: false,
             live: vec![u64::MAX; rules.words()],
             first_added: 0,
@@ -758,6 +765,21 @@ impl<'g> Chart<'g> {
         self.items[item].entry >= self.first_entry
     }
 
+    /// Makes the chart find all derivations, even if there are several.
+    pub(crate) fn without_leo(mut self) -> Self {
+        self.allows_leo = self.resolve;
+        self
+    }
+
+    /// Returns whether derivations that matter may be missing, since a Leo transition was used
+    /// before an item with several derivations was found.
+    ///
+    /// This finds every text with several trees. If an item that was skipped has another
+    /// derivation, that one leads to the topmost item of the same chain, which then has several.
+    pub(crate) fn may_miss_derivations(&self) -> bool {
+        !self.resolve && self.used_leo && self.has_choices()
+    }
+
     /// Returns whether any item has several derivations.
     pub(crate) fn has_choices(&self) -> bool {
         self.more.len() > 0
@@ -806,16 +828,19 @@ impl<'g> Chart<'g> {
         let is_empty = self.starts_here(completer);
 
         // When a deterministic right-recursive chain exists, jump straight to its topmost item
-        // instead of walking through all completions. This would lose derivations in explicit
-        // mode, and needs the columns of the chain to be finished.
+        // instead of walking through all completions. This needs the columns of the chain to be
+        // finished. It would lose derivations if several are kept, but only matters once there
+        // are any: see `may_miss_derivations`.
         if use_leo
-            && self.resolve
+            && self.allows_leo
+            && (self.resolve || !self.has_choices())
             && !is_empty
             && let Some(leo) = self.find_leo(entry)
         {
             if !self.is_live(leo.top_place) {
                 return;
             }
+            self.used_leo = true;
             self.insert(Item {
                 place: leo.top_place,
                 entry: leo.top_entry,

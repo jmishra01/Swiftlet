@@ -136,8 +136,8 @@ impl<'g> Steps<'g> {
     fn derivation(&self, ranks: &[u32], backpointer: &Backpointer) -> (u32, Option<Step>) {
         let list = |item: u32| self.items[ranks[item as usize] as usize - 1];
         match *backpointer {
-            // Leo items only exist when a single derivation is kept, and finished items have just
-            // the best one.
+            // Leo items only exist if no item has several derivations, and finished items have
+            // just the best one.
             Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => (EMPTY, None),
             Backpointer::Scan { parent, token } => (list(parent), Some(Step::Shift(token))),
             Backpointer::Complete { parent, completer } => match (list(parent), list(completer)) {
