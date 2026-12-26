@@ -2,7 +2,7 @@
 //! by position, so that completing an item needs no search.
 
 use crate::grammar::Rule;
-use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token};
+use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token, Tokenizer};
 #[cfg(any(feature = "debug", test))]
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
@@ -23,8 +23,8 @@ const LONG: u32 = 16;
 
 /// If more items than this were advanced in one column, the chart starts to leave out completed
 /// rules that nothing can follow. Working out which ones takes longer than parsing a short text,
-/// and is only worth it if every column completes many rules. The texts in unit tests are too short
-/// for that.
+/// and is only worth it if every column completes many rules. The same goes for looking past the
+/// next token, see `Chart::leads_nowhere`. The texts in unit tests are too short for that.
 const CROWDED: usize = if cfg!(test) { 0 } else { 32 };
 
 /// What comes after the dot of an item.
@@ -509,8 +509,17 @@ pub(crate) struct Chart<'g> {
     /// Whether to also leave out completed rules that nothing can follow. Set from the first
     /// `CROWDED` column on.
     checks_follow: bool,
+    /// Whether to look past the next token as well, see `leads_nowhere`.
+    looks_past: bool,
+    /// Number of `CROWDED` columns to wait for before looking past the next token again, and how
+    /// many it was the last time.
+    pause: u32,
+    last_pause: u32,
     /// The live places of the last column, as bits.
     live: Vec<u64>,
+    /// Whether an item at each of these places leads nowhere in the last column, see
+    /// `is_dead_end`.
+    dead_ends: Vec<(u32, bool)>,
     /// End of the items that the last column was started with.
     first_added: u32,
     /// Buffer for `find_leo`.
@@ -541,7 +550,11 @@ impl<'g> Chart<'g> {
             allows_leo: resolve || skips_dead,
             used_leo: false,
             checks_follow: false,
+            looks_past: false,
+            pause: 0,
+            last_pause: 0,
             live: vec![u64::MAX; rules.words()],
+            dead_ends: Vec::new(),
             first_added: 0,
             leo_path: Vec::new(),
         };
@@ -558,6 +571,7 @@ impl<'g> Chart<'g> {
     /// items that can advance over what comes next are added to it.
     pub(crate) fn look_ahead(&mut self, ahead: LookAhead) {
         self.first_added = self.end();
+        self.dead_ends.clear();
         if self.skips_dead {
             let rules = self.rules;
             self.live.fill(0);
@@ -598,6 +612,7 @@ impl<'g> Chart<'g> {
             }
         }
         self.skips_dead = false;
+        self.looks_past = false;
     }
 
     /// Returns whether the last column may lack items that cannot advance.
@@ -611,10 +626,30 @@ impl<'g> Chart<'g> {
         self.first_entry = to_id(self.entries.len());
         clear(&mut self.index);
         clear(&mut self.blocks);
-        self.checks_follow |= self.advanced.len() > CROWDED;
+        if self.advanced.len() > CROWDED {
+            if self.checks_follow && !self.resolve {
+                self.update_looks_past();
+            }
+            self.checks_follow = true;
+        }
         self.advanced.clear();
         self.last_more.clear();
         self.live.fill(u64::MAX);
+    }
+
+    /// Decides whether to look past the next token, after a column that got long although it
+    /// checked what can follow. Doing so takes time, so if it does not help either, this waits
+    /// longer each time before trying again.
+    fn update_looks_past(&mut self) {
+        // Unit tests try it in every column.
+        if !self.looks_past || cfg!(test) {
+            self.looks_past = self.pause == 0;
+            self.pause = self.pause.saturating_sub(1);
+        } else {
+            self.looks_past = false;
+            self.last_pause = self.last_pause.saturating_mul(2).saturating_add(1);
+            self.pause = self.last_pause;
+        }
     }
 
     /// Returns the first item of the last column.
@@ -821,9 +856,69 @@ impl<'g> Chart<'g> {
         self.items[item].backpointer = *self.derivation(item, choice);
     }
 
+    /// Returns whether the topmost item of a Leo transition cannot be part of a tree. May miss
+    /// that.
+    ///
+    /// In a list whose separator can also follow the whole list, every element could end all lists
+    /// that are open. What comes after the separator often tells that it goes on instead.
+    #[inline(never)]
+    fn leads_nowhere(&mut self, leo: LeoItem, tokenizer: &Tokenizer) -> bool {
+        match self.rules.step(leo.top_place) {
+            // Several items wait for the whole chain, or it ends in the middle of a rule.
+            Step::Complete => self.is_completion_dead_end(leo.top_entry, tokenizer),
+            _ => self.is_dead_end(leo.top_place, tokenizer),
+        }
+    }
+
+    /// Returns whether completing the non-terminal of `entry` in the last column cannot lead to a
+    /// tree. May miss that.
+    fn is_completion_dead_end(&mut self, entry: u32, tokenizer: &Tokenizer) -> bool {
+        let waiting = self.entries[entry].waiting;
+        // Nothing waits for the root, whose completion ends the parse.
+        if waiting.first == NONE || entry >= self.first_entry {
+            return false;
+        }
+        let mut parent = waiting.first;
+        for _ in 0..SMALL {
+            let place = self.items[parent].place + 1;
+            if !self.is_dead_end(place, tokenizer) {
+                return false;
+            }
+            parent = waiting.after(&self.items, parent);
+            if parent == NONE {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Returns whether an item at `place` in the last column cannot be part of a tree, given the
+    /// next token and what the text goes on with after it. May miss that.
+    fn is_dead_end(&mut self, place: u32, tokenizer: &Tokenizer) -> bool {
+        if !self.is_live(place) {
+            return true;
+        }
+        let Step::Terminal(id) = self.rules.step(place) else {
+            return false;
+        };
+        let known = self.dead_ends.iter().find(|(other, _)| *other == place);
+        if let Some((_, is_dead_end)) = known {
+            return *is_dead_end;
+        }
+        let (rules, next) = (self.rules, place + 1);
+        let is_dead_end = rules.terminal(id).1.as_ref().is_some_and(|terminal| {
+            let bits = tokenizer.look_past(terminal, |ahead| {
+                ahead.union_next_bytes(|byte| rules.live.get(rules, byte, true)[next as usize / 64])
+            });
+            bits.unwrap_or(0) & (1 << (next % 64)) == 0
+        });
+        self.dead_ends.push((place, is_dead_end));
+        is_dead_end
+    }
+
     /// Completion: advances all items that wait for the non-terminal completed by `completer`,
     /// an item of the last column.
-    pub(crate) fn complete(&mut self, completer: u32, use_leo: bool) {
+    pub(crate) fn complete(&mut self, completer: u32, use_leo: bool, tokenizer: &Tokenizer) {
         let entry = self.items[completer].entry;
         let is_empty = self.starts_here(completer);
 
@@ -831,23 +926,32 @@ impl<'g> Chart<'g> {
         // instead of walking through all completions. This needs the columns of the chain to be
         // finished. It would lose derivations if several are kept, but only matters once there
         // are any: see `may_miss_derivations`.
+        let has_leo = self.allows_leo && (self.resolve || !self.has_choices());
         if use_leo
-            && self.allows_leo
-            && (self.resolve || !self.has_choices())
+            && (has_leo || self.looks_past)
             && !is_empty
             && let Some(leo) = self.find_leo(entry)
         {
             if !self.is_live(leo.top_place) {
                 return;
             }
-            self.used_leo = true;
-            self.insert(Item {
-                place: leo.top_place,
-                entry: leo.top_entry,
-                next: NONE,
-                backpointer: Backpointer::Leo { entry, completer },
-            });
-            return;
+            // No tree needs the skipped items if the topmost one is in none. They only lead to
+            // each other and to that one, which is added since its token may be the best one here
+            // even if nothing can follow it. So all others are still found in the same order.
+            if has_leo || self.leads_nowhere(leo, tokenizer) {
+                if has_leo {
+                    self.used_leo = true;
+                } else {
+                    self.last_pause = 0;
+                }
+                self.insert(Item {
+                    place: leo.top_place,
+                    entry: leo.top_entry,
+                    next: NONE,
+                    backpointer: Backpointer::Leo { entry, completer },
+                });
+                return;
+            }
         }
 
         if is_empty {
