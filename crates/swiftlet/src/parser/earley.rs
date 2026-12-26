@@ -1816,7 +1816,8 @@ mod tests {
             assert_eq!(outcome(&parser, text), outcome(&plain, text), "{text}");
         }
         let long = format!("if a{} then b", " + x * 2".repeat(5000));
-        assert!(!outcome(&parser, &long).starts_with("error"));
+        // The tree is too deep to print.
+        assert!(parser.parse(&mut frontend.tokenizer(&long)).is_ok());
     }
 
     /// A text with an error needs no more than one derivation of each item.
