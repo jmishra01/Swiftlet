@@ -15,6 +15,12 @@ const NONE: u32 = u32::MAX;
 /// Most columns are so small that searching them is faster than filling a hash table.
 const SMALL: usize = 8;
 
+/// Marks an entry whose rules were added to its column.
+const PREDICTED: u32 = NONE - 1;
+
+/// Waiting lists that are longer than this are split into `Run`s.
+const LONG: u32 = 16;
+
 /// What comes after the dot of an item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Step {
@@ -351,9 +357,27 @@ struct Entry {
     /// Completed items that matched nothing in this column. Items that start waiting for one
     /// later still have to be advanced over it.
     empty: List,
-    /// Whether its rules were added already, which is only needed once per column.
-    predicted: bool,
+    /// `NONE` until its rules are added, which is only needed once per column, and `PREDICTED`
+    /// from then on. If `waiting` is split, this is the index of its runs in `Chart::runs`.
+    runs: u32,
     leo: Leo,
+}
+
+/// Up to 64 items at the same place, whose entries have numbers next to each other: the place,
+/// `entry / 64`, and a bit for each item.
+type Block = ((u32, u32), u64);
+
+/// Returns the block that contains just one item.
+fn block_of(place: u32, entry: u32) -> Block {
+    ((place, entry / 64), 1 << (entry % 64))
+}
+
+/// Successive items of a waiting list that are in one block after they are advanced. So it takes
+/// one look at the last column to find that it has all of them.
+#[derive(Clone, Copy)]
+struct Run {
+    items: List,
+    block: Block,
 }
 
 /// A memoized Leo transition.
@@ -377,6 +401,15 @@ struct LeoItem {
     penult: u32,
 }
 
+fn clear<T>(table: &mut FxHashMap<(u32, u32), T>) {
+    // Clearing takes time for the whole capacity, which one large column can blow up.
+    if table.capacity() > 16 * table.len().max(SMALL) {
+        *table = FxHashMap::default();
+    } else {
+        table.clear();
+    }
+}
+
 /// All items found so far. Columns are filled one after the other, so each one is a range of
 /// `items` and of `entries`, and only the last one can grow.
 pub(crate) struct Chart<'g> {
@@ -398,8 +431,15 @@ pub(crate) struct Chart<'g> {
     /// Items of the last column by place and entry, without the predicted ones. Those cannot be
     /// found twice, since the rules of a non-terminal are only added once per column.
     advanced: Vec<((u32, u32), u32)>,
-    /// The same as `advanced`, if that has more than `SMALL` items.
+    /// The same as `advanced`, if that has more than `SMALL` items and further derivations are
+    /// kept.
     index: FxHashMap<(u32, u32), u32>,
+    /// The same as `advanced`, if that has more than `SMALL` items and one derivation is enough.
+    blocks: FxHashMap<(u32, u32), u64>,
+    /// The runs of each long waiting list that was needed several times.
+    runs: Vec<Box<[Run]>>,
+    /// Number of runs in `runs`.
+    run_count: usize,
     /// Whether to leave out items that cannot advance.
     skips_dead: bool,
     /// The places where items of the last column can advance, as bits.
@@ -426,6 +466,9 @@ impl<'g> Chart<'g> {
             latest: vec![NONE; rules.starts.len()],
             advanced: Vec::new(),
             index: FxHashMap::default(),
+            blocks: FxHashMap::default(),
+            runs: Vec::new(),
+            run_count: 0,
             skips_dead,
             live: vec![u64::MAX; rules.words()],
             first_added: 0,
@@ -491,12 +534,8 @@ impl<'g> Chart<'g> {
     pub(crate) fn start_column(&mut self) {
         self.first_item = to_id(self.items.len());
         self.first_entry = to_id(self.entries.len());
-        // Clearing takes time for the whole capacity, which one large column can blow up.
-        if self.index.capacity() > 16 * self.index.len().max(SMALL) {
-            self.index = FxHashMap::default();
-        } else {
-            self.index.clear();
-        }
+        clear(&mut self.index);
+        clear(&mut self.blocks);
         self.advanced.clear();
         self.live.fill(u64::MAX);
     }
@@ -518,6 +557,7 @@ impl<'g> Chart<'g> {
             + self.tokens.len() * size_of::<Token>()
             + self.more.len() * 2 * size_of::<(u32, Vec<Backpointer>)>()
             + self.more_count * size_of::<Backpointer>()
+            + self.run_count * size_of::<Run>()
     }
 
     /// Returns the items of the last column.
@@ -536,7 +576,7 @@ impl<'g> Chart<'g> {
             non_terminal,
             waiting: List::EMPTY,
             empty: List::EMPTY,
-            predicted: false,
+            runs: NONE,
             leo: Leo::Unknown,
         });
         self.latest[non_terminal as usize] = entry;
@@ -546,9 +586,10 @@ impl<'g> Chart<'g> {
     /// Prediction: adds the rules of the non-terminal of `entry` to the last column, once.
     pub(crate) fn predict(&mut self, entry: u32) {
         let known = &mut self.entries[entry];
-        if std::mem::replace(&mut known.predicted, true) {
+        if known.runs != NONE {
             return;
         }
+        known.runs = PREDICTED;
         let rules = self.rules;
         for &place in &rules.starts[known.non_terminal as usize] {
             if !self.is_live(place) {
@@ -581,24 +622,38 @@ impl<'g> Chart<'g> {
     /// is kept as well.
     pub(crate) fn insert(&mut self, item: Item) {
         let key = (item.place, item.entry);
-        let existing = if self.advanced.len() > SMALL {
-            self.index.get(&key).copied()
-        } else {
+        if self.advanced.len() <= SMALL {
             let known = self.advanced.iter().find(|(other, _)| *other == key);
-            known.map(|(_, id)| *id)
-        };
-        if let Some(existing) = existing {
-            if !self.resolve {
-                self.add_derivation(existing, item.backpointer);
+            if let Some(&(_, existing)) = known {
+                if !self.resolve {
+                    self.add_derivation(existing, item.backpointer);
+                }
+                return;
             }
+        } else if self.resolve {
+            let (block, bit) = block_of(item.place, item.entry);
+            let known = self.blocks.entry(block).or_default();
+            if *known & bit != 0 {
+                return;
+            }
+            *known |= bit;
+        } else if let Some(&existing) = self.index.get(&key) {
+            self.add_derivation(existing, item.backpointer);
             return;
         }
 
         let id = self.push(item);
         self.advanced.push((key, id));
         if self.advanced.len() == SMALL + 1 {
-            self.index.extend(self.advanced.iter().copied());
-        } else if self.advanced.len() > SMALL {
+            if self.resolve {
+                for ((place, entry), _) in &self.advanced {
+                    let (block, bit) = block_of(*place, *entry);
+                    *self.blocks.entry(block).or_default() |= bit;
+                }
+            } else {
+                self.index.extend(self.advanced.iter().copied());
+            }
+        } else if self.advanced.len() > SMALL && !self.resolve {
             self.index.insert(key, id);
         }
     }
@@ -673,13 +728,66 @@ impl<'g> Chart<'g> {
             let known = &mut self.entries[entry];
             known.empty.push(&mut self.items, completer);
         }
+        let known = &self.entries[entry];
         // This is a copy, so it does not include items that are added on the way.
-        let waiting = self.entries[entry].waiting;
-        let mut parent = waiting.first;
+        let (waiting, runs) = (known.waiting, known.runs);
+        if runs >= PREDICTED {
+            let count = self.advance_all(waiting, completer);
+            // The debug output is about the plain algorithm.
+            if count > LONG && self.resolve && self.skips_dead && !is_empty {
+                self.split(entry);
+            }
+            return;
+        }
+        // In ambiguous texts, most completions mainly lead to items that are known already.
+        for index in 0..self.runs[runs as usize].len() {
+            let Run { items, block } = self.runs[runs as usize][index];
+            let (key, bits) = block;
+            if self.is_live(key.0) && bits & !self.blocks.get(&key).copied().unwrap_or(0) != 0 {
+                self.advance_all(items, completer);
+            }
+        }
+    }
+
+    /// Advances all items of a list over the non-terminal that `completer` completed. Returns
+    /// their number.
+    fn advance_all(&mut self, list: List, completer: u32) -> u32 {
+        let mut count = 0;
+        let mut parent = list.first;
         while parent != NONE {
             self.advance_over(parent, completer);
+            parent = list.after(&self.items, parent);
+            count += 1;
+        }
+        count
+    }
+
+    /// Splits the items that wait for `entry`, which is in an earlier column, into runs.
+    fn split(&mut self, entry: u32) {
+        let waiting = self.entries[entry].waiting;
+        let mut runs: Vec<Run> = Vec::new();
+        let mut parent = waiting.first;
+        while parent != NONE {
+            let item = &self.items[parent];
+            let (key, bit) = block_of(item.place + 1, item.entry);
+            match runs.last_mut() {
+                Some(run) if run.block.0 == key => {
+                    run.block.1 |= bit;
+                    run.items.last = parent;
+                }
+                _ => runs.push(Run {
+                    items: List {
+                        first: parent,
+                        last: parent,
+                    },
+                    block: (key, bit),
+                }),
+            }
             parent = waiting.after(&self.items, parent);
         }
+        self.run_count += runs.len();
+        self.entries[entry].runs = to_id(self.runs.len());
+        self.runs.push(runs.into());
     }
 
     /// Advances `parent`, which waits for the non-terminal of `entry`, over completions that

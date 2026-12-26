@@ -1383,6 +1383,52 @@ mod tests {
         assert_same_outcomes(without_tables, |_, _| {});
     }
 
+    /// Only long texts have lists of waiting items that are split into runs.
+    #[test]
+    fn skipping_known_items_changes_no_result() {
+        const PARTS: [&str; 10] = [
+            "e", "e", "e", "x", "\"+\"", "\"*\"", "\"a\"", "\"a\"", "x?", "\"+\"?",
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let mut accepted = 0;
+        for _ in 0..150 {
+            let mut rule = |name: &str, first: &str| {
+                let choices = (0..1 + random(4)).map(|_| {
+                    let symbols = (0..1 + random(4)).map(|_| PARTS[random(PARTS.len())]);
+                    symbols.collect::<Vec<_>>().join(" ")
+                });
+                format!(
+                    "{name}: {first} | {}\n",
+                    choices.collect::<Vec<_>>().join(" | ")
+                )
+            };
+            let grammar = format!(
+                "start: e\n{}{}",
+                rule("e", "e \"+\" e | \"a\""),
+                rule("x", "e \"*\" e")
+            );
+            let frontend = load_grammar(&grammar).unwrap();
+            let plain = plain(&frontend, &Ambiguity::Resolve);
+            let parser = without_tables(&frontend, &Ambiguity::Resolve);
+            for length in [30, 60] {
+                let mut text = "a".to_string();
+                for _ in 0..length {
+                    text += ["+a", "+a", "*a", "a"][random(4)];
+                }
+                let expected = outcome(&plain, &text);
+                accepted += u32::from(!expected.starts_with("error"));
+                assert_eq!(outcome(&parser, &text), expected, "{text:?}\n{grammar}");
+            }
+        }
+        assert!(accepted > 50, "{accepted}");
+    }
+
     #[test]
     fn tables_change_no_result() {
         assert_same_outcomes(with_tables, |case, parser| {
