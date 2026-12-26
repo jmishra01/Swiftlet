@@ -139,12 +139,35 @@ impl<'m> Sequences<'m> {
         self.bytes += take(&mut other.bytes);
     }
 
+    /// Takes the place of `parts`, whose nodes are moved or copied to these sequences. They will
+    /// take up `bytes`.
+    fn replace(&mut self, parts: [&mut Self; 2], bytes: usize) -> Result<(), SwiftletError> {
+        let known = parts.iter().map(|part| part.bytes).sum::<usize>();
+        self.memory.add(bytes.saturating_sub(known))?;
+        let used = &self.memory.used;
+        used.set(used.get().saturating_sub(known.saturating_sub(bytes)));
+        parts.into_iter().for_each(|part| part.bytes = 0);
+        self.bytes = bytes;
+        Ok(())
+    }
+
     /// Returns every sequence of `heads` followed by every one of `tails`.
+    ///
+    /// Each part is moved to the last sequence that it is in, and copied for the others. So if
+    /// there is just one head or one tail, all nodes of the other part are only moved. A copy
+    /// includes everything below a node, which may be most of the tree.
     pub(crate) fn join(heads: Rc<Self>, mut tails: Self) -> Result<Self, SwiftletError> {
-        if let ([_], [tail]) = (heads.list.as_slice(), tails.list.as_mut_slice()) {
-            let mut heads = Self::owned(heads)?;
-            heads.list[0].append(tail);
-            heads.bytes += take(&mut tails.bytes);
+        if let [head] = heads.list.as_slice()
+            && head.is_empty()
+        {
+            return Ok(tails);
+        }
+        let mut heads = Self::owned(heads)?;
+        if let ([head], [tail]) = (heads.list.as_mut_slice(), tails.list.as_mut_slice()) {
+            head.append(tail);
+            // One list is left of the two, and `tails` gives back what it still counts.
+            heads.bytes += tails.bytes.saturating_sub(LIST);
+            tails.bytes = tails.bytes.min(LIST);
             return Ok(heads);
         }
         // This is where memory explodes, so it is counted before anything is copied.
@@ -153,16 +176,27 @@ impl<'m> Sequences<'m> {
         let nodes = |part: &Self, copies: usize| {
             (part.bytes.saturating_sub(LIST * part.len())).saturating_mul(copies)
         };
+        let bytes = LIST
+            .saturating_mul(count)
+            .saturating_add(nodes(&heads, right))
+            .saturating_add(nodes(&tails, left));
         let mut joined = Self::none(tails.memory);
-        joined.grow(
-            LIST.saturating_mul(count)
-                .saturating_add(nodes(&heads, right))
-                .saturating_add(nodes(&tails, left)),
-        )?;
+        joined.replace([&mut heads, &mut tails], bytes)?;
         joined.list.reserve_exact(count);
-        for head in &heads.list {
-            for tail in &tails.list {
-                let seq = head.iter().chain(tail).cloned().collect();
+        for (head_index, head) in heads.list.iter_mut().enumerate() {
+            for (tail_index, tail) in tails.list.iter_mut().enumerate() {
+                let mut seq = if tail_index + 1 == right {
+                    take(head)
+                } else {
+                    let mut seq = Vec::with_capacity(head.len() + tail.len());
+                    seq.extend_from_slice(head);
+                    seq
+                };
+                if head_index + 1 == left {
+                    seq.append(tail);
+                } else {
+                    seq.extend_from_slice(tail);
+                }
                 joined.list.push(seq);
             }
         }
@@ -178,6 +212,51 @@ impl Drop for Sequences<'_> {
         // limit stopped the parse.
         if self.memory.is_exceeded.get() {
             take(&mut self.list).into_iter().for_each(drop_all);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Returns `count` sequences of `length` nodes with different names.
+    fn sequences<'m>(memory: &'m Memory, name: &str, count: usize, length: usize) -> Sequences<'m> {
+        let node = |at: usize| Ast::Tree(format!("{name}{at}").as_str().into(), Vec::new());
+        let list = |seq: usize| (0..length).map(|at| node(seq * length + at)).collect();
+        let mut all = Sequences::none(memory);
+        all.list = (0..count).map(list).collect();
+        all.grow(count * (LIST + length * TREE)).unwrap();
+        all
+    }
+
+    #[test]
+    fn joining_keeps_the_order_and_counts_all_nodes() {
+        for (left, right) in (0..4).flat_map(|left| (0..4).map(move |right| (left, right))) {
+            for (head, tail, is_shared) in
+                [(0, 2, false), (2, 0, true), (1, 3, false), (3, 1, true)]
+            {
+                let memory = Memory::new(None);
+                let heads = Rc::new(sequences(&memory, "head", left, head));
+                let tails = sequences(&memory, "tail", right, tail);
+                let expected: Vec<Vec<Ast>> = heads
+                    .list
+                    .iter()
+                    .flat_map(|head| tails.list.iter().map(|tail| [&head[..], tail].concat()))
+                    .collect();
+                let other_use = is_shared.then(|| heads.clone());
+
+                let joined = Sequences::join(heads, tails).unwrap();
+                assert_eq!(joined.list, expected);
+                let bytes = left * right * (LIST + (head + tail) * TREE);
+                assert_eq!(joined.bytes, bytes);
+                if let Some(heads) = other_use {
+                    assert_eq!(heads.list, sequences(&memory, "head", left, head).list);
+                }
+                assert_eq!(memory.used.get(), bytes);
+                drop(joined);
+                assert_eq!(memory.used.get(), 0);
+            }
         }
     }
 }

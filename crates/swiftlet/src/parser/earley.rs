@@ -765,6 +765,10 @@ impl EarleyParser {
                 }
                 Some(self.root(self.build_sequence(chart, item)?))
             }
+            // There is only one tree, and this builds it without copying nodes.
+            Ambiguity::Explicit if !chart.has_choices() => {
+                Some(self.root(self.build_sequence(chart, item)?))
+            }
             Ambiguity::Explicit => {
                 let mut trees: Vec<Ast> = self
                     .build_all_sequence(chart, item)?
@@ -1548,6 +1552,22 @@ mod tests {
         }
         let counts = (with_columns, with_all_tokens, unknown);
         assert!(with_columns > 5000 && with_all_tokens > 500, "{counts:?}");
+    }
+
+    /// Every level of the list has two trees here. Copying them each time takes minutes.
+    #[test]
+    fn explicit_mode_copies_no_lists() {
+        for (list, length) in [(r#""a" "," list"#, 1000), (r#"list "," "a""#, 20_000)] {
+            let grammar = format!("start: list\nlist: {list} | \"a\" | one\none: \"a\"\n");
+            let frontend = load_grammar(&grammar).unwrap();
+            let parser = without_tables(&frontend, &Ambiguity::Explicit);
+            let mut tokenizer = frontend.tokenizer(&vec!["a"; length].join(","));
+            let Ok(Ast::Tree(name, trees)) = parser.parse(&mut tokenizer) else {
+                panic!("{grammar}");
+            };
+            assert_eq!((name.as_str(), trees.len()), ("_ambiguity", 2));
+            drop_all(trees);
+        }
     }
 
     #[test]
