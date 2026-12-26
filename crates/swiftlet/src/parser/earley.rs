@@ -268,7 +268,7 @@ impl EarleyParser {
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
     fn expand<'g>(chart: &Chart<'g>, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask<'g>>) {
         match backpointer {
-            // Leo items only exist when a single derivation is kept, and this is about just one.
+            // Leo items only exist if no item has several derivations, and this is about just one.
             Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {
                 tasks.push(BuildAllTask::Empty)
             }
@@ -315,7 +315,7 @@ impl EarleyParser {
     /// Returns the items that a derivation is made of.
     fn parts(backpointer: &Backpointer) -> [Option<u32>; 2] {
         match backpointer {
-            // Leo items only exist when a single derivation is kept, and this is about just one.
+            // Leo items only exist if no item has several derivations, and this is about just one.
             Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => [None, None],
             Backpointer::Scan { parent, .. } => [Some(*parent), None],
             Backpointer::Complete { parent, completer } => [Some(*parent), Some(*completer)],
@@ -614,6 +614,11 @@ impl EarleyParser {
         for _index in 0_usize.. {
             let from = chart.column_start();
             self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
+            if chart.may_miss_derivations() {
+                chart = self.new_chart().without_leo();
+                tokenizer.restart();
+                continue;
+            }
 
             #[cfg(feature = "debug")]
             if self.parser_config.debug {
@@ -1481,6 +1486,70 @@ mod tests {
             };
             let tree = parse(ParserConfig::default(), 30);
             assert_eq!(tree, parse(debug, 30), "{grammar}");
+        }
+    }
+
+    /// A comma can follow these lists, so all that are open may end after each element.
+    #[test]
+    fn lists_before_their_separator_take_linear_space() {
+        for (rule, end) in [
+            (r#""[" list "," "]""#, ",]"),
+            (r#""<" list "," value ">""#, "]"),
+        ] {
+            let grammar = format!(
+                "start: value\nvalue.2: \"a\" | \"[\" list \"]\" | {rule}\nlist: value \",\" list | value\n"
+            );
+            let frontend = load_grammar(&grammar).unwrap();
+            for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+                let text = |length: usize| format!("[{}{end}", vec!["a"; length].join(","));
+                let config = ParserConfig {
+                    ambiguity: ambiguity.clone(),
+                    max_memory: Some(10_000_000),
+                    ..ParserConfig::default()
+                };
+                let limited = EarleyParser::new(frontend.clone(), Arc::new(config));
+                assert!(limited.tables.set(None).is_ok());
+                let tree = outcome(&limited, &text(3000));
+                assert!(!tree.starts_with("error"), "{tree}\n{grammar}");
+
+                let plain = plain(&frontend, &ambiguity);
+                assert_eq!(outcome(&limited, &text(30)), outcome(&plain, &text(30)));
+            }
+        }
+    }
+
+    /// The parser skips levels of the list until it finds a second tree, wherever that is.
+    #[test]
+    fn a_late_second_tree_is_found() {
+        let grammar = r#"
+            start: list
+            list: item "," list | item
+            ?item: "a" | "b" | one | empty "c"
+            one.2: "b" | "c"
+            empty: "x"?
+        "#;
+        let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+        for text in [
+            "a,a,a,b",
+            "b,a,a,a",
+            "a,a,b,a,a,c",
+            "c",
+            "a,a,a,a",
+            "a,b,b,",
+            "a,a,c,,a",
+        ] {
+            for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+                let parser = without_tables(&frontend, &ambiguity);
+                let tree = outcome(&parser, text);
+                assert_eq!(tree, outcome(&plain(&frontend, &ambiguity), text), "{text}");
+                let has_several = text.contains(['b', 'c']) && !tree.starts_with("error");
+                let is_explicit = matches!(ambiguity, Ambiguity::Explicit);
+                assert_eq!(
+                    tree.contains("_ambiguity"),
+                    has_several && is_explicit,
+                    "{text}"
+                );
+            }
         }
     }
 

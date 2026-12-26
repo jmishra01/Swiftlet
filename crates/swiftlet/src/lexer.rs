@@ -827,6 +827,12 @@ impl Tokenizer {
         &self.text
     }
 
+    /// Goes back to the start of the text.
+    pub(crate) fn restart(&mut self) {
+        self.commit_position(0, 0);
+        self.empty_matches = 0;
+    }
+
     /// Advances the cursor to `(next_start, next_line)` and invalidates the skip cache.
     pub(crate) fn commit_position(&mut self, next_start: usize, next_line: usize) {
         self.empty_matches = if next_start == self.start {
