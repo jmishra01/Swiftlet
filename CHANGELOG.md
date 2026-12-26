@@ -26,6 +26,9 @@ This release stores tokens directly in the tree, which makes parsing faster and 
 - The first grammar that a program loads takes about 1.3 ms instead of 9 ms, with every algorithm, because Swiftlet reads grammars with a CLR parser of its own.
 - Python: threads that share a `Swiftlet` object parse at the same time instead of waiting for each other. With four threads, the parsing itself takes about 60% less time with CLR and LALR, and about 30% less with Earley. Creating the Python tree still needs the GIL, so the total gain is smaller.
 
+### Fixed
+- Earley no longer takes exponential time for some grammars with rule priorities, `%left` or `%right` in which rules can lead back to themselves without matching any text. With `ambiguity` set to resolve, a grammar with five rules took 3 s for an empty text, and another one did not finish a text with four characters. In Rust, they now take less than 0.1 ms and about 1 ms. `max_memory` did not stop such a parse. The trees are the same.
+
 ### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24
 
 Changes in `v0.7.2..v0.8.0`

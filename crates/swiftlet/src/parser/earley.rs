@@ -42,10 +42,10 @@ impl Candidate<'_> {
 }
 
 /// `EarleyParser::prefer_derivations` numbers items in the order in which it finishes them,
-/// starting with 1. These mark items that were not looked at yet, and those that are being
-/// evaluated.
+/// starting with 1. These mark items that can be evaluated, and those that cannot be used for now:
+/// they are being evaluated, or have no result as long as others are.
 const UNRANKED: u32 = 0;
-const ACTIVE: u32 = u32::MAX;
+const BLOCKED: u32 = u32::MAX;
 
 /// One step of building the tree of a single derivation, from left to right.
 enum BuildTask {
@@ -870,15 +870,27 @@ impl EarleyParser {
     ///
     /// Otherwise the best derivation has the highest sum of rule priorities, and on a tie the
     /// first one found stays. Derivations that contain themselves are skipped.
+    ///
+    /// So an item has no result if each of its derivations leads back to an item that is being
+    /// evaluated. Trying it again only helps once one of those has a result. Until then it would
+    /// fail in the same way, without finishing any other item, so skipping it changes nothing.
+    /// Without that, the number of attempts can grow exponentially with the number of cycles.
+    ///
+    /// With it, an item can only be tried again after another one on a cycle with it got a result.
+    /// Those start and end at the same positions in the text, so there is at most one for each
+    /// place in the grammar.
     fn prefer_derivations(&self, chart: &mut Chart, root: u32) -> Result<(), SwiftletError> {
         /// An item being evaluated: the derivation to look at next, and the best one so far.
         struct Frame {
             item: u32,
             next: Option<Choice>,
             best: Option<(usize, Choice)>,
+            /// How many items were in `failed` before this one.
+            failed: u32,
         }
-        let frame = |chart: &Chart, item| Frame {
+        let frame = |chart: &Chart, item, failed: &[u32]| Frame {
             item,
+            failed: to_id(failed.len()),
             next: Some(chart.first_choice(item)),
             best: None,
         };
@@ -893,14 +905,16 @@ impl EarleyParser {
         let mut ranks = vec![UNRANKED; chart.items.len()];
         // The priorities of each finished item, by rank.
         let mut scores: Vec<usize> = Vec::new();
-        ranks[root as usize] = ACTIVE;
-        let mut stack = vec![frame(chart, root)];
+        // The blocked items that are no longer being evaluated, in the order in which they failed.
+        let mut failed: Vec<u32> = Vec::new();
+        ranks[root as usize] = BLOCKED;
+        let mut stack = vec![frame(chart, root, &failed)];
+        #[cfg(test)]
+        let mut attempts = 1;
 
         while let Some(top) = stack.last_mut() {
             let item = top.item;
             let Some(choice) = top.next else {
-                // Without a result the item only led back to one being evaluated. It gets no
-                // score, so that it is tried again when reached some other way.
                 if let Some((mut score, best)) = top.best {
                     chart.prefer(item, best);
                     let Item {
@@ -916,14 +930,16 @@ impl EarleyParser {
                     }
                     scores.push(score);
                     ranks[item as usize] = to_id(scores.len());
+                    // Those that failed since this item was started may have led back to it, or to
+                    // another one that did.
+                    for item in failed.drain(top.failed as usize..) {
+                        ranks[item as usize] = UNRANKED;
+                    }
                 } else {
-                    ranks[item as usize] = UNRANKED;
+                    // It stays blocked. The item that needed it goes on with its next derivation.
+                    failed.push(item);
                 }
-                let failed = top.best.is_none();
                 stack.pop();
-                if failed && let Some(parent) = stack.last_mut() {
-                    parent.next = parent.next.and_then(|choice| chart.next_choice(choice));
-                }
                 continue;
             };
 
@@ -932,7 +948,7 @@ impl EarleyParser {
             let mut missing = None;
             for part in Self::parts(backpointer).into_iter().flatten() {
                 match ranks[part as usize] {
-                    UNRANKED | ACTIVE => {
+                    UNRANKED | BLOCKED => {
                         missing = Some(part);
                         break;
                     }
@@ -941,11 +957,17 @@ impl EarleyParser {
             }
             match missing {
                 Some(part) if ranks[part as usize] == UNRANKED => {
-                    ranks[part as usize] = ACTIVE;
-                    stack.push(frame(chart, part));
+                    ranks[part as usize] = BLOCKED;
+                    stack.push(frame(chart, part, &failed));
+                    #[cfg(test)]
+                    {
+                        attempts += 1;
+                        assert!(attempts <= chart.items.len() * (self.rules.len() + 1));
+                    }
                     memory.check(
                         steps.as_ref().map_or(0, Steps::bytes)
                             + scores.len() * 2 * size_of::<usize>()
+                            + failed.len() * 2 * size_of::<u32>()
                             + stack.len() * 2 * size_of::<Frame>(),
                     )?;
                 }
@@ -1847,6 +1869,51 @@ mod tests {
                     assert!(result.starts_with("error"), "{text}");
                     assert_eq!(result, outcome(&plain, &text), "{text}\n{rules}");
                 }
+            }
+        }
+    }
+
+    /// In tests, `prefer_derivations` checks how often it tries items. Trying one again each time
+    /// it is reached took 87 million attempts for the first grammar, which has 43 items, and did
+    /// not get to an end for the second one.
+    #[test]
+    fn many_cycles_take_few_attempts() {
+        let cases = [
+            (
+                r#"
+                start: e
+                e: "*"
+                e.2: [y] y? x
+                x.2: e* | (e | x) y?
+                y.1: e* e e | [y] y
+                %left "*"
+                "#,
+                "",
+            ),
+            (
+                r#"
+                start: e
+                e: "a" | e "+" e | e "*" e
+                e.2: [y] y? x | W "b" "+" W
+                x.2: e* | (e | x) _z y? y
+                y.1: e* e e | "a" e | [y] y
+                _z.2: y?
+                W: /[ab]+/
+                %left "+"
+                %left "*"
+                "#,
+                "a+a*",
+            ),
+        ];
+        for (grammar, text) in cases {
+            let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+            for parser in [
+                plain(&frontend, &Ambiguity::Resolve),
+                without_tables(&frontend, &Ambiguity::Resolve),
+            ] {
+                let tree = parser.parse(&mut frontend.tokenizer(text)).unwrap();
+                let words: String = tree.tokens().map(|token| token.word()).collect();
+                assert_eq!(words, text);
             }
         }
     }
