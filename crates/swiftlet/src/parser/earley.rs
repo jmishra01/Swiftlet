@@ -15,6 +15,7 @@ use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
+use std::collections::hash_map::Entry;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -60,11 +61,24 @@ enum BuildTask {
     Close(u32),
 }
 
+/// If `EarleyParser::build_all_sequence` builds items more often than this on average, it starts
+/// again and shares the derivations of items that are part of a cycle. For few visits, that takes
+/// longer than it saves. The grammars in unit tests are too simple for that.
+const REPEATED: usize = if cfg!(test) { 0 } else { 20 };
+
+/// The items that lead back to themselves. Those that also lead to each other have the same value.
+type Cycles = FxHashMap<u32, u32>;
+
+/// An item that is part of a cycle, and the items being built that it leads back to.
+type Place = (u32, Box<[u32]>);
+
 /// One step of building every derivation, on a stack of values. Each value lists the possible node
 /// sequences of an item.
 enum BuildAllTask<'g> {
     /// Push the sequences of an item.
     Item(u32),
+    /// Push the sequences of a completed rule, unless there is nothing to add them to.
+    Completer(u32),
     /// Push one empty sequence.
     Empty,
     /// Append a token to the top value.
@@ -282,7 +296,7 @@ impl EarleyParser {
             }
             Backpointer::Complete { parent, completer } => {
                 tasks.push(BuildAllTask::Attach(chart.rule(*completer)));
-                tasks.push(BuildAllTask::Item(*completer));
+                tasks.push(BuildAllTask::Completer(*completer));
                 tasks.push(BuildAllTask::Item(*parent));
             }
         }
@@ -295,21 +309,106 @@ impl EarleyParser {
     }
 
     /// Counts how often each item below `root` is used by the derivations of other items.
-    fn count_uses(chart: &Chart, root: u32) -> FxHashMap<u32, usize> {
-        let mut uses = FxHashMap::from_iter([(root, 1)]);
+    ///
+    /// Items that are part of `cycles` are built any number of times, so what they use counts as
+    /// used without end.
+    fn count_uses(chart: &Chart, root: u32, cycles: &Cycles) -> FxHashMap<u32, usize> {
+        let mut uses: FxHashMap<u32, usize> = FxHashMap::from_iter([(root, 1)]);
         let mut pending = vec![root];
         while let Some(item) = pending.pop() {
+            let times = if cycles.contains_key(&item) {
+                usize::MAX
+            } else {
+                1
+            };
             for backpointer in chart.derivations(item) {
                 for part in Self::parts(backpointer).into_iter().flatten() {
                     let count = uses.entry(part).or_insert(0);
-                    *count += 1;
-                    if *count == 1 {
+                    if *count == 0 {
                         pending.push(part);
                     }
+                    *count = count.saturating_add(times);
                 }
             }
         }
         uses
+    }
+
+    /// Finds the items below `root` that lead back to themselves, with Tarjan's algorithm.
+    fn find_cycles(chart: &Chart, root: u32) -> Cycles {
+        /// An item whose parts are being visited.
+        struct Frame {
+            item: u32,
+            parts: Vec<u32>,
+            /// The item's own number, and the lowest one of an open item that it leads to.
+            number: usize,
+            lowest: usize,
+        }
+        let mut cycles = Cycles::default();
+        // The number of each visited item, or `usize::MAX` once its component is finished.
+        let mut numbers: FxHashMap<u32, usize> = FxHashMap::default();
+        let mut open: Vec<u32> = Vec::new();
+        let mut stack: Vec<Frame> = Vec::new();
+        let mut next = Some(root);
+        loop {
+            if let Some(item) = next.take() {
+                let number = numbers.len();
+                numbers.insert(item, number);
+                open.push(item);
+                let parts = chart.derivations(item).flat_map(Self::parts).flatten();
+                stack.push(Frame {
+                    item,
+                    parts: parts.collect(),
+                    number,
+                    lowest: number,
+                });
+            }
+            let Some(top) = stack.last_mut() else {
+                return cycles;
+            };
+            if let Some(part) = top.parts.pop() {
+                match numbers.get(&part) {
+                    None => next = Some(part),
+                    Some(&number) => {
+                        if part == top.item {
+                            cycles.insert(part, part);
+                        }
+                        top.lowest = top.lowest.min(number);
+                    }
+                }
+                continue;
+            }
+            let (item, number, lowest) = (top.item, top.number, top.lowest);
+            stack.pop();
+            if let Some(user) = stack.last_mut() {
+                user.lowest = user.lowest.min(lowest);
+            }
+            if lowest == number {
+                let is_single = open.last() == Some(&item);
+                while let Some(part) = open.pop() {
+                    numbers.insert(part, usize::MAX);
+                    if !is_single {
+                        cycles.insert(part, item);
+                    }
+                    if part == item {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns the items of `path`, which are being built, that `item` leads back to. `None` if
+    /// `item` is not part of a cycle.
+    ///
+    /// Those are the last ones: everything after the first one leads to `item` and is led to by
+    /// it as well.
+    fn context(cycles: &Cycles, path: &[u32], item: u32) -> Option<Box<[u32]>> {
+        let component = cycles.get(&item)?;
+        let is_related = |other: &&u32| cycles.get(*other) == Some(component);
+        let mut context: Vec<u32> = path.iter().rev().take_while(is_related).copied().collect();
+        context.sort_unstable();
+        Some(context.into())
     }
 
     /// Returns the items that a derivation is made of.
@@ -327,18 +426,30 @@ impl EarleyParser {
     /// A cyclic grammar such as `start: start | "x"` has infinitely many derivations. A
     /// derivation that contains itself is left out, which keeps the result finite.
     ///
-    /// The derivations of an item that is used more than once are built once and then shared.
+    /// The derivations of an item that is used more than once are built once and then shared. If
+    /// the item is part of a cycle, which ones are left out depends on where it is used: on those
+    /// items that are being built and that it leads back to. So its derivations are shared
+    /// between places where these are the same. There can be exponentially many ways to get there.
     fn build_all_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Vec<Ast>>, SwiftletError> {
         let memory = self.memory();
         let mut tasks = vec![BuildAllTask::Item(item)];
         let mut values: Vec<Rc<Sequences>> = Vec::new();
-        let mut uses = Self::count_uses(chart, item);
+        // Empty until items were built too often, see `REPEATED`.
+        let mut cycles = Cycles::default();
+        let mut uses = Self::count_uses(chart, item, &cycles);
         memory.add(chart.bytes() + uses.len() * 2 * size_of::<(u32, usize)>())?;
         let mut finished: FxHashMap<u32, Rc<Sequences>> = FxHashMap::default();
-        // Items being built, with the value of `cycles` when they were started.
+        // The derivations of items that are part of a cycle, by the items being built that they
+        // lead back to. Most are needed just once, and keeping them would mean to copy them. So
+        // this is `None` the first time, unless there are none.
+        let mut dependent: FxHashMap<Place, Option<Rc<Sequences>>> = FxHashMap::default();
+        // The items being built, from the outermost one on.
+        let mut path: Vec<u32> = Vec::new();
+        // The same items, with the value of `skipped` when they were started.
         let mut active: FxHashMap<u32, usize> = FxHashMap::default();
         // Number of derivations left out so far for containing themselves.
-        let mut cycles = 0_usize;
+        let mut skipped = 0_usize;
+        let mut visits = 0_usize;
         let none = || Rc::new(Sequences::none(&memory));
         // Buffer for the derivations of one item.
         let mut derivations = Vec::new();
@@ -351,21 +462,40 @@ impl EarleyParser {
                         *left
                     });
                     // Taking it out on the last use saves a copy.
-                    let shared = if left == 0 {
+                    let mut shared = if left == 0 {
                         finished.remove(&key)
                     } else {
                         finished.get(&key).cloned()
                     };
+                    if shared.is_none() && active.contains_key(&key) {
+                        skipped += 1;
+                        if cycles.is_empty() && visits > REPEATED * uses.len() {
+                            cycles = Self::find_cycles(chart, item);
+                            memory.add(cycles.len() * 2 * size_of::<(u32, u32)>())?;
+                            uses = Self::count_uses(chart, item, &cycles);
+                            tasks = vec![BuildAllTask::Item(item)];
+                            values.clear();
+                            finished.clear();
+                            path.clear();
+                            active.clear();
+                        } else {
+                            values.push(none());
+                        }
+                        continue;
+                    }
+                    if shared.is_none()
+                        && let Some(context) = Self::context(&cycles, &path, key)
+                    {
+                        shared = dependent.get(&(key, context)).cloned().flatten();
+                    }
                     if let Some(shared) = shared {
                         values.push(shared);
                         continue;
                     }
                     values.push(none());
-                    if active.contains_key(&key) {
-                        cycles += 1;
-                        continue;
-                    }
-                    active.insert(key, cycles);
+                    path.push(key);
+                    active.insert(key, skipped);
+                    visits += 1;
                     tasks.push(BuildAllTask::Leave(key));
                     derivations.extend(chart.derivations(key));
                     for backpointer in derivations.drain(..).rev() {
@@ -373,12 +503,35 @@ impl EarleyParser {
                         Self::expand(chart, backpointer, &mut tasks);
                     }
                 }
+                BuildAllTask::Completer(key) => {
+                    if values.last().is_some_and(|heads| heads.len() == 0) {
+                        values.push(none());
+                    } else {
+                        tasks.push(BuildAllTask::Item(key));
+                    }
+                }
                 BuildAllTask::Leave(key) => {
-                    // If something was left out, the result depends on where the item is used.
-                    if active.remove(&key) == Some(cycles)
+                    path.pop();
+                    let before = active.remove(&key);
+                    let Some(value) = values.last() else {
+                        continue;
+                    };
+                    if let Some(context) = Self::context(&cycles, &path, key) {
+                        let bytes = size_of_val(&*context) + 2 * size_of::<(u32, [usize; 3])>();
+                        match dependent.entry((key, context)) {
+                            Entry::Occupied(mut known) => {
+                                known.insert(Some(value.clone()));
+                            }
+                            Entry::Vacant(new) => {
+                                memory.add(bytes)?;
+                                new.insert((value.len() == 0).then(|| value.clone()));
+                            }
+                        }
+                    } else if (before == Some(skipped) || !cycles.is_empty())
                         && uses.get(&key).is_some_and(|left| *left > 0)
-                        && let Some(value) = values.last()
                     {
+                        // If something was left out, the result depends on where the item is used.
+                        // With `cycles`, that is only so for the items handled above.
                         finished.insert(key, value.clone());
                     }
                 }
@@ -408,8 +561,59 @@ impl EarleyParser {
                 }
             }
         }
-        let all = Sequences::owned(values.pop().unwrap_or_else(none))?;
-        Ok(all.into_list())
+        let all = Sequences::owned(values.pop().unwrap_or_else(none))?.into_list();
+        #[cfg(test)]
+        if let Some(expected) = Self::build_all_plainly(chart, item, &mut Vec::new(), &mut 5000) {
+            assert_eq!(all, expected);
+        }
+        Ok(all)
+    }
+
+    /// Does the same as `build_all_sequence` without sharing anything. Returns `None` if that
+    /// takes more than `left` steps.
+    #[cfg(test)]
+    fn build_all_plainly(
+        chart: &Chart,
+        item: u32,
+        path: &mut Vec<u32>,
+        left: &mut usize,
+    ) -> Option<Vec<Vec<Ast>>> {
+        let mut all = Vec::new();
+        if path.contains(&item) {
+            return Some(all);
+        }
+        path.push(item);
+        for backpointer in chart.derivations(item) {
+            let [parent, completer] = Self::parts(backpointer);
+            let mut heads = match parent {
+                Some(parent) => Self::build_all_plainly(chart, parent, path, left)?,
+                None => vec![Vec::new()],
+            };
+            if let Backpointer::Scan { token, .. } = backpointer
+                && !chart.tokens[*token].terminal_is_hidden
+            {
+                let token = &chart.tokens[*token];
+                heads
+                    .iter_mut()
+                    .for_each(|head| head.push(Ast::Token(token.clone())));
+            }
+            let mut tails = vec![Vec::new()];
+            if let Some(completer) = completer {
+                let rule = chart.rule(completer);
+                tails = Self::build_all_plainly(chart, completer, path, left)?;
+                for tail in &mut tails {
+                    if !Self::is_inlined(rule, tail) {
+                        *tail = vec![Ast::Tree(rule.origin.node_name(), std::mem::take(tail))];
+                    }
+                }
+            }
+            *left = left.checked_sub(1 + heads.len() * tails.len())?;
+            for head in &heads {
+                all.extend(tails.iter().map(|tail| [&head[..], tail].concat()));
+            }
+        }
+        path.pop();
+        Some(all)
     }
 
     /// Turns the start rule's contribution into the root node.
@@ -1643,6 +1847,94 @@ mod tests {
             }
         }
         assert!(accepted > 1000 && changed > 300, "{accepted} {changed}");
+    }
+
+    /// Building every derivation again wherever an item is used took more than 75 million steps for
+    /// the first grammar.
+    #[test]
+    fn explicit_mode_works_with_many_cycles() {
+        let cases = [
+            ("start: e\ne: x\nx: y? e* e* x?\ny: x*\n", "", Some(320)),
+            ("start: e\ne: _z\nx: x? x* e*\n_z: x e*\n", "", Some(150)),
+            // These have too many trees.
+            (
+                "start: e\ne: W | (e | x) | e\nx: [y]\ny: e* x* [y] y?\nW: /[ab]+/\n",
+                "",
+                None,
+            ),
+            (
+                "start: e\ne: \"*\"\ne: [x] | e* x* [x] e\nx: \"+\"?\n%left \"+\"\n",
+                "*",
+                None,
+            ),
+            (
+                "start: e\ne: \"a\" | e \"+\" e | e \"*\" e\ne: x*\nx: [x] x* x? e*\n",
+                "a",
+                None,
+            ),
+        ];
+        for (grammar, text, count) in cases {
+            let config = Arc::new(ParserConfig {
+                ambiguity: Ambiguity::Explicit,
+                max_memory: Some(64 << 20),
+                ..ParserConfig::default()
+            });
+            let parser = EarleyParser::new(load_grammar(grammar).unwrap(), config);
+            match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
+                Ok(Ast::Tree(name, trees)) => {
+                    assert_eq!(name.as_str(), "_ambiguity");
+                    assert_eq!(Some(trees.len()), count, "{grammar}");
+                }
+                Err(SwiftletError::Parse(ParseError::MemoryLimit { .. })) => {
+                    assert_eq!(count, None, "{grammar}");
+                }
+                other => panic!("{other:?}\n{grammar}"),
+            }
+        }
+    }
+
+    /// In tests, `build_all_sequence` compares every result to that of a plain search, unless that
+    /// takes too long. So this only has to use grammars with many cycles.
+    #[test]
+    fn explicit_mode_works_with_random_grammars() {
+        const PARTS: [&str; 12] = [
+            "e", "e", "x", "_y", "x?", "_y?", "e*", "x*", "(e | x)", "\"+\"", "\"a\"", "\"a\"",
+        ];
+        let mut state = 0x1234_5678_9abc_def1_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let (mut ambiguous, mut limited) = (0, 0);
+        for _ in 0..1000 {
+            let mut grammar = "start: e\ne: \"a\" | e \"+\" e\n".to_string();
+            for name in ["e", "x", "_y"] {
+                let choices: Vec<String> = (0..1 + random(2))
+                    .map(|_| {
+                        let symbols = (0..random(4)).map(|_| PARTS[random(PARTS.len())]);
+                        symbols.collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                grammar += &format!("{name}: {}\n", choices.join(" | "));
+            }
+            let Ok(frontend) = load_grammar(&grammar) else {
+                continue;
+            };
+            let config = Arc::new(ParserConfig {
+                ambiguity: Ambiguity::Explicit,
+                max_memory: Some(1 << 20),
+                ..ParserConfig::default()
+            });
+            let parser = EarleyParser::new(frontend, config);
+            for text in ["", "a", "a+a", "aa+a"] {
+                let result = outcome(&parser, text);
+                ambiguous += u32::from(result.contains("_ambiguity"));
+                limited += u32::from(result.contains("more memory"));
+            }
+        }
+        assert!(ambiguous > 300 && limited < 300, "{ambiguous} {limited}");
     }
 
     #[test]
