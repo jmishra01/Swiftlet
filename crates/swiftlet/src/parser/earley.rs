@@ -1491,6 +1491,74 @@ mod tests {
         assert!(ambiguous > 50, "{ambiguous}");
     }
 
+    /// Here, an item that cannot be part of a tree is the first one to predict a rule that others
+    /// need as well. Leaving out just that item would change which tree is found first.
+    #[test]
+    fn leaving_out_items_keeps_the_order() {
+        let grammar = r#"
+            start: v start _y | x x | w | _y "b"* _y
+            v: "a" v | x _y | start v WORD
+            w: "a"? | x "b" "a" | "a"? w | "b"
+            ?x: "a"? start "ab" | v "b" HIGH | "ab"
+            _y: "b" | _y | "b"* | WORD v
+            WORD: /[a-c]+/
+            HIGH.2: /c[ab]/
+        "#;
+        let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+        for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+            let plain = plain(&frontend, &ambiguity);
+            let parser = without_tables(&frontend, &ambiguity);
+            assert_eq!(outcome(&parser, "bab"), outcome(&plain, "bab"));
+        }
+    }
+
+    /// Completing all open lists after each element would take hundreds of megabytes.
+    #[test]
+    fn right_recursive_lists_take_linear_space() {
+        let grammars = [
+            // Priorities need every derivation.
+            r#"
+            start: list
+            list: "a" "," list | "a" | last
+            last.2: "a"
+            "#,
+            // Several items wait for the rest of the list.
+            r#"
+            start: list
+            list: "a" "," list | "a" "," list ";" | "a" | last
+            last: "a"
+            "#,
+            // The rest of the list is not at the end of the rule.
+            r#"
+            start: list
+            list: "a" "," list end | "a" | last
+            last: "a"
+            end: ";"?
+            "#,
+        ];
+        for grammar in grammars {
+            let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+            let parse = |config: ParserConfig, length: usize| {
+                let parser = EarleyParser::new(frontend.clone(), Arc::new(config));
+                assert!(parser.tables.set(None).is_ok());
+                outcome(&parser, &vec!["a"; length].join(","))
+            };
+            let limited = ParserConfig {
+                max_memory: Some(10_000_000),
+                ..ParserConfig::default()
+            };
+            let tree = parse(limited, 3000);
+            assert!(!tree.starts_with("error"), "{tree}\n{grammar}");
+
+            let debug = ParserConfig {
+                debug: true,
+                ..ParserConfig::default()
+            };
+            let tree = parse(ParserConfig::default(), 30);
+            assert_eq!(tree, parse(debug, 30), "{grammar}");
+        }
+    }
+
     #[test]
     fn tables_change_no_result() {
         assert_same_outcomes(with_tables, |case, parser| {
