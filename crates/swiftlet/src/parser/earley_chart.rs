@@ -216,7 +216,7 @@ impl DottedRules {
     }
 }
 
-fn to_id(index: usize) -> u32 {
+pub(crate) fn to_id(index: usize) -> u32 {
     u32::try_from(index)
         .ok()
         .filter(|id| *id != NONE)
@@ -288,6 +288,16 @@ pub(crate) enum Backpointer {
     /// collapsed into a single step. The skipped items are found again while building the tree,
     /// starting from the transition of `entry`. `completer` is at the bottom of the chain.
     Leo { entry: u32, completer: u32 },
+    /// The item has several derivations. This is the first one in `Chart::more`.
+    Several(u32),
+}
+
+/// One of the derivations of an item: an index in `Chart::more`, or `ONLY` if there are no others.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Choice(u32);
+
+impl Choice {
+    const ONLY: Self = Self(NONE);
 }
 
 /// A rule with a dot that marks how much of it has been matched.
@@ -300,7 +310,7 @@ pub(crate) struct Item {
     pub(crate) entry: u32,
     /// Next item in the `List` that this item is in.
     next: u32,
-    /// The first derivation. Any others are in `Chart::more`.
+    /// The derivation, or where to find them if there are several.
     pub(crate) backpointer: Backpointer,
 }
 
@@ -419,10 +429,12 @@ pub(crate) struct Chart<'g> {
     pub(crate) items: Blocks<Item>,
     entries: Blocks<Entry>,
     pub(crate) tokens: Blocks<Token>,
-    /// Further derivations of the items that have several.
-    more: FxHashMap<u32, Vec<Backpointer>>,
-    /// Number of derivations in `more`.
-    more_count: usize,
+    /// The derivations of the items that have several, each with the next one of the same item or
+    /// `NONE`.
+    more: Blocks<(Backpointer, u32)>,
+    /// The last one in `more` for each item of the last column, or `NONE`. Items at the end that
+    /// have just one derivation may be missing.
+    last_more: Vec<u32>,
     /// Where the last column starts in `items` and in `entries`.
     first_item: u32,
     first_entry: u32,
@@ -459,8 +471,8 @@ impl<'g> Chart<'g> {
             items: Blocks::new(),
             entries: Blocks::new(),
             tokens: Blocks::new(),
-            more: FxHashMap::default(),
-            more_count: 0,
+            more: Blocks::new(),
+            last_more: Vec::new(),
             first_item: 0,
             first_entry: 0,
             latest: vec![NONE; rules.starts.len()],
@@ -537,6 +549,7 @@ impl<'g> Chart<'g> {
         clear(&mut self.index);
         clear(&mut self.blocks);
         self.advanced.clear();
+        self.last_more.clear();
         self.live.fill(u64::MAX);
     }
 
@@ -555,8 +568,7 @@ impl<'g> Chart<'g> {
         self.items.len() * size_of::<Item>()
             + self.entries.len() * size_of::<Entry>()
             + self.tokens.len() * size_of::<Token>()
-            + self.more.len() * 2 * size_of::<(u32, Vec<Backpointer>)>()
-            + self.more_count * size_of::<Backpointer>()
+            + self.more.len() * size_of::<(Backpointer, u32)>()
             + self.run_count * size_of::<Run>()
     }
 
@@ -664,10 +676,24 @@ impl<'g> Chart<'g> {
             backpointer,
             Backpointer::Complete { completer, .. } if self.starts_here(completer)
         );
-        if !is_empty || !self.derivations(item).any(|other| *other == backpointer) {
-            self.more.entry(item).or_default().push(backpointer);
-            self.more_count += 1;
+        if is_empty && self.derivations(item).any(|other| *other == backpointer) {
+            return;
         }
+        let index = (item - self.first_item) as usize;
+        if index >= self.last_more.len() {
+            self.last_more.resize(index + 1, NONE);
+        }
+        if self.last_more[index] == NONE {
+            let first = to_id(self.more.len());
+            let only = &mut self.items[item].backpointer;
+            self.more
+                .push((std::mem::replace(only, Backpointer::Several(first)), NONE));
+            self.last_more[index] = first;
+        }
+        let added = to_id(self.more.len());
+        self.more.push((backpointer, NONE));
+        let last = std::mem::replace(&mut self.last_more[index], added);
+        self.more[last].1 = added;
     }
 
     /// Returns whether `item` starts in the last column.
@@ -675,30 +701,45 @@ impl<'g> Chart<'g> {
         self.items[item].entry >= self.first_entry
     }
 
+    /// Returns whether any item has several derivations.
+    pub(crate) fn has_choices(&self) -> bool {
+        self.more.len() > 0
+    }
+
     /// Returns all derivations of `item`.
-    pub(crate) fn derivations(
-        &self,
-        item: u32,
-    ) -> impl DoubleEndedIterator<Item = &Backpointer> + '_ {
-        let more = self.more.get(&item).map_or(&[][..], Vec::as_slice);
-        std::iter::once(&self.items[item].backpointer).chain(more)
+    pub(crate) fn derivations(&self, item: u32) -> impl Iterator<Item = &Backpointer> + '_ {
+        std::iter::successors(Some(self.first_choice(item)), |choice| {
+            self.next_choice(*choice)
+        })
+        .map(move |choice| self.derivation(item, choice))
     }
 
-    pub(crate) fn derivation(&self, item: u32, index: usize) -> Option<&Backpointer> {
-        match index {
-            0 => Some(&self.items[item].backpointer),
-            _ => self.more.get(&item)?.get(index - 1),
+    pub(crate) fn derivation(&self, item: u32, choice: Choice) -> &Backpointer {
+        match choice {
+            Choice::ONLY => &self.items[item].backpointer,
+            Choice(index) => &self.more[index].0,
         }
     }
 
-    /// Makes the derivation at `index` the first one.
-    pub(crate) fn prefer(&mut self, item: u32, index: usize) {
-        if index > 0
-            && let Some(more) = self.more.get_mut(&item)
-        {
-            let first = &mut self.items[item].backpointer;
-            std::mem::swap(first, &mut more[index - 1]);
+    pub(crate) fn first_choice(&self, item: u32) -> Choice {
+        match self.items[item].backpointer {
+            Backpointer::Several(first) => Choice(first),
+            _ => Choice::ONLY,
         }
+    }
+
+    /// Returns the derivation of the same item that comes after `choice`.
+    pub(crate) fn next_choice(&self, choice: Choice) -> Option<Choice> {
+        let next = match choice {
+            Choice::ONLY => NONE,
+            Choice(index) => self.more[index].1,
+        };
+        (next != NONE).then_some(Choice(next))
+    }
+
+    /// Makes the derivation `choice` the only one of `item`.
+    pub(crate) fn prefer(&mut self, item: u32, choice: Choice) {
+        self.items[item].backpointer = *self.derivation(item, choice);
     }
 
     /// Completion: advances all items that wait for the non-terminal completed by `completer`,

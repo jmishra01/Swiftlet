@@ -4,7 +4,7 @@ use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
-use crate::parser::earley_chart::{Backpointer, Chart, DottedRules, Item, Step};
+use crate::parser::earley_chart::{Backpointer, Chart, Choice, DottedRules, Item, Step, to_id};
 use crate::parser::lalr::LalrParser;
 use crate::parser::lr::ActionBuilder;
 use crate::parser::lr::{Failure, LrParser};
@@ -12,7 +12,7 @@ use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Ambiguity, ParserConfig, non_terms};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -39,6 +39,12 @@ impl Candidate<'_> {
         )
     }
 }
+
+/// `EarleyParser::prefer_derivations` numbers items in the order in which it finishes them,
+/// starting with 1. These mark items that were not looked at yet, and those that are being
+/// evaluated.
+const UNRANKED: u32 = 0;
+const ACTIVE: u32 = u32::MAX;
 
 /// One step of building the tree of a single derivation, from left to right.
 enum BuildTask {
@@ -185,7 +191,7 @@ impl EarleyParser {
     // -- Tree reconstruction --------------------------------------------------------
 
     /// Returns the sequence of AST nodes for `rule.expansion[0..dot]` of an item,
-    /// following the **first** backpointer (used in resolve / single-derivation mode).
+    /// following the only backpointer that each item has (used in resolve mode).
     ///
     /// Works through an explicit task stack, so deeply nested input cannot overflow the
     /// call stack. All nodes share one list, so rules that get no node of their own neither
@@ -202,7 +208,8 @@ impl EarleyParser {
             let mut counted = Ok(());
             match task {
                 BuildTask::Item(item) => match chart.items[item].backpointer {
-                    Backpointer::Init => {}
+                    // `prefer_derivations` leaves only one derivation.
+                    Backpointer::Init | Backpointer::Several(_) => {}
                     Backpointer::Scan { parent, token } => {
                         tasks.push(BuildTask::Token(token));
                         tasks.push(BuildTask::Item(parent));
@@ -260,8 +267,10 @@ impl EarleyParser {
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
     fn expand<'g>(chart: &Chart<'g>, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask<'g>>) {
         match backpointer {
-            // Leo items only exist when a single derivation is kept.
-            Backpointer::Init | Backpointer::Leo { .. } => tasks.push(BuildAllTask::Empty),
+            // Leo items only exist when a single derivation is kept, and this is about just one.
+            Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {
+                tasks.push(BuildAllTask::Empty)
+            }
             Backpointer::Scan { parent, token } => {
                 let token = &chart.tokens[*token];
                 // Precomputed flag avoids two starts_with calls per token.
@@ -305,8 +314,8 @@ impl EarleyParser {
     /// Returns the items that a derivation is made of.
     fn parts(backpointer: &Backpointer) -> [Option<u32>; 2] {
         match backpointer {
-            // Leo items only exist when a single derivation is kept.
-            Backpointer::Init | Backpointer::Leo { .. } => [None, None],
+            // Leo items only exist when a single derivation is kept, and this is about just one.
+            Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => [None, None],
             Backpointer::Scan { parent, .. } => [Some(*parent), None],
             Backpointer::Complete { parent, completer } => [Some(*parent), Some(*completer)],
         }
@@ -330,6 +339,8 @@ impl EarleyParser {
         // Number of derivations left out so far for containing themselves.
         let mut cycles = 0_usize;
         let none = || Rc::new(Sequences::none(&memory));
+        // Buffer for the derivations of one item.
+        let mut derivations = Vec::new();
 
         while let Some(task) = tasks.pop() {
             match task {
@@ -355,7 +366,8 @@ impl EarleyParser {
                     }
                     active.insert(key, cycles);
                     tasks.push(BuildAllTask::Leave(key));
-                    for backpointer in chart.derivations(key).rev() {
+                    derivations.extend(chart.derivations(key));
+                    for backpointer in derivations.drain(..).rev() {
                         tasks.push(BuildAllTask::Merge);
                         Self::expand(chart, backpointer, &mut tasks);
                     }
@@ -747,7 +759,7 @@ impl EarleyParser {
         };
         Ok(match self.parser_config.ambiguity {
             Ambiguity::Resolve => {
-                if self.has_preferences {
+                if self.has_preferences && chart.has_choices() {
                     self.prefer_derivations(chart, item)?;
                 }
                 Some(self.root(self.build_sequence(chart, item)?))
@@ -767,8 +779,7 @@ impl EarleyParser {
         })
     }
 
-    /// Moves the best derivation of every item below `root` to the front, where
-    /// `build_sequence` looks for it.
+    /// Reduces every item below `root` to its best derivation, which `build_sequence` then uses.
     ///
     /// `%left` and `%right` decide first: see `compare_precedence`. Otherwise the best derivation
     /// has the highest sum of rule priorities, and on a tie the first one found stays.
@@ -777,81 +788,85 @@ impl EarleyParser {
         /// An item being evaluated: the derivation to look at next, and the best one so far.
         struct Frame {
             item: u32,
-            next: usize,
-            best: Option<(usize, usize)>,
+            next: Option<Choice>,
+            best: Option<(usize, Choice)>,
         }
-        let frame = |item| Frame {
+        let frame = |chart: &Chart, item| Frame {
             item,
-            next: 0,
+            next: Some(chart.first_choice(item)),
             best: None,
         };
 
         let uses_precedence = self.parser_frontend.get_parser().uses_precedence();
-        // The priorities of each finished item, and how many were finished before it.
-        let mut scores: FxHashMap<u32, (usize, usize)> = FxHashMap::default();
-        let mut active: FxHashSet<u32> = FxHashSet::from_iter([root]);
-        let mut stack = vec![frame(root)];
-
         let memory = self.memory();
-        memory.add(chart.bytes())?;
+        memory.add(chart.bytes() + chart.items.len() * size_of::<u32>())?;
+
+        let mut ranks = vec![UNRANKED; chart.items.len()];
+        // The priorities of each finished item, by rank.
+        let mut scores: Vec<usize> = Vec::new();
+        ranks[root as usize] = ACTIVE;
+        let mut stack = vec![frame(chart, root)];
 
         while let Some(top) = stack.last_mut() {
-            // A finished item has a score, and one being evaluated is in the other two.
-            memory.check(
-                scores.len() * 2 * size_of::<(u32, (usize, usize))>()
-                    + active.len() * 2 * size_of::<Frame>(),
-            )?;
             let item = top.item;
-            let Some(backpointer) = chart.derivation(item, top.next) else {
+            let Some(choice) = top.next else {
                 // Without a result the item only led back to one being evaluated. It gets no
                 // score, so that it is tried again when reached some other way.
-                if let Some((score, best)) = top.best {
+                if let Some((mut score, best)) = top.best {
                     chart.prefer(item, best);
-                    let rank = scores.len();
-                    scores.insert(item, (score, rank));
+                    if matches!(self.rules.step(chart.items[item].place), Step::Complete) {
+                        let priority = chart.rule(item).rule_option.declared_priority();
+                        score = score.saturating_add(priority);
+                    }
+                    scores.push(score);
+                    ranks[item as usize] = to_id(scores.len());
+                } else {
+                    ranks[item as usize] = UNRANKED;
                 }
-                active.remove(&item);
                 let failed = top.best.is_none();
                 stack.pop();
                 if failed && let Some(parent) = stack.last_mut() {
-                    parent.next += 1;
+                    parent.next = parent.next.and_then(|choice| chart.next_choice(choice));
                 }
                 continue;
             };
 
-            let mut score = match backpointer {
-                Backpointer::Complete { completer, .. } => {
-                    chart.rule(*completer).rule_option.declared_priority()
-                }
-                _ => 0,
-            };
+            let backpointer = chart.derivation(item, choice);
+            let mut score = 0_usize;
             let mut missing = None;
             for part in Self::parts(backpointer).into_iter().flatten() {
-                match scores.get(&part) {
-                    Some((part_score, _)) => score = score.saturating_add(*part_score),
-                    None => {
+                match ranks[part as usize] {
+                    UNRANKED | ACTIVE => {
                         missing = Some(part);
                         break;
                     }
+                    rank => score = score.saturating_add(scores[rank as usize - 1]),
                 }
             }
             match missing {
-                Some(part) if active.insert(part) => stack.push(frame(part)),
-                Some(_) => top.next += 1,
+                Some(part) if ranks[part as usize] == UNRANKED => {
+                    ranks[part as usize] = ACTIVE;
+                    stack.push(frame(chart, part));
+                    memory.check(
+                        scores.len() * 2 * size_of::<usize>()
+                            + stack.len() * 2 * size_of::<Frame>(),
+                    )?;
+                }
+                Some(_) => top.next = chart.next_choice(choice),
                 None => {
                     let is_better = top.best.is_none_or(|(best_score, best)| {
                         uses_precedence
                             .then(|| {
-                                let best = chart.derivation(item, best)?;
-                                self.compare_precedence(chart, &scores, backpointer, best)
+                                let best = chart.derivation(item, best);
+                                self.compare_precedence(chart, &ranks, backpointer, best)
                             })
                             .flatten()
                             .unwrap_or(score > best_score)
                     });
                     if is_better {
-                        top.best = Some((score, top.next));
+                        top.best = Some((score, choice));
                     }
-                    top.next += 1;
+                    top.next = chart.next_choice(choice);
                 }
             }
         }
@@ -865,11 +880,12 @@ impl EarleyParser {
     /// step where the two differ it is in the same state for both, so that is the conflict that
     /// it would have to settle. Deciding by that step gives the tree that CLR and LALR build.
     ///
-    /// All items below both derivations must be in `finished`, with their best derivation first.
+    /// All items below both derivations must have their rank in `ranks`, and only their best
+    /// derivation.
     fn compare_precedence<'c>(
         &self,
         chart: &'c Chart<'c>,
-        finished: &FxHashMap<u32, (usize, usize)>,
+        ranks: &[u32],
         new: &'c Backpointer,
         best: &'c Backpointer,
     ) -> Option<bool> {
@@ -887,8 +903,9 @@ impl EarleyParser {
             steps: &mut Vec<Action<'c>>,
         ) {
             match backpointer {
-                // Leo items only exist when a single derivation is kept.
-                Backpointer::Init | Backpointer::Leo { .. } => {}
+                // Leo items only exist when a single derivation is kept, and finished items have
+                // just the best one.
+                Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {}
                 Backpointer::Scan { parent, token } => {
                     steps.push(Action::Shift(&chart.tokens[*token]));
                     steps.push(Action::Item(*parent));
@@ -903,7 +920,10 @@ impl EarleyParser {
 
         let grammar = self.parser_frontend.get_parser();
         let rank = |step: &Action| match step {
-            Action::Item(item) => finished.get(item).map(|(_, rank)| *rank),
+            Action::Item(item) => match ranks[*item as usize] {
+                UNRANKED | ACTIVE => None,
+                rank => Some(rank),
+            },
             _ => None,
         };
         let (mut left, mut right) = (Vec::new(), Vec::new());
@@ -1427,6 +1447,48 @@ mod tests {
             }
         }
         assert!(accepted > 50, "{accepted}");
+    }
+
+    #[test]
+    fn rule_priorities_choose_the_tree_with_the_highest_sum() {
+        fn sum(tree: &Ast) -> usize {
+            let Ast::Tree(name, children) = tree else {
+                return 0;
+            };
+            let own = match name.as_str() {
+                "one" => 1,
+                "two" => 5,
+                "three" => 6,
+                _ => 0,
+            };
+            own + children.iter().map(sum).sum::<usize>()
+        }
+        let grammar = r#"
+            start: part+
+            part: one | two | three
+            one.1: "a"
+            two.5: "a" "a" | "a" "b"
+            three.6: "a" "a" "a" | "b" "a" "a"
+        "#;
+        let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+        let best = without_tables(&frontend, &Ambiguity::Resolve);
+        let all = without_tables(&frontend, &Ambiguity::Explicit);
+        let mut ambiguous = 0;
+        for text in texts(&["a", "b"], 9) {
+            let parse = |parser: &EarleyParser| parser.parse(&mut frontend.tokenizer(&text));
+            let Ok(tree) = parse(&best) else {
+                assert!(parse(&all).is_err(), "{text:?}");
+                continue;
+            };
+            let trees = match parse(&all).unwrap() {
+                Ast::Tree(name, trees) if name.as_str() == "_ambiguity" => trees,
+                tree => vec![tree],
+            };
+            ambiguous += u32::from(trees.len() > 1);
+            assert!(trees.contains(&tree), "{text:?}");
+            assert_eq!(Some(sum(&tree)), trees.iter().map(sum).max(), "{text:?}");
+        }
+        assert!(ambiguous > 50, "{ambiguous}");
     }
 
     #[test]
