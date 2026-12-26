@@ -264,3 +264,22 @@ fn earley_applies_precedence_next_to_other_ambiguities() {
         assert_eq!(grouping(&earley.parse(text).unwrap()), expected);
     }
 }
+
+/// With priorities, Earley compares all trees. They only matter where `%left` and `%right` leave a
+/// choice, so the tree is the one that LALR builds.
+#[test]
+fn long_expressions_with_priorities_group_like_with_lalr() {
+    for declarations in [
+        "%left \"+\"\n%left \"*\"",
+        "%right \"+\"\n%right \"*\"",
+        "%left \"+\"\n%right \"*\"",
+        "%right \"+\" \"*\"",
+    ] {
+        let grammar =
+            format!("start: e\ne: a | b | \"1\"\na.1: e \"+\" e\nb.2: e \"*\" e\n{declarations}");
+        let text = format!("1{}", "+1+1*1".repeat(30));
+        let parse = |algorithm| parser(&grammar, algorithm).parse(&text).unwrap();
+        let (earley, lalr) = (parse(Algorithm::Earley), parse(Algorithm::LALR));
+        assert_eq!(grouping(&earley), grouping(&lalr), "{declarations}");
+    }
+}
