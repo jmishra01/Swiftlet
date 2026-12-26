@@ -42,7 +42,7 @@ Swiftlet reads the grammar while your program runs. It is a good fit if you
 Another library is a better fit if
 * the grammar is fixed, your program is in Rust and speed matters most. [LALRPOP](https://crates.io/crates/lalrpop),
   [pest](https://crates.io/crates/pest) and [chumsky](https://crates.io/crates/chumsky) build the grammar into your
-  program and are about 1.3 to 3 times faster.
+  program and are about 1.1 to 2.5 times faster.
 * you parse a common format such as JSON, which has its own fast parsers.
 * you need an API that no longer changes. Until version 1.0, a new minor version can contain breaking changes. The
   [changelog](https://github.com/jmishra01/Swiftlet/blob/main/CHANGELOG.md) lists them.
@@ -51,13 +51,13 @@ Another library is a better fit if
 
 How much faster than [Lark](https://github.com/lark-parser/lark) Swiftlet parses in Python, for arithmetic, JSON and SQL:
 
-| Algorithm | Text | Swiftlet 0.8.0 |
+| Algorithm | Text | Swiftlet 0.9.0 |
 |---|---|--:|
-| LALR | 25 KB | 9.5x to 11.0x |
-| Earley | 4 KB | 142x to 156x |
+| LALR | 25 KB | 9.1x to 10.5x |
+| Earley | 4 KB | 135x to 149x |
 
-Many parsers that are built into a Rust program are faster. For JSON, Swiftlet with LALR takes about 3 times as long as chumsky,
-and 6 times as long as winnow, the fastest of the 11 parsers it was compared with.
+Many parsers that are built into a Rust program are faster. For JSON, Swiftlet with LALR takes about 2.5 times as long as chumsky,
+and 5.5 times as long as winnow, the fastest of the 11 parsers it was compared with.
 
 These numbers are from one computer, an Apple M1 Pro. The
 [benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results, how they were
