@@ -1849,94 +1849,6 @@ mod tests {
         assert!(accepted > 1000 && changed > 300, "{accepted} {changed}");
     }
 
-    /// Building every derivation again wherever an item is used took more than 75 million steps for
-    /// the first grammar.
-    #[test]
-    fn explicit_mode_works_with_many_cycles() {
-        let cases = [
-            ("start: e\ne: x\nx: y? e* e* x?\ny: x*\n", "", Some(320)),
-            ("start: e\ne: _z\nx: x? x* e*\n_z: x e*\n", "", Some(150)),
-            // These have too many trees.
-            (
-                "start: e\ne: W | (e | x) | e\nx: [y]\ny: e* x* [y] y?\nW: /[ab]+/\n",
-                "",
-                None,
-            ),
-            (
-                "start: e\ne: \"*\"\ne: [x] | e* x* [x] e\nx: \"+\"?\n%left \"+\"\n",
-                "*",
-                None,
-            ),
-            (
-                "start: e\ne: \"a\" | e \"+\" e | e \"*\" e\ne: x*\nx: [x] x* x? e*\n",
-                "a",
-                None,
-            ),
-        ];
-        for (grammar, text, count) in cases {
-            let config = Arc::new(ParserConfig {
-                ambiguity: Ambiguity::Explicit,
-                max_memory: Some(64 << 20),
-                ..ParserConfig::default()
-            });
-            let parser = EarleyParser::new(load_grammar(grammar).unwrap(), config);
-            match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
-                Ok(Ast::Tree(name, trees)) => {
-                    assert_eq!(name.as_str(), "_ambiguity");
-                    assert_eq!(Some(trees.len()), count, "{grammar}");
-                }
-                Err(SwiftletError::Parse(ParseError::MemoryLimit { .. })) => {
-                    assert_eq!(count, None, "{grammar}");
-                }
-                other => panic!("{other:?}\n{grammar}"),
-            }
-        }
-    }
-
-    /// In tests, `build_all_sequence` compares every result to that of a plain search, unless that
-    /// takes too long. So this only has to use grammars with many cycles.
-    #[test]
-    fn explicit_mode_works_with_random_grammars() {
-        const PARTS: [&str; 12] = [
-            "e", "e", "x", "_y", "x?", "_y?", "e*", "x*", "(e | x)", "\"+\"", "\"a\"", "\"a\"",
-        ];
-        let mut state = 0x1234_5678_9abc_def1_u64;
-        let mut random = move |limit: usize| {
-            state ^= state << 13;
-            state ^= state >> 7;
-            state ^= state << 17;
-            (state >> 33) as usize % limit
-        };
-        let (mut ambiguous, mut limited) = (0, 0);
-        for _ in 0..1000 {
-            let mut grammar = "start: e\ne: \"a\" | e \"+\" e\n".to_string();
-            for name in ["e", "x", "_y"] {
-                let choices: Vec<String> = (0..1 + random(2))
-                    .map(|_| {
-                        let symbols = (0..random(4)).map(|_| PARTS[random(PARTS.len())]);
-                        symbols.collect::<Vec<_>>().join(" ")
-                    })
-                    .collect();
-                grammar += &format!("{name}: {}\n", choices.join(" | "));
-            }
-            let Ok(frontend) = load_grammar(&grammar) else {
-                continue;
-            };
-            let config = Arc::new(ParserConfig {
-                ambiguity: Ambiguity::Explicit,
-                max_memory: Some(1 << 20),
-                ..ParserConfig::default()
-            });
-            let parser = EarleyParser::new(frontend, config);
-            for text in ["", "a", "a+a", "aa+a"] {
-                let result = outcome(&parser, text);
-                ambiguous += u32::from(result.contains("_ambiguity"));
-                limited += u32::from(result.contains("more memory"));
-            }
-        }
-        assert!(ambiguous > 300 && limited < 300, "{ambiguous} {limited}");
-    }
-
     #[test]
     fn tables_change_no_result() {
         assert_same_outcomes(with_tables, |case, parser| {
@@ -2032,6 +1944,94 @@ mod tests {
             assert_eq!((name.as_str(), trees.len()), ("_ambiguity", 2));
             drop_all(trees);
         }
+    }
+
+    /// Building every derivation again wherever an item is used took more than 75 million steps for
+    /// the first grammar.
+    #[test]
+    fn explicit_mode_works_with_many_cycles() {
+        let cases = [
+            ("start: e\ne: x\nx: y? e* e* x?\ny: x*\n", "", Some(320)),
+            ("start: e\ne: _z\nx: x? x* e*\n_z: x e*\n", "", Some(150)),
+            // These have too many trees.
+            (
+                "start: e\ne: W | (e | x) | e\nx: [y]\ny: e* x* [y] y?\nW: /[ab]+/\n",
+                "",
+                None,
+            ),
+            (
+                "start: e\ne: \"*\"\ne: [x] | e* x* [x] e\nx: \"+\"?\n%left \"+\"\n",
+                "*",
+                None,
+            ),
+            (
+                "start: e\ne: \"a\" | e \"+\" e | e \"*\" e\ne: x*\nx: [x] x* x? e*\n",
+                "a",
+                None,
+            ),
+        ];
+        for (grammar, text, count) in cases {
+            let config = Arc::new(ParserConfig {
+                ambiguity: Ambiguity::Explicit,
+                max_memory: Some(64 << 20),
+                ..ParserConfig::default()
+            });
+            let parser = EarleyParser::new(load_grammar(grammar).unwrap(), config);
+            match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
+                Ok(Ast::Tree(name, trees)) => {
+                    assert_eq!(name.as_str(), "_ambiguity");
+                    assert_eq!(Some(trees.len()), count, "{grammar}");
+                }
+                Err(SwiftletError::Parse(ParseError::MemoryLimit { .. })) => {
+                    assert_eq!(count, None, "{grammar}");
+                }
+                other => panic!("{other:?}\n{grammar}"),
+            }
+        }
+    }
+
+    /// In tests, `build_all_sequence` compares every result to that of a plain search, unless that
+    /// takes too long. So this only has to use grammars with many cycles.
+    #[test]
+    fn explicit_mode_works_with_random_grammars() {
+        const PARTS: [&str; 12] = [
+            "e", "e", "x", "_y", "x?", "_y?", "e*", "x*", "(e | x)", "\"+\"", "\"a\"", "\"a\"",
+        ];
+        let mut state = 0x1234_5678_9abc_def1_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let (mut ambiguous, mut limited) = (0, 0);
+        for _ in 0..1000 {
+            let mut grammar = "start: e\ne: \"a\" | e \"+\" e\n".to_string();
+            for name in ["e", "x", "_y"] {
+                let choices: Vec<String> = (0..1 + random(2))
+                    .map(|_| {
+                        let symbols = (0..random(4)).map(|_| PARTS[random(PARTS.len())]);
+                        symbols.collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                grammar += &format!("{name}: {}\n", choices.join(" | "));
+            }
+            let Ok(frontend) = load_grammar(&grammar) else {
+                continue;
+            };
+            let config = Arc::new(ParserConfig {
+                ambiguity: Ambiguity::Explicit,
+                max_memory: Some(1 << 20),
+                ..ParserConfig::default()
+            });
+            let parser = EarleyParser::new(frontend, config);
+            for text in ["", "a", "a+a", "aa+a"] {
+                let result = outcome(&parser, text);
+                ambiguous += u32::from(result.contains("_ambiguity"));
+                limited += u32::from(result.contains("more memory"));
+            }
+        }
+        assert!(ambiguous > 300 && limited < 300, "{ambiguous} {limited}");
     }
 
     #[test]
