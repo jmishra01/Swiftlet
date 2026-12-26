@@ -7,6 +7,7 @@ use std::sync::Arc;
 pub mod clr;
 pub mod earley;
 mod earley_chart;
+mod earley_steps;
 pub mod lalr;
 pub(crate) mod lr;
 mod lr_grammar;
