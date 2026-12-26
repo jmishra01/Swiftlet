@@ -44,10 +44,7 @@ fn main() {
 
     for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
         println!("{algorithm}");
-        let parser = swiftlet.parser(ParserConfig {
-            algorithm,
-            ..Default::default()
-        });
+        let parser = swiftlet.parser(ParserConfig::default().algorithm(algorithm));
         for (text, expected) in [
             ("1 + 2 * 3", 7.0),
             ("8 - 3 - 2", 3.0),

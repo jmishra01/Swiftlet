@@ -81,10 +81,7 @@ y: [y] [x] (y | _z)? y?
 _z: [y]
 %right "b"
 "#;
-    let config = ParserConfig {
-        max_memory: Some(16 << 20),
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default().max_memory(Some(16 << 20));
     let result = time_limit::parse(grammar, "*a", config);
     assert!(matches!(
         result,

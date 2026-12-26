@@ -7,10 +7,7 @@ use swiftlet::{Parser, ParserConfig, Swiftlet};
 fn parser(grammar: &str, algorithm: Algorithm) -> Parser {
     Swiftlet::from_str(grammar)
         .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
-        .parser(ParserConfig {
-            algorithm,
-            ..Default::default()
-        })
+        .parser(ParserConfig::default().algorithm(algorithm))
 }
 
 /// LR(1) but not LALR(1): `x` and `y` need to know what came before "c".

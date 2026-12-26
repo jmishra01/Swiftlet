@@ -122,18 +122,17 @@ fn run(
     explicit: bool,
     keep_all_tokens: bool,
 ) -> Result<Vec<Row>, Failure> {
-    let config = ParserConfig {
-        start: start.to_string(),
-        algorithm,
-        ambiguity: if explicit {
+    let config = ParserConfig::default()
+        .start(start.to_string())
+        .algorithm(algorithm)
+        .ambiguity(if explicit {
             Ambiguity::Explicit
         } else {
             Ambiguity::Resolve
-        },
-        debug: false,
-        max_memory: None,
-        keep_all_tokens,
-    };
+        })
+        .debug(false)
+        .max_memory(None)
+        .keep_all_tokens(keep_all_tokens);
     let offsets = utf16_offsets(text);
     let ast = Swiftlet::from_str(grammar)
         // Anything that fails while loading is about the grammar, even a position.

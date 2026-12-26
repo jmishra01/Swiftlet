@@ -12,11 +12,11 @@ fn main() {
         %ignore WS
         "#;
 
-    let conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        start: "s".to_string(),
-        ..Default::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start("s".to_string()),
+    );
 
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))

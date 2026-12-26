@@ -209,10 +209,7 @@ mod tests {
 
     #[test]
     fn builder_parse_with_clr() {
-        let parser_opt = Arc::new(ParserConfig {
-            algorithm: Algorithm::CLR,
-            ..ParserConfig::default()
-        });
+        let parser_opt = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
         let parser_frontend = test_frontend(grammar_text(), parser_opt.clone());
         let builder = ParserEngine::new(parser_frontend, parser_opt);
 

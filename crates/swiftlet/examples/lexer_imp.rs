@@ -7,11 +7,11 @@ fn main() {
     start: "select" "selectbar"
     "#;
 
-    let po = Arc::new(ParserConfig {
-        debug: true,
-        algorithm: Algorithm::CLR,
-        ..Default::default()
-    });
+    let po = Arc::new(
+        ParserConfig::default()
+            .debug(true)
+            .algorithm(Algorithm::CLR),
+    );
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(po.clone()))
         .expect("failed to build parser");

@@ -8,11 +8,11 @@ fn main() {
     DIGIT: "0" .. "9"
     "#;
 
-    let conf = Arc::new(ParserConfig {
-        start: "s".to_string(),
-        ambiguity: Ambiguity::Explicit,
-        ..Default::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .start("s".to_string())
+            .ambiguity(Ambiguity::Explicit),
+    );
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");

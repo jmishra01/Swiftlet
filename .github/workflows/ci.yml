@@ -45,6 +45,25 @@ jobs:
           RUSTDOCFLAGS: -D warnings
         run: cargo doc --workspace --all-features --no-deps
 
+  semver:
+    name: Semver compatibility
+    runs-on: ubuntu-latest
+    # Advisory until 1.0: before 1.0 a minor release may break the API, so this job
+    # only reports breaking changes against the last published version. Remove
+    # `continue-on-error` when 1.0 is released, so breaking changes fail the build.
+    continue-on-error: true
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install cargo-semver-checks
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+
+      - name: Check for breaking changes
+        run: cargo semver-checks --package swiftlet --package swiftlet-macros --all-features
+
   minimum-rust:
     name: Minimum Rust version
     runs-on: ubuntu-latest

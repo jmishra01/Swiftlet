@@ -80,10 +80,7 @@ const ALGORITHMS: [(&str, Algorithm); 3] = [
 ];
 
 fn config(algorithm: &Algorithm) -> Arc<ParserConfig> {
-    Arc::new(ParserConfig {
-        algorithm: algorithm.clone(),
-        ..Default::default()
-    })
+    Arc::new(ParserConfig::default().algorithm(algorithm.clone()))
 }
 
 /// Measures creating a parser from a loaded grammar, which includes the CLR and LALR tables.

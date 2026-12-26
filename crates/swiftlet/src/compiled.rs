@@ -401,10 +401,7 @@ mod tests {
     #[test]
     fn data_of_another_version_is_not_used() {
         let grammar = "start: \"a\"";
-        let config = ParserConfig {
-            algorithm: Algorithm::LALR,
-            ..ParserConfig::default()
-        };
+        let config = ParserConfig::default().algorithm(Algorithm::LALR);
         let original = Swiftlet::from_str(grammar).unwrap().parser(config.clone());
         let mut data = encode(&original).unwrap();
         assert!(decode(&data, config.clone(), None).is_some());

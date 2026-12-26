@@ -9,11 +9,9 @@ use swiftlet::{Ambiguity, ParserConfig};
 
 /// Returns the number of trees, or `None` if they need too much memory.
 fn count_trees(grammar: &'static str, text: &'static str) -> Option<usize> {
-    let config = ParserConfig {
-        ambiguity: Ambiguity::Explicit,
-        max_memory: Some(32 << 20),
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default()
+        .ambiguity(Ambiguity::Explicit)
+        .max_memory(Some(32 << 20));
     match time_limit::parse(grammar, text, config) {
         Ok(Ast::Tree(name, trees)) if name.as_str() == "_ambiguity" => Some(trees.len()),
         Ok(_) => Some(1),

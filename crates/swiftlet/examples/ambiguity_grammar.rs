@@ -3,7 +3,8 @@ use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 
 fn main() {
-    // TODO: This grammar has failed intermittently in the past.
+    // Shows the two derivations of `id + id - id` under one `_ambiguity` node.
+    // The test `explicit_ambiguity_is_the_same_on_every_run` checks that this output is stable.
     let text = r#"
         e: t
         x: t "+" t
@@ -14,13 +15,13 @@ fn main() {
         %ignore WS
         "#;
 
-    let conf = Arc::new(ParserConfig {
-        start: "e".to_string(),
-        algorithm: Algorithm::Earley,
-        ambiguity: Ambiguity::Explicit,
-        debug: true,
-        ..ParserConfig::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .start("e".to_string())
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .debug(true),
+    );
 
     let text_parser = Swiftlet::from_str(text)
         .map(|grammar| grammar.parser(conf))

@@ -800,11 +800,6 @@ impl LrParser {
 }
 
 impl ParserBackend for LrParser {
-    /// Returns a reference to the parser frontend (no Arc clone).
-    fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
-        &self.parser_frontend
-    }
-
     /// Reports the first conflict that precedence and rule priorities do not settle.
     fn check(&self) -> Result<(), SwiftletError> {
         match self.table.first_conflict() {

@@ -79,7 +79,7 @@ impl Options {
     fn config(&self) -> Result<ParserConfig> {
         let mut config = ParserConfig::default();
         if let Some(algorithm) = &self.algorithm {
-            config.algorithm = match algorithm.to_string().as_str() {
+            let algorithm = match algorithm.to_string().as_str() {
                 "Earley" => Algorithm::Earley,
                 "CLR" => Algorithm::CLR,
                 "LALR" => Algorithm::LALR,
@@ -90,9 +90,10 @@ impl Options {
                     ));
                 }
             };
+            config = config.algorithm(algorithm);
         }
         if let Some(ambiguity) = &self.ambiguity {
-            config.ambiguity = match ambiguity.to_string().as_str() {
+            let ambiguity = match ambiguity.to_string().as_str() {
                 "Resolve" => Ambiguity::Resolve,
                 "Explicit" => Ambiguity::Explicit,
                 _ => {
@@ -102,29 +103,30 @@ impl Options {
                     ));
                 }
             };
+            config = config.ambiguity(ambiguity);
         }
         if let Some(start) = &self.start {
-            config.start = start.value();
+            config = config.start(start.value());
         }
         if let Some(keep_all_tokens) = &self.keep_all_tokens {
-            config.keep_all_tokens = keep_all_tokens.value;
+            config = config.keep_all_tokens(keep_all_tokens.value);
         }
         Ok(config)
     }
 
-    /// Returns the fields of the `ParserConfig` that the generated code creates.
-    fn fields(&self) -> TokenStream {
+    /// Returns the setter calls that the generated code makes on `ParserConfig::default()`.
+    fn setters(&self) -> TokenStream {
         let algorithm = self.algorithm.iter();
         let start = self.start.iter();
         let ambiguity = self.ambiguity.iter();
         let keep_all_tokens = self.keep_all_tokens.iter();
         let max_memory = self.max_memory.iter();
         quote! {
-            #(algorithm: ::swiftlet::grammar::Algorithm::#algorithm,)*
-            #(start: ::std::string::String::from(#start),)*
-            #(ambiguity: ::swiftlet::Ambiguity::#ambiguity,)*
-            #(keep_all_tokens: #keep_all_tokens,)*
-            #(max_memory: ::std::option::Option::Some(#max_memory),)*
+            #(.algorithm(::swiftlet::grammar::Algorithm::#algorithm))*
+            #(.start(::std::string::String::from(#start)))*
+            #(.ambiguity(::swiftlet::Ambiguity::#ambiguity))*
+            #(.keep_all_tokens(#keep_all_tokens))*
+            #(.max_memory(::std::option::Option::Some(#max_memory)))*
         }
     }
 }
@@ -318,7 +320,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         options,
         text,
     } = &grammar;
-    let fields = options.fields();
+    let setters = options.setters();
     let create = match compiled::encode(&parser) {
         Some(tables) => {
             let tables = Literal::byte_string(&tables);
@@ -358,11 +360,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             pub fn parser() -> &'static ::swiftlet::Parser {
                 static PARSER: ::std::sync::LazyLock<::swiftlet::Parser> =
                     ::std::sync::LazyLock::new(|| {
-                        #[allow(clippy::needless_update)]
-                        let config = ::swiftlet::ParserConfig {
-                            #fields
-                            ..::std::default::Default::default()
-                        };
+                        let config = ::swiftlet::ParserConfig::default() #setters;
                         #create
                     });
                 &PARSER

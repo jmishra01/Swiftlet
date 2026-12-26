@@ -35,10 +35,10 @@ const TERMINALS: &str = r#"
 
 fn configs(algorithms: &[Algorithm]) -> Vec<ParserConfig> {
     let configs = algorithms.iter().flat_map(|algorithm| {
-        [true, false].map(|keep_all_tokens| ParserConfig {
-            algorithm: algorithm.clone(),
-            keep_all_tokens,
-            ..ParserConfig::default()
+        [true, false].map(|keep_all_tokens| {
+            ParserConfig::default()
+                .algorithm(algorithm.clone())
+                .keep_all_tokens(keep_all_tokens)
         })
     });
     configs.collect()
@@ -160,10 +160,10 @@ fn unsuitable_data_is_not_read() {
     for length in 0..data.len() {
         assert!(decode(&data[..length], config.clone(), None).is_none());
     }
-    let with = |algorithm, start: &str| ParserConfig {
-        algorithm,
-        start: start.to_string(),
-        ..ParserConfig::default()
+    let with = |algorithm, start: &str| {
+        ParserConfig::default()
+            .algorithm(algorithm)
+            .start(start.to_string())
     };
     assert!(decode(&data, with(Algorithm::LALR, "start"), None).is_some());
     assert!(decode(&data, with(Algorithm::CLR, "start"), None).is_none());

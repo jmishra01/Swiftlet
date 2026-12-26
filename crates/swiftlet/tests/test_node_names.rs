@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use swiftlet::Ambiguity;
 use swiftlet::preclude::*;
 
-fn configs() -> Vec<ParserConfig> {
+fn configs() -> Vec<(ParserConfig, Ambiguity)> {
     let mut configs = Vec::new();
     for (algorithm, ambiguity) in [
         (Algorithm::Earley, Ambiguity::Resolve),
@@ -13,12 +13,11 @@ fn configs() -> Vec<ParserConfig> {
         (Algorithm::LALR, Ambiguity::Resolve),
     ] {
         for keep_all_tokens in [true, false] {
-            configs.push(ParserConfig {
-                algorithm: algorithm.clone(),
-                ambiguity: ambiguity.clone(),
-                keep_all_tokens,
-                ..ParserConfig::default()
-            });
+            let config = ParserConfig::default()
+                .algorithm(algorithm.clone())
+                .ambiguity(ambiguity.clone())
+                .keep_all_tokens(keep_all_tokens);
+            configs.push((config, ambiguity.clone()));
         }
     }
     configs
@@ -48,12 +47,10 @@ fn texts(characters: &str, length: usize) -> Vec<String> {
 }
 
 fn names(grammar: &str, start: &str, algorithm: Algorithm, keep_all_tokens: bool) -> Vec<String> {
-    let config = ParserConfig {
-        start: start.to_string(),
-        algorithm,
-        keep_all_tokens,
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default()
+        .start(start.to_string())
+        .algorithm(algorithm)
+        .keep_all_tokens(keep_all_tokens);
     Swiftlet::from_str(grammar)
         .unwrap()
         .parser(config)
@@ -126,12 +123,9 @@ fn trees_have_no_other_names() {
             grammar += &format!("{expand}{name}: {}\n", alternatives.join(" | "));
         }
         let swiftlet = Swiftlet::from_str(&grammar).unwrap();
-        for config in configs() {
+        for (config, ambiguity) in configs() {
             // Such trees can be too many to list.
-            let config = ParserConfig {
-                max_memory: Some(1_000_000),
-                ..config
-            };
+            let config = config.max_memory(Some(1_000_000));
             let parser = swiftlet.parser(config.clone());
             let expected: BTreeSet<String> = parser.node_names().into_iter().collect();
             let mut found = BTreeSet::new();
@@ -146,7 +140,7 @@ fn trees_have_no_other_names() {
             );
             left_out += usize::from(!expected.contains("x"));
             // Only this mode shows every tree, but `_ambiguity` just for ambiguous grammars.
-            if matches!(config.ambiguity, Ambiguity::Explicit) {
+            if matches!(ambiguity, Ambiguity::Explicit) {
                 found.insert("_ambiguity".to_string());
                 total += 1;
                 exact += usize::from(found == expected);
