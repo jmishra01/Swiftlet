@@ -586,7 +586,7 @@ impl EarleyParser {
                 continue;
             }
             match self.rules.step(place) {
-                Step::Complete => chart.complete(item, use_leo),
+                Step::Complete => chart.complete(item, use_leo, tokenizer),
                 Step::NonTerminal(symbol) => {
                     let entry = chart.entry(symbol);
                     chart.predict(entry);
@@ -1586,6 +1586,41 @@ mod tests {
 
                 let plain = plain(&frontend, &ambiguity);
                 assert_eq!(outcome(&limited, &text(30)), outcome(&plain, &text(30)));
+            }
+        }
+    }
+
+    /// Leo transitions are not enough here, since every text has several trees.
+    #[test]
+    fn ambiguous_lists_before_their_separator_take_linear_space() {
+        let list = r#"
+            start: value
+            value: "a" | "[" list "]" | "[" list "," "]"
+            list: value "," list | value | value "!" | value mark
+            mark.2: "!"
+            %import WS
+            %ignore WS
+        "#;
+        let frontend = load_grammar(&normalize_grammar(list)).unwrap();
+        for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
+            let config = ParserConfig {
+                ambiguity: ambiguity.clone(),
+                max_memory: Some(20_000_000),
+                ..ParserConfig::default()
+            };
+            let limited = EarleyParser::new(frontend.clone(), Arc::new(config));
+            assert!(limited.tables.set(None).is_ok());
+            let plain = plain(&frontend, &ambiguity);
+            for (start, end) in [
+                ("[", "!]"),
+                ("[", "! , ]"),
+                ("[[a!],", "]"),
+                ("[[a!,],", ",]"),
+            ] {
+                let text = |length: usize| format!("{start}{}{end}", vec!["a"; length].join(" , "));
+                let tree = outcome(&limited, &text(3000));
+                assert!(!tree.starts_with("error"), "{tree}");
+                assert_eq!(outcome(&limited, &text(20)), outcome(&plain, &text(20)));
             }
         }
     }

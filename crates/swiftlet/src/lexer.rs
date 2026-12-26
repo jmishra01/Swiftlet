@@ -827,6 +827,18 @@ impl Tokenizer {
         &self.text
     }
 
+    /// Runs `f` on what follows the token that `terminal` matches at the cursor, if it matches.
+    pub(crate) fn look_past<T>(
+        &self,
+        terminal: &TerminalDef,
+        f: impl FnOnce(LookAhead) -> T,
+    ) -> Option<T> {
+        let probe = self.probe(terminal)?;
+        let mut next = self.clone();
+        next.commit_position(probe.next_start, probe.next_line);
+        Some(next.look_ahead(f))
+    }
+
     /// Goes back to the start of the text.
     pub(crate) fn restart(&mut self) {
         self.commit_position(0, 0);
