@@ -5,6 +5,7 @@ use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, Choice, DottedRules, Item, Step, to_id};
+use crate::parser::earley_steps::Steps;
 use crate::parser::lalr::LalrParser;
 use crate::parser::lr::ActionBuilder;
 use crate::parser::lr::{Failure, LrParser};
@@ -781,9 +782,13 @@ impl EarleyParser {
 
     /// Reduces every item below `root` to its best derivation, which `build_sequence` then uses.
     ///
-    /// `%left` and `%right` decide first: see `compare_precedence`. Otherwise the best derivation
-    /// has the highest sum of rule priorities, and on a tie the first one found stays.
-    /// Derivations that contain themselves are skipped.
+    /// `%left` and `%right` decide first. An LR parser would build either tree with a series of
+    /// shifts and reductions. At the first step where the two differ it is in the same state for
+    /// both, so that is the conflict that it would have to settle. Deciding by that step gives the
+    /// tree that CLR and LALR build.
+    ///
+    /// Otherwise the best derivation has the highest sum of rule priorities, and on a tie the
+    /// first one found stays. Derivations that contain themselves are skipped.
     fn prefer_derivations(&self, chart: &mut Chart, root: u32) -> Result<(), SwiftletError> {
         /// An item being evaluated: the derivation to look at next, and the best one so far.
         struct Frame {
@@ -797,7 +802,10 @@ impl EarleyParser {
             best: None,
         };
 
-        let uses_precedence = self.parser_frontend.get_parser().uses_precedence();
+        let grammar = self.parser_frontend.get_parser();
+        let mut steps = grammar
+            .uses_precedence()
+            .then(|| Steps::new(&self.rules, grammar));
         let memory = self.memory();
         memory.add(chart.bytes() + chart.items.len() * size_of::<u32>())?;
 
@@ -814,7 +822,14 @@ impl EarleyParser {
                 // score, so that it is tried again when reached some other way.
                 if let Some((mut score, best)) = top.best {
                     chart.prefer(item, best);
-                    if matches!(self.rules.step(chart.items[item].place), Step::Complete) {
+                    let Item {
+                        place, backpointer, ..
+                    } = chart.items[item];
+                    let is_complete = self.rules.step(place) == Step::Complete;
+                    if let Some(steps) = &mut steps {
+                        steps.finish(&ranks, &backpointer, is_complete.then_some(place));
+                    }
+                    if is_complete {
                         let priority = chart.rule(item).rule_option.declared_priority();
                         score = score.saturating_add(priority);
                     }
@@ -848,19 +863,20 @@ impl EarleyParser {
                     ranks[part as usize] = ACTIVE;
                     stack.push(frame(chart, part));
                     memory.check(
-                        scores.len() * 2 * size_of::<usize>()
+                        steps.as_ref().map_or(0, Steps::bytes)
+                            + scores.len() * 2 * size_of::<usize>()
                             + stack.len() * 2 * size_of::<Frame>(),
                     )?;
                 }
                 Some(_) => top.next = chart.next_choice(choice),
                 None => {
                     let is_better = top.best.is_none_or(|(best_score, best)| {
-                        uses_precedence
-                            .then(|| {
+                        steps
+                            .as_mut()
+                            .and_then(|steps| {
                                 let best = chart.derivation(item, best);
-                                self.compare_precedence(chart, &ranks, backpointer, best)
+                                steps.prefers(chart, &ranks, backpointer, best)
                             })
-                            .flatten()
                             .unwrap_or(score > best_score)
                     });
                     if is_better {
@@ -871,101 +887,6 @@ impl EarleyParser {
             }
         }
         Ok(())
-    }
-
-    /// Returns whether `%left` and `%right` prefer the derivation `new` of an item to `best`, or
-    /// `None` if they do not decide.
-    ///
-    /// An LR parser would build either tree with a series of shifts and reductions. At the first
-    /// step where the two differ it is in the same state for both, so that is the conflict that
-    /// it would have to settle. Deciding by that step gives the tree that CLR and LALR build.
-    ///
-    /// All items below both derivations must have their rank in `ranks`, and only their best
-    /// derivation.
-    fn compare_precedence<'c>(
-        &self,
-        chart: &'c Chart<'c>,
-        ranks: &[u32],
-        new: &'c Backpointer,
-        best: &'c Backpointer,
-    ) -> Option<bool> {
-        /// A parser step that is still to come. Items stand for all steps that build them.
-        #[derive(Clone, Copy)]
-        enum Action<'c> {
-            Item(u32),
-            Shift(&'c Token),
-            Reduce(&'c Rule),
-        }
-        /// Queues the steps of a derivation. Steps are taken from the end.
-        fn push<'c>(
-            chart: &'c Chart<'c>,
-            backpointer: &'c Backpointer,
-            steps: &mut Vec<Action<'c>>,
-        ) {
-            match backpointer {
-                // Leo items only exist when a single derivation is kept, and finished items have
-                // just the best one.
-                Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {}
-                Backpointer::Scan { parent, token } => {
-                    steps.push(Action::Shift(&chart.tokens[*token]));
-                    steps.push(Action::Item(*parent));
-                }
-                Backpointer::Complete { parent, completer } => {
-                    steps.push(Action::Reduce(chart.rule(*completer)));
-                    steps.push(Action::Item(*completer));
-                    steps.push(Action::Item(*parent));
-                }
-            }
-        }
-
-        let grammar = self.parser_frontend.get_parser();
-        let rank = |step: &Action| match step {
-            Action::Item(item) => match ranks[*item as usize] {
-                UNRANKED | ACTIVE => None,
-                rank => Some(rank),
-            },
-            _ => None,
-        };
-        let (mut left, mut right) = (Vec::new(), Vec::new());
-        push(chart, new, &mut left);
-        push(chart, best, &mut right);
-
-        loop {
-            let (new, best) = (*left.last()?, *right.last()?);
-            // An item is finished after everything below it. Opening the later one first
-            // therefore never misses an item that both have, which can be skipped as a whole.
-            let (new_rank, best_rank) = (rank(&new), rank(&best));
-            if new_rank.is_some() && new_rank == best_rank {
-                left.pop();
-                right.pop();
-                continue;
-            }
-            let (steps, step) = if new_rank > best_rank {
-                (&mut left, new)
-            } else {
-                (&mut right, best)
-            };
-            if let Action::Item(item) = step {
-                steps.pop();
-                push(chart, &chart.items[item].backpointer, steps);
-                continue;
-            }
-            match (new, best) {
-                (Action::Reduce(rule), Action::Shift(token)) => {
-                    return grammar.prefers_reduce(rule, &token.terminal);
-                }
-                (Action::Shift(token), Action::Reduce(rule)) => {
-                    return grammar
-                        .prefers_reduce(rule, &token.terminal)
-                        .map(|reduce| !reduce);
-                }
-                (Action::Shift(new), Action::Shift(best)) if new.terminal == best.terminal => {}
-                (Action::Reduce(new), Action::Reduce(best)) if std::ptr::eq(new, best) => {}
-                _ => return None,
-            }
-            left.pop();
-            right.pop();
-        }
     }
 
     /// Reports that no terminal expected in the last column matches at the current position.
@@ -1489,6 +1410,63 @@ mod tests {
             assert_eq!(Some(sum(&tree)), trees.iter().map(sum).max(), "{text:?}");
         }
         assert!(ambiguous > 50, "{ambiguous}");
+    }
+
+    /// In tests, `Steps::prefers` compares every result to that of a plain search. So this only
+    /// has to get there in many ways: with empty rules, cycles, and rules that share a beginning.
+    #[test]
+    fn precedence_and_priorities_work_with_random_grammars() {
+        const PARTS: [&str; 14] = [
+            "e", "e", "e", "x", "y", "_z", "\"+\"", "\"*\"", "\"a\"", "\"b\"", "\"+\"?", "y?",
+            "e*", "W",
+        ];
+        let mut state = 0x1234_5678_9abc_def1_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let (mut accepted, mut changed) = (0, 0);
+        for _ in 0..6000 {
+            let mut grammar = "start: e\ne: \"a\" | e \"+\" e | e \"*\" e\n".to_string();
+            for name in ["e", "x", "y", "_z"] {
+                let choices: Vec<String> = (0..1 + random(3))
+                    .map(|_| {
+                        let length = usize::from(random(6) > 0) * (1 + random(4));
+                        let symbols = (0..length).map(|_| PARTS[random(PARTS.len())]);
+                        symbols.collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                let priority = ["", "", ".1", ".3"][random(4)];
+                let priority = if name == "e" { "" } else { priority };
+                grammar += &format!("{name}{priority}: {}\n", choices.join(" | "));
+            }
+            grammar += "W: /[ab]+/\n";
+            let without = load_grammar(&grammar);
+            for operator in ["\"+\"", "\"*\"", "\"a\"", "\"b\""] {
+                // Declaring a terminal that no rule uses is an error.
+                if random(3) > 0 || operator == "\"+\"" {
+                    grammar += &format!("{} {operator}\n", ["%left", "%right"][random(2)]);
+                }
+            }
+            let (Ok(without), Ok(frontend)) = (without, load_grammar(&grammar)) else {
+                continue;
+            };
+            let mut parser = without_tables(&frontend, &Ambiguity::Resolve);
+            parser.shortcut = None;
+            let other = without_tables(&without, &Ambiguity::Resolve);
+            for _ in 0..8 {
+                let text: String = (0..random(12))
+                    .map(|_| ["+a", "*a", "a", "b", "+", "*"][random(6)])
+                    .collect();
+                let text = format!("a{text}");
+                let result = outcome(&parser, &text);
+                accepted += u32::from(!result.starts_with("error"));
+                changed += u32::from(result != outcome(&other, &text));
+            }
+        }
+        assert!(accepted > 1000 && changed > 300, "{accepted} {changed}");
     }
 
     #[test]
