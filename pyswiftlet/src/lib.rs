@@ -468,7 +468,8 @@ impl Drop for Tree {
         Python::attach(|py| {
             let mut pending = std::mem::take(&mut self.children);
             while let Some(child) = pending.pop() {
-                if child.get_refcnt(py) == 1
+                // SAFETY: `child` is a live object and the interpreter is attached.
+                if unsafe { pyo3::ffi::Py_REFCNT(child.as_ptr()) } == 1
                     && let Ok(tree) = child.bind(py).cast::<Tree>()
                     && let Ok(mut tree) = tree.try_borrow_mut()
                 {
