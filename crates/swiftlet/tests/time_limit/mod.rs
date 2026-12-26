@@ -8,7 +8,7 @@ use swiftlet::error::SwiftletError;
 use swiftlet::{ParserConfig, Swiftlet};
 
 /// The parses take milliseconds, so this leaves enough time for a slow or busy machine.
-const LIMIT: Duration = Duration::from_secs(5);
+const LIMIT: Duration = Duration::from_secs(2);
 
 /// Returns the result of `run`, or panics if it takes longer than `limit`.
 ///
