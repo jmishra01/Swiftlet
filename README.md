@@ -1,4 +1,4 @@
-# <img src="images/Swiftlet-Icon.png" width=80 height=80/> Swiftlet - Text parsing library
+# <img src="https://github.com/jmishra01/Swiftlet/blob/main/images/Swiftlet-Icon.png" width=80 height=80/> Swiftlet - Text parsing library
 [![CI](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
 [![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
