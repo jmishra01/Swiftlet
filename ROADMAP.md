@@ -18,5 +18,5 @@ This roadmap lists what we plan to work on next. It has no fixed dates. Each rel
 
 ## Longer term
 
-- **Stable API at 1.0.** Until 1.0, a new minor version can contain breaking changes. Define the criteria for 1.0 and list the changes still needed to reach it.
+- **A stable API, later.** No 1.0 release is planned yet, so a new minor version can still contain breaking changes. If 1.0 is planned later, define its criteria and list the changes still needed to reach it.
 - **More documentation and examples.** Worked examples for real uses such as config files, small languages and log parsing.

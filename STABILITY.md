@@ -1,6 +1,6 @@
 # Stability
 
-This page lists which parts of Swiftlet are public promises and which are internal. It applies to the Rust crates `swiftlet` and `swiftlet-macros`. Until 1.0, a new minor version may contain breaking changes; each one is listed under **Changed** in the [changelog](CHANGELOG.md). From 1.0 on, the stable items below follow semantic versioning.
+This page lists which parts of Swiftlet are public promises and which are internal. It applies to the Rust crates `swiftlet` and `swiftlet-macros`. Until a 1.0 release, a new minor version may contain breaking changes; each one is listed under **Changed** in the [changelog](CHANGELOG.md). No 1.0 release is planned yet. The rules below are the plan for when one is.
 
 ## Stable (public promise)
 
@@ -40,7 +40,7 @@ These are not promises. Modules marked "private" are no longer reachable from ou
 
 - Private modules: `engine`, `parser`, `parser_frontends`, `lexer`, `transform`, `scanner`, `node_names`, `macros`, `common`
 - `#[doc(hidden)]` modules: `compiled` (the `grammar!` macro's generated code calls it) and `load_grammar` (a benchmark uses it)
-- Inside the public `grammar` module, only `Algorithm` is stable. `Rule` and `create_rules` are internal, and they will be made private before 1.0.
+- Inside the public `grammar` module, only `Algorithm` is stable. `Rule` and `create_rules` are internal, and they will be made private in a future release.
 - `Token.terminal` holds a `Symbol`, which is internal. Its type is not nameable from outside, but its `str` methods on `Token` are stable.
 - The functions `describe`, `encode`, `decode` and `parser` in `compiled`, and the types `Description`, `Terminal`, `Pattern`, `Found`, `Lexer`
 - The text printed with `debug` set to true
