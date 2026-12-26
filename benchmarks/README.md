@@ -1,8 +1,8 @@
 # Benchmarks
 
-Two comparisons that you can run yourself: with [Lark in Python](#swiftlet-and-lark-in-python), and with
-[other Rust parsers](#swiftlet-and-other-rust-parsers). Speed depends on the grammar, the text and the machine, so
-measure your own case before you choose a library.
+Two benchmarks that you can run yourself: a [comparison with Lark in Python](#swiftlet-and-lark-in-python), and the
+[speed of Swiftlet in Rust](#swiftlet-in-rust). Speed depends on the grammar, the text and the machine, so measure your
+own case.
 
 ## Swiftlet and Lark, in Python
 
@@ -79,58 +79,28 @@ version 0.8.0 with CPython 3.14.11:
 | JSON | 6.9x faster | 8.3x faster | 11.0x faster | 72.1x faster | 79.7x faster | 156.4x faster |
 | SQL | 6.7x faster | 7.9x faster | 10.1x faster | 77.1x faster | 81.5x faster | 142.7x faster |
 
-## Swiftlet and other Rust parsers
+## Swiftlet in Rust
 
-Compares the speed of Swiftlet with other Rust parser crates. Each one parses the same
-generated JSON texts and builds the same value, which is checked before anything is timed.
+Parses generated JSON texts with each algorithm and builds a value from the tree, which is checked before anything is
+timed.
 
 ```bash
-make compare-parsers                     # all parsers, takes about a minute after building
-make compare-parsers PARSER=swiftlet     # only parsers with "swiftlet" in their name
+make compare-parsers PARSER=swiftlet
 ```
 
-This folder is a separate package, not part of the main workspace, so its dependencies do not affect
-other builds. Building it needs a C compiler for tree-sitter.
+This folder is a separate package, not part of the main workspace, so its dependencies do not affect other builds.
+Building it needs a C compiler.
 
 ### Results
 
 Median times of version 0.9.0 on an Apple M1 Pro with Rust 1.95, on 2026-12-26. Other programs were running:
 
-| Parser | 2 KB | 100 KB | 1 MB | Speed at 1 MB |
+| Algorithm | 2 KB | 100 KB | 1 MB | Speed at 1 MB |
 |---|---|---|---|---|
-| swiftlet LALR | 0.040 ms | 1.714 ms | 17.792 ms | 56.2 MB/s |
-| swiftlet CLR | 0.039 ms | 1.697 ms | 17.604 ms | 56.8 MB/s |
-| swiftlet Earley | 0.039 ms | 1.664 ms | 17.319 ms | 57.8 MB/s |
-| winnow | 0.007 ms | 0.315 ms | 3.221 ms | 310.6 MB/s |
-| nom | 0.008 ms | 0.364 ms | 3.704 ms | 270.0 MB/s |
-| peg | 0.008 ms | 0.358 ms | 3.560 ms | 280.9 MB/s |
-| chumsky | 0.016 ms | 0.701 ms | 6.974 ms | 143.4 MB/s |
-| lalrpop | 0.032 ms | 0.812 ms | 7.935 ms | 126.0 MB/s |
-| pest | 0.032 ms | 1.378 ms | 15.776 ms | 63.4 MB/s |
-| lrpar | 0.149 ms | 6.378 ms | 63.835 ms | 15.7 MB/s |
-| tree-sitter | 0.165 ms | 7.349 ms | 75.351 ms | 13.3 MB/s |
-| rustemo LR | 0.189 ms | 8.241 ms | 86.526 ms | 11.6 MB/s |
-| rustemo GLR | 0.687 ms | 208.519 ms | - | - |
-| santiago | 1.196 ms | 55.403 ms | 606.739 ms | 1.6 MB/s |
-| earlgrey | 2.408 ms | 106.339 ms | 1042.704 ms | 1.0 MB/s |
+| LALR | 0.040 ms | 1.714 ms | 17.792 ms | 56.2 MB/s |
+| CLR | 0.039 ms | 1.697 ms | 17.604 ms | 56.8 MB/s |
+| Earley | 0.039 ms | 1.664 ms | 17.319 ms | 57.8 MB/s |
 
-Swiftlet, santiago and earlgrey take their grammar at runtime. The others were built ahead of
-time here, or are written directly in Rust, which allows optimizations that Swiftlet cannot use.
-
-### Reading the results
-
-- JSON is one simple, unambiguous format. The results say nothing about ambiguous grammars,
-  error messages or memory use.
+- JSON is one simple, unambiguous format. The results say nothing about ambiguous grammars, error messages or memory use.
 - The time includes building the value and freeing it. Strings keep their escapes.
-- santiago and earlgrey have tokens that own their text, so they also copy every string.
-- tree-sitter also records what it needs to update a tree after an edit.
-- rustemo GLR skips the 1 MB text, which takes it more than half a minute per run.
 - Results vary by several percent between runs. Compare only numbers from the same run.
-
-### Adding a parser
-
-Add a module to `src/parsers` that turns a text into a `Value`, and list it in `entries` in
-`src/main.rs`.
-
-santiago is licensed under the GPL-3.0. That is no problem for running this package, but do not
-distribute a compiled binary of it under the MIT license.

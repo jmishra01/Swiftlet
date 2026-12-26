@@ -6,6 +6,9 @@ rust-version = "1.88"
 description = "Compares the speed of swiftlet with other Rust parser crates"
 publish = false
 
+# santiago is licensed under the GPL-3.0. That is no problem for running this package, but do not
+# distribute a compiled binary of it under the MIT license.
+
 # Keeps the dependencies below out of the main workspace.
 [workspace]
 
