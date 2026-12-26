@@ -21,6 +21,12 @@ const PREDICTED: u32 = NONE - 1;
 /// Waiting lists that are longer than this are split into `Run`s.
 const LONG: u32 = 16;
 
+/// If more items than this were advanced in one column, the chart starts to leave out completed
+/// rules that nothing can follow. Working out which ones takes longer than parsing a short text,
+/// and is only worth it if every column completes many rules. The texts in unit tests are too short
+/// for that.
+const CROWDED: usize = if cfg!(test) { 0 } else { 32 };
+
 /// What comes after the dot of an item.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Step {
@@ -38,6 +44,8 @@ pub(crate) struct DottedRules {
     /// Index in `rules` of the rule that each place belongs to.
     rule_of: Vec<u32>,
     rules: Vec<Arc<Rule>>,
+    /// The non-terminal that each of `rules` belongs to.
+    origins: Vec<u32>,
     /// Places at the start of the rules of each non-terminal.
     starts: Vec<Vec<u32>>,
     /// Terminals with their definition, if they have one.
@@ -45,72 +53,110 @@ pub(crate) struct DottedRules {
     live: LivePlaces,
 }
 
-/// Tells which places are live, given how the text goes on. An item at any other place waits for
-/// something that cannot start there. It never advances, and neither does any item that is only
-/// predicted because of it, so leaving them out changes nothing else.
+/// Tells which places are live, given how the text goes on. An item at any other place cannot be
+/// part of a tree, since neither the rest of its rule nor what follows the rule can start there.
+///
+/// All items that such an item leads to are at places that are not live either. So leaving them
+/// out does not even change the order in which the others are found, which decides between trees.
+///
+/// The end of a rule always counts as live at first, see `CROWDED`. In a right-recursive list,
+/// every element could then complete all lists that are open, which takes quadratic time. But if a
+/// comma comes next, and no list can be followed by one, all of these can be left out.
 ///
 /// This is worked out for a byte when a text first goes on with it. Doing so for all bytes takes
 /// longer than parsing a short text.
 struct LivePlaces {
     /// A bit for each place, for each byte that the text can go on with and for the end of the
-    /// text.
+    /// text. The second half is for charts that check what can follow a rule.
     rows: Box<[OnceLock<Arc<[u64]>>]>,
-    /// The rows so far by the terminals that can start. Most bytes can start the same terminals as
-    /// some other byte.
-    known: Mutex<FxHashMap<Vec<bool>, Arc<[u64]>>>,
+    /// The rows so far by what can come next. Most bytes can start the same terminals as some
+    /// other byte.
+    known: Mutex<FxHashMap<Next, Arc<[u64]>>>,
+}
+
+/// What can come next in a text.
+#[derive(Eq, Hash, PartialEq)]
+struct Next {
+    /// Whether each terminal can.
+    terminals: Vec<bool>,
+    /// Whether the end of the text can. `None` if it does not matter what can follow a rule.
+    end: Option<bool>,
 }
 
 impl LivePlaces {
+    /// Number of different next bytes, and one for the end of the text.
+    const NEXT: usize = 257;
+
     fn new() -> Self {
         Self {
-            rows: (0..257).map(|_| OnceLock::new()).collect(),
+            rows: (0..2 * Self::NEXT).map(|_| OnceLock::new()).collect(),
             known: Mutex::default(),
         }
     }
 
     /// Returns the live places if the text goes on with `byte`, or ends if it is `None`.
-    fn get(&self, rules: &DottedRules, byte: Option<u8>) -> &[u64] {
-        self.rows[byte.map_or(256, usize::from)].get_or_init(|| {
+    fn get(&self, rules: &DottedRules, byte: Option<u8>, checks_follow: bool) -> &[u64] {
+        let row = byte.map_or(256, usize::from) + usize::from(checks_follow) * Self::NEXT;
+        self.rows[row].get_or_init(|| {
             let can_start = |(_, def): &(_, Option<Arc<TerminalDef>>)| {
                 def.as_ref().is_some_and(|def| def.can_start_with(byte))
             };
-            let terminals: Vec<bool> = rules.terminals.iter().map(can_start).collect();
+            let next = Next {
+                terminals: rules.terminals.iter().map(can_start).collect(),
+                end: checks_follow.then_some(byte.is_none()),
+            };
             let mut known = self.known.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(row) = known.get(&terminals) {
+            if let Some(row) = known.get(&next) {
                 return row.clone();
             }
-            let row: Arc<[u64]> = Self::row(rules, &terminals).into();
-            known.insert(terminals, row.clone());
+            let row: Arc<[u64]> = Self::row(rules, &next).into();
+            known.insert(next, row.clone());
             row
         })
     }
 
-    /// Marks the live places if just the marked `terminals` can come next.
-    fn row(rules: &DottedRules, terminals: &[bool]) -> Vec<u64> {
-        // A non-terminal is live if a rule of it is live at its start. That includes empty rules,
-        // but not rules that only get to a live symbol by skipping one that matches nothing:
-        // such a symbol is live itself.
-        let mut non_terminals = vec![false; rules.starts.len()];
-        let is_live = |place: u32, non_terminals: &[bool]| match rules.step(place) {
-            Step::Complete => true,
-            Step::NonTerminal(id) => non_terminals[id as usize],
-            Step::Terminal(id) => terminals[id as usize],
+    /// Marks the live places if just what `next` says can come next.
+    fn row(rules: &DottedRules, next: &Next) -> Vec<u64> {
+        let count = rules.starts.len();
+        // A non-terminal is live if a rule of it is live at its start.
+        let mut live = vec![false; count];
+        // Whether a live place can follow the non-terminal, which makes the ends of its rules
+        // live. The root comes first, and the end of the text follows it.
+        let mut followed = vec![next.end.is_none(); count];
+        followed[0] = next.end.unwrap_or(true);
+
+        let is_live = |place: usize, live: &[bool], followed: &[bool]| match rules.steps[place] {
+            Step::Complete => followed[rules.origins[rules.rule_of[place] as usize] as usize],
+            Step::NonTerminal(id) => live[id as usize],
+            Step::Terminal(id) => next.terminals[id as usize],
         };
         let mut has_changed = true;
         while has_changed {
             has_changed = false;
-            // Most rules use rules with higher numbers, so this order needs few rounds.
+            // Most rules use rules with higher numbers, so these orders need few rounds.
             for (id, starts) in rules.starts.iter().enumerate().rev() {
-                if !non_terminals[id] && starts.iter().any(|&at| is_live(at, &non_terminals)) {
-                    non_terminals[id] = true;
+                let is_start_live = |&at: &u32| is_live(at as usize, &live, &followed);
+                if !live[id] && starts.iter().any(is_start_live) {
+                    live[id] = true;
                     has_changed = true;
+                }
+            }
+            if next.end.is_some() {
+                for (place, step) in rules.steps.iter().enumerate() {
+                    if let Step::NonTerminal(id) = *step
+                        && !followed[id as usize]
+                        && is_live(place + 1, &live, &followed)
+                    {
+                        followed[id as usize] = true;
+                        has_changed = true;
+                    }
                 }
             }
         }
         let mut row = vec![0; rules.words()];
-        for place in 0..to_id(rules.steps.len()) {
-            if is_live(place, &non_terminals) {
-                row[place as usize / 64] |= 1 << (place % 64);
+        for place in 0..rules.steps.len() {
+            if is_live(place, &live, &followed) {
+                row[place / 64] |= 1 << (place % 64);
             }
         }
         row
@@ -128,6 +174,7 @@ impl DottedRules {
             steps: Vec::new(),
             rule_of: Vec::new(),
             rules: Vec::new(),
+            origins: Vec::new(),
             starts: Vec::new(),
             terminals: Vec::new(),
             live: LivePlaces::new(),
@@ -151,6 +198,7 @@ impl DottedRules {
             let id = to_id(dotted.rules.len());
             dotted.rule_of.resize(dotted.steps.len(), id);
             dotted.rules.push(rule.clone());
+            dotted.origins.push(origin);
         }
         dotted
     }
@@ -454,7 +502,10 @@ pub(crate) struct Chart<'g> {
     run_count: usize,
     /// Whether to leave out items that cannot advance.
     skips_dead: bool,
-    /// The places where items of the last column can advance, as bits.
+    /// Whether to also leave out completed rules that nothing can follow. Set from the first
+    /// `CROWDED` column on.
+    checks_follow: bool,
+    /// The live places of the last column, as bits.
     live: Vec<u64>,
     /// End of the items that the last column was started with.
     first_added: u32,
@@ -482,6 +533,7 @@ impl<'g> Chart<'g> {
             runs: Vec::new(),
             run_count: 0,
             skips_dead,
+            checks_follow: false,
             live: vec![u64::MAX; rules.words()],
             first_added: 0,
             leo_path: Vec::new(),
@@ -503,20 +555,24 @@ impl<'g> Chart<'g> {
             let rules = self.rules;
             self.live.fill(0);
             for byte in ahead.next_bytes() {
-                for (live, bits) in self.live.iter_mut().zip(rules.live.get(rules, byte)) {
+                for (live, bits) in
+                    self.live
+                        .iter_mut()
+                        .zip(rules.live.get(rules, byte, self.checks_follow))
+                {
                     *live |= bits;
                 }
             }
         }
     }
 
-    /// Returns whether `item` of the last column can advance or is complete. Only the items that
-    /// the column was started with may be unable to.
+    /// Returns whether `item` of the last column can be part of a tree. Only the items that the
+    /// column was started with may be unable to.
     pub(crate) fn can_advance(&self, item: u32) -> bool {
         item >= self.first_added || self.is_live(self.items[item].place)
     }
 
-    /// Returns whether an item at `place` in the last column can advance or is complete.
+    /// Returns whether an item at `place` in the last column can be part of a tree.
     fn is_live(&self, place: u32) -> bool {
         self.live[place as usize / 64] & (1 << (place % 64)) != 0
     }
@@ -548,6 +604,7 @@ impl<'g> Chart<'g> {
         self.first_entry = to_id(self.entries.len());
         clear(&mut self.index);
         clear(&mut self.blocks);
+        self.checks_follow |= self.advanced.len() > CROWDED;
         self.advanced.clear();
         self.last_more.clear();
         self.live.fill(u64::MAX);
@@ -756,6 +813,9 @@ impl<'g> Chart<'g> {
             && !is_empty
             && let Some(leo) = self.find_leo(entry)
         {
+            if !self.is_live(leo.top_place) {
+                return;
+            }
             self.insert(Item {
                 place: leo.top_place,
                 entry: leo.top_entry,
