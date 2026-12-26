@@ -7,8 +7,8 @@ use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, Choice, DottedRules, Item, Step, to_id};
 use crate::parser::earley_steps::Steps;
 use crate::parser::lalr::LalrParser;
-use crate::parser::lr::ActionBuilder;
-use crate::parser::lr::{Failure, LrParser};
+use crate::parser::lr::{ActionBuilder, Builder, Failure, LrParser, TreeBuilder};
+use crate::parser::lr_table::Expected;
 use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
@@ -78,6 +78,37 @@ enum BuildAllTask<'g> {
     Leave(u32),
 }
 
+/// LR tables for a grammar with `%left` or `%right`.
+struct Shortcut {
+    tables: LrParser,
+    /// All terminals, if the grammar has rule priorities. Those can favor a tree with other tokens,
+    /// so the tables are only right if there are no others to choose from.
+    all_terminals: Option<Expected>,
+}
+
+impl Shortcut {
+    /// Parses with the tables. Fails if they may not lead to the right tree.
+    fn run<B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
+    ) -> Result<B::Node, B::Error> {
+        match &self.all_terminals {
+            Some(all) => self.tables.run_certain(tokenizer, builder, all),
+            None => self.tables.run_preferred(tokenizer, builder),
+        }
+    }
+}
+
+/// What to find out about a text.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Goal {
+    Tree,
+    /// Only whether there is a tree, and the error if there is none. The tree has no nodes then.
+    /// This keeps one derivation of each item, so it takes less time and memory if there are many.
+    Check,
+}
+
 /// Earley parser implementation used for general context-free grammars.
 pub struct EarleyParser {
     parser_frontend: Arc<GrammarRuntime>,
@@ -89,7 +120,7 @@ pub struct EarleyParser {
     has_preferences: bool,
     /// Finds the tree that `%left` and `%right` prefer in linear time, for most texts. It is only
     /// a shortcut: building every derivation to choose one takes cubic time.
-    shortcut: Option<LrParser>,
+    shortcut: Option<Shortcut>,
     /// LR tables for a grammar that has no conflicts. Such a grammar is not ambiguous, so the
     /// tables lead to the same tree, only faster. `None` if it has conflicts.
     tables: OnceLock<Option<LrParser>>,
@@ -112,13 +143,21 @@ impl EarleyParser {
             grammar.rules.values().flatten(),
             parser_frontend.get_lexer(),
         );
-        let has_preferences = grammar.uses_precedence()
-            || grammar
-                .get_all_expansion()
-                .iter()
-                .any(|rule| rule.rule_option.declared_priority() > 0);
+        let has_priorities = grammar
+            .get_all_expansion()
+            .iter()
+            .any(|rule| rule.rule_option.declared_priority() > 0);
+        let has_preferences = grammar.uses_precedence() || has_priorities;
         let shortcut = Self::allows_shortcut(grammar, &parser_config).then(|| {
-            LalrParser::table_parser(parser_frontend.clone(), parser_config.clone(), false)
+            let frontend = parser_frontend.clone();
+            // `%left` and `%right` decide before rule priorities do. Conflicts that they do not
+            // settle stay conflicts, so priorities never matter where the tables find a tree.
+            let tables = LalrParser::table_parser(frontend, parser_config.clone(), false);
+            let expect_all = || tables.table().expect_all(parser_frontend.get_lexer());
+            Shortcut {
+                all_terminals: has_priorities.then(expect_all),
+                tables,
+            }
         });
         Self {
             parser_frontend,
@@ -182,11 +221,6 @@ impl EarleyParser {
             && !config.debug
             // The two parsers write the root of a hidden start rule differently.
             && !config.start.starts_with('_')
-            // Rule priorities are added up over the whole tree here.
-            && grammar
-                .get_all_expansion()
-                .iter()
-                .all(|rule| rule.rule_option.declared_priority() == 0)
     }
 
     // -- Tree reconstruction --------------------------------------------------------
@@ -434,7 +468,7 @@ impl ParserBackend for EarleyParser {
     fn parse(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
         if let Some(shortcut) = &self.shortcut {
             let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
-            if let Ok(ast) = shortcut.parse_preferred(&mut tokenizer) {
+            if let Ok(ast) = shortcut.run(&mut tokenizer, &mut TreeBuilder) {
                 return Ok(ast);
             }
         }
@@ -446,7 +480,7 @@ impl ParserBackend for EarleyParser {
                     let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
                     match tables.find_failure(&mut tokenizer) {
                         Some(failure) if failure.has_alternatives => {
-                            return self.parse_all_tokens(token_iter);
+                            return self.parse_all_tokens(token_iter, Goal::Tree);
                         }
                         Some(failure) => return self.explain(&failure, &mut tokenizer),
                         None => {}
@@ -473,7 +507,7 @@ impl EarleyParser {
         let mut result = None;
         if let Some(shortcut) = &self.shortcut {
             let mut tokenizer = self.parser_frontend.tokenizer(text);
-            result = Some(shortcut.run_preferred(&mut tokenizer, &mut builder));
+            result = Some(shortcut.run(&mut tokenizer, &mut builder));
         }
         if !matches!(result, Some(Ok(_) | Err(BuildError::Action(_))))
             && let Some(tables) = self.tables(text)
@@ -490,14 +524,37 @@ impl EarleyParser {
 
     /// Parses without LR tables.
     pub(crate) fn parse_items(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+        self.parse_for(Goal::Tree, token_iter)
+    }
+
+    fn parse_for(&self, goal: Goal, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
         let mut has_alternatives = false;
-        let result = self.parse_preferred(token_iter, &mut has_alternatives);
+        let result = self.parse_preferred(token_iter, &mut has_alternatives, goal);
         // Following all tokens takes more memory still.
         let is_unexpected = matches!(result, Err(SwiftletError::Lexer(_)));
         if is_unexpected && has_alternatives {
-            return self.parse_all_tokens(token_iter);
+            return self.parse_all_tokens(token_iter, goal);
         }
         result
+    }
+
+    /// Fails with the right error if the text has no tree, once `chart` has collected so many
+    /// derivations that finding out first saves time. They only matter if there is a tree.
+    ///
+    /// Sets `is_checked` to do this just once.
+    fn check_if_crowded(
+        &self,
+        chart: &Chart,
+        is_checked: &mut bool,
+        tokenizer: &Tokenizer,
+    ) -> Result<(), SwiftletError> {
+        if *is_checked || !chart.is_crowded() {
+            return Ok(());
+        }
+        *is_checked = true;
+        let mut tokenizer = tokenizer.clone();
+        tokenizer.restart();
+        self.parse_for(Goal::Check, &mut tokenizer).map(drop)
     }
 }
 
@@ -571,7 +628,7 @@ impl EarleyParser {
     /// What can follow only depends on the symbols that the text so far was reduced to, so this
     /// needs a column for each of them instead of one for each token.
     fn explain(&self, failure: &Failure, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let mut chart = self.new_chart();
+        let mut chart = self.new_chart(Goal::Tree);
         let mut candidates = Vec::new();
         tokenizer.commit_position(0, 0);
         let ends = failure.symbols.iter().skip(1).map(|(_, start)| *start);
@@ -599,9 +656,12 @@ impl EarleyParser {
         &self,
         tokenizer: &mut Tokenizer,
         has_alternatives: &mut bool,
+        goal: Goal,
     ) -> Result<Ast, SwiftletError> {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
-        let mut chart = self.new_chart();
+        let mut chart = self.new_chart(goal);
+        // The debug output is about a single parse.
+        let mut is_checked = goal == Goal::Check || self.parser_config.debug;
         let mut candidates = Vec::new();
 
         #[cfg(feature = "debug")]
@@ -615,10 +675,11 @@ impl EarleyParser {
             let from = chart.column_start();
             self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
             if chart.may_miss_derivations() {
-                chart = self.new_chart().without_leo();
+                chart = self.new_chart(goal).without_leo();
                 tokenizer.restart();
                 continue;
             }
+            self.check_if_crowded(&chart, &mut is_checked, tokenizer)?;
 
             #[cfg(feature = "debug")]
             if self.parser_config.debug {
@@ -669,7 +730,7 @@ impl EarleyParser {
         }
 
         if tokenizer.at_end()
-            && let Some(ast) = self.accept(&mut chart)?
+            && let Some(ast) = self.accept(&mut chart, goal)?
         {
             return Ok(ast);
         }
@@ -684,8 +745,13 @@ impl EarleyParser {
     /// Runs the Earley algorithm following every token that matches at each position.
     ///
     /// Columns stand for positions in the text, and are processed from left to right.
-    fn parse_all_tokens(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        let mut chart = self.new_chart();
+    fn parse_all_tokens(
+        &self,
+        tokenizer: &mut Tokenizer,
+        goal: Goal,
+    ) -> Result<Ast, SwiftletError> {
+        let mut chart = self.new_chart(goal);
+        let mut is_checked = goal == Goal::Check || self.parser_config.debug;
         let mut candidates = Vec::new();
         // Positions that a token ends at -> their line and the items to start the column with.
         let mut pending: BTreeMap<usize, (usize, Vec<Item>)> = BTreeMap::new();
@@ -714,8 +780,10 @@ impl EarleyParser {
                 }
             }
 
+            self.check_if_crowded(&chart, &mut is_checked, tokenizer)?;
+
             if tokenizer.at_end()
-                && let Some(ast) = self.accept(&mut chart)?
+                && let Some(ast) = self.accept(&mut chart, goal)?
             {
                 return Ok(ast);
             }
@@ -736,10 +804,11 @@ impl EarleyParser {
         }
     }
 
-    fn new_chart(&self) -> Chart<'_> {
+    fn new_chart(&self, goal: Goal) -> Chart<'_> {
         // The debug output lists all items.
         let skips_dead = !self.parser_config.debug;
-        Chart::new(&self.rules, self.keeps_one_derivation(), skips_dead)
+        let keeps_one = goal == Goal::Check || self.keeps_one_derivation();
+        Chart::new(&self.rules, keeps_one, skips_dead)
     }
 
     /// Starts counting the memory of one step of a parse.
@@ -759,10 +828,13 @@ impl EarleyParser {
     }
 
     /// Builds the tree if the start rule is complete in the last column.
-    fn accept(&self, chart: &mut Chart) -> Result<Option<Ast>, SwiftletError> {
+    fn accept(&self, chart: &mut Chart, goal: Goal) -> Result<Option<Ast>, SwiftletError> {
         let Some(item) = self.accepted_item(chart) else {
             return Ok(None);
         };
+        if goal == Goal::Check {
+            return Ok(Some(self.root(Vec::new())));
+        }
         Ok(match self.parser_config.ambiguity {
             Ambiguity::Resolve => {
                 if self.has_preferences && chart.has_choices() {
@@ -1271,7 +1343,7 @@ mod tests {
     /// Returns a parser that neither uses tables nor leaves out items.
     fn plain(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity) -> EarleyParser {
         let parser = earley(frontend, ambiguity, true);
-        assert!(!parser.new_chart().skips_dead());
+        assert!(!parser.new_chart(Goal::Tree).skips_dead());
         assert!(parser.shortcut.is_none());
         assert!(parser.tables(&"x".repeat(100_000)).is_none());
         parser
@@ -1280,7 +1352,7 @@ mod tests {
     /// Returns a parser that leaves out items, but never uses tables.
     fn without_tables(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity) -> EarleyParser {
         let parser = earley(frontend, ambiguity, false);
-        assert!(parser.new_chart().skips_dead());
+        assert!(parser.new_chart(Goal::Tree).skips_dead());
         assert!(parser.tables.set(None).is_ok());
         parser
     }
@@ -1608,6 +1680,139 @@ mod tests {
             }
         }
         assert!(accepted > 1000 && changed > 300, "{accepted} {changed}");
+    }
+
+    /// The tables ignore priorities, so they must only be used where those cannot matter. Other
+    /// terminals that match the same text are where that could go wrong.
+    #[test]
+    fn precedence_tables_change_no_result_with_priorities() {
+        const PARTS: [&str; 13] = [
+            "e", "e", "e", "x", "y", "_z", "\"+\"", "\"*\"", "\"a\"", "\"b\"", "W", "\"ab\"",
+            "(e | x)",
+        ];
+        const WORDS: [&str; 6] = [
+            "/[ab]+/", "/[cd]+/", "/[a-d]+/", "/b\\+?/", "/[+*]/", "/a?b/",
+        ];
+        let mut state = 0x2545_f491_4f6c_dd1d_u64;
+        let mut random = move |limit: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            (state >> 33) as usize % limit
+        };
+        let (mut by_tables, mut others, mut errors) = (0, 0, 0);
+        for _ in 0..3000 {
+            let mut grammar = "start: e\ne: \"a\" | e \"+\" e | e \"*\" e\n".to_string();
+            for name in ["e", "x", "y", "_z"] {
+                let choices: Vec<String> = (0..1 + random(3))
+                    .map(|_| {
+                        // A single symbol is a terminal, so that no rule leads back to itself.
+                        let length = 1 + random(4);
+                        let parts = if length == 1 { &PARTS[6..12] } else { &PARTS };
+                        let symbols = (0..length).map(|_| parts[random(parts.len())]);
+                        symbols.collect::<Vec<_>>().join(" ")
+                    })
+                    .collect();
+                let priority = ["", ".1", ".2", ".3"][random(4)];
+                grammar += &format!("{name}{priority}: {}\n", choices.join(" | "));
+            }
+            let priority = ["", "", ".5"][random(3)];
+            grammar += &format!("W{priority}: {}\n", WORDS[random(WORDS.len())]);
+            for operator in ["\"+\"", "\"*\"", "\"a\"", "\"b\""] {
+                if random(4) > 0 || operator == "\"+\"" {
+                    grammar += &format!("{} {operator}\n", ["%left", "%right"][random(2)]);
+                }
+            }
+            let Ok(frontend) = load_grammar(&grammar) else {
+                continue;
+            };
+            let parser = earley(&frontend, &Ambiguity::Resolve, false);
+            let shortcut = parser.shortcut.as_ref().unwrap();
+            if shortcut.all_terminals.is_none() {
+                continue;
+            }
+            let plain = plain(&frontend, &Ambiguity::Resolve);
+            for _ in 0..8 {
+                let text: String = (0..random(9))
+                    .map(|_| ["+a", "*a", "+c", "a", "b", "*", "*ab"][random(7)])
+                    .collect();
+                let text = format!("a{text}");
+                let expected = outcome(&plain, &text);
+                assert_eq!(outcome(&parser, &text), expected, "{text:?}\n{grammar}");
+                let mut tokenizer = frontend.tokenizer(&text);
+                if shortcut.run(&mut tokenizer, &mut TreeBuilder).is_ok() {
+                    by_tables += 1;
+                } else if expected.starts_with("error") {
+                    errors += 1;
+                } else {
+                    others += 1;
+                }
+            }
+        }
+        assert!(
+            by_tables > 1000 && others > 500 && errors > 5000,
+            "{by_tables} {others} {errors}"
+        );
+    }
+
+    /// Without the tables, this would take minutes and gigabytes.
+    #[test]
+    fn precedence_tables_work_with_priorities_and_keywords() {
+        let grammar = r#"
+            start: statement
+            statement.2: "if" e "then" e | e
+            e: e "+" e | e "-" e | e "*" e | NAME | INT
+            NAME: /[a-z]+/
+            INT: /[0-9]+/
+            %left "+" "-"
+            %left "*"
+            %import WS
+            %ignore WS
+        "#;
+        let frontend = load_grammar(&normalize_grammar(grammar)).unwrap();
+        let parser = earley(&frontend, &Ambiguity::Resolve, false);
+        let plain = plain(&frontend, &Ambiguity::Resolve);
+        for text in [
+            "if a + b * 2 then a - b - iff",
+            "a + if",
+            "if then then then",
+            "thenx * 2 + ifx",
+        ] {
+            assert_eq!(outcome(&parser, text), outcome(&plain, text), "{text}");
+        }
+        let long = format!("if a{} then b", " + x * 2".repeat(5000));
+        assert!(!outcome(&parser, &long).starts_with("error"));
+    }
+
+    /// A text with an error needs no more than one derivation of each item.
+    #[test]
+    fn errors_take_little_memory_with_precedence_or_priorities() {
+        let operators = "| e \"+\" e | e \"*\" e\n";
+        for (rules, ambiguity) in [
+            (format!("e: \"1\" {operators}"), Ambiguity::Explicit),
+            (format!("e.2: \"1\" {operators}"), Ambiguity::Resolve),
+            (
+                format!("e: \"1\" {operators}%left \"+\"\n%left \"*\"\n"),
+                Ambiguity::Resolve,
+            ),
+        ] {
+            let frontend = load_grammar(&format!("start: e\n{rules}")).unwrap();
+            let config = ParserConfig {
+                ambiguity: ambiguity.clone(),
+                max_memory: Some(3_000_000),
+                ..ParserConfig::default()
+            };
+            let parser = EarleyParser::new(frontend.clone(), Arc::new(config));
+            let plain = plain(&frontend, &ambiguity);
+            for end in ["+", "+*1", "1", "?"] {
+                for numbers in [3, 20, 100] {
+                    let text = format!("1{}{end}", "+1*1".repeat(numbers / 2));
+                    let result = outcome(&parser, &text);
+                    assert!(result.starts_with("error"), "{text}");
+                    assert_eq!(result, outcome(&plain, &text), "{text}\n{rules}");
+                }
+            }
+        }
     }
 
     #[test]

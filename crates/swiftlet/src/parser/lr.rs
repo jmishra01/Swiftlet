@@ -6,7 +6,7 @@ use crate::compiled::{Found, Lexer};
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::{TokenProbe, count_newlines};
 use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
-use crate::parser::lr_table::{Cell, LrTable};
+use crate::parser::lr_table::{Cell, Expected, LrTable};
 use crate::{
     ParserConfig,
     ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name},
@@ -135,7 +135,7 @@ fn is_rejection(error: &SwiftletError) -> bool {
 }
 
 /// Builds the tree.
-struct TreeBuilder;
+pub(crate) struct TreeBuilder;
 
 impl Builder for TreeBuilder {
     type Node = Ast;
@@ -416,11 +416,6 @@ impl LrParser {
     }
 
     /// Parses with the preferred token at every position, without trying the others.
-    pub(crate) fn parse_preferred(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.run_preferred(tokenizer, &mut TreeBuilder)
-    }
-
-    /// Like `parse_preferred`, for any builder.
     pub(crate) fn run_preferred<B: Builder>(
         &self,
         tokenizer: &mut Tokenizer,
@@ -431,7 +426,7 @@ impl LrParser {
         })
     }
 
-    /// Like `parse_preferred`, but fails if several tokens are equally good somewhere, or if a
+    /// Like `run_preferred`, but fails if several tokens are equally good somewhere, or if a
     /// token matches nothing. Without conflicts in the tables, a tree that this returns is the
     /// only one that an Earley parser can find with its preferred tokens.
     pub(crate) fn parse_unique(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
@@ -445,7 +440,23 @@ impl LrParser {
         builder: &mut B,
     ) -> Result<B::Node, B::Error> {
         self.run(tokenizer, builder, |tokenizer, state| {
-            self.next_token::<true>(tokenizer, state)
+            self.next_token::<true>(tokenizer, state, self.table.expected_in(state))
+        })
+    }
+
+    /// Like `run_unique`, but also fails if another terminal of the grammar matches as well as the
+    /// token, or better, even if it cannot follow. `all` is what `LrTable::expect_all` returns.
+    ///
+    /// So every tree that an Earley parser can find has the same tokens, even if the tables never
+    /// come across the others because of a conflict that `%left` or `%right` settled.
+    pub(crate) fn run_certain<B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
+        all: &Expected,
+    ) -> Result<B::Node, B::Error> {
+        self.run(tokenizer, builder, |tokenizer, state| {
+            self.next_token::<true>(tokenizer, state, all)
         })
     }
 
@@ -633,7 +644,7 @@ impl LrParser {
         {
             return lookahead;
         }
-        self.next_token::<false>(tokenizer, state)
+        self.next_token::<false>(tokenizer, state, self.table.expected_in(state))
     }
 
     /// Lets generated code look for the next token. It finds the same one as `next_token`, or none.
@@ -675,10 +686,15 @@ impl LrParser {
         })
     }
 
-    /// Does the work of `get_lookahead`. With `UNIQUE`, it returns the sentinel that fails the
+    /// Does the work of `get_lookahead`, looking for the terminals in `expected`. With `UNIQUE`, it returns the sentinel that fails the
     /// parse if another token is as good as the best one, or if only an empty one matches.
     #[inline]
-    fn next_token<const UNIQUE: bool>(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
+    fn next_token<const UNIQUE: bool>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        state: usize,
+        expected: &Expected,
+    ) -> Lookahead {
         #[cfg(feature = "debug")]
         if self.parser_conf.debug {
             println!();
@@ -692,13 +708,13 @@ impl LrParser {
         let mut empty_match = None;
         // Whether the best match is a string in a rule, and whether another one equals it.
         let (mut is_in_rule, mut is_tied) = (false, false);
-        let can_start = |byte| self.table.expects(state, byte);
-        let only_terminal = |byte| self.table.only_expected(state, byte);
+        let can_start = |byte| expected.has(byte);
+        let only_terminal = |byte| expected.only(byte);
         // With a single candidate there is nothing to compare.
         let mut best = tokenizer.probe_only(can_start, only_terminal);
         if best.is_none() {
             tokenizer.look_ahead(|ahead| {
-                for (terminal, def) in self.table.expected_next(state, ahead) {
+                for (terminal, def) in expected.matching(ahead) {
                     if best
                         .as_ref()
                         .is_some_and(|(_, found)| found.priority > def.priority)
