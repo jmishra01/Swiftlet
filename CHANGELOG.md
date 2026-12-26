@@ -1,10 +1,10 @@
 # Changelog
 
-### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-25
+### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-26
 
 Changes in `v0.8.0..v0.9.0`
 
-This release stores tokens directly in the tree, which makes parsing faster and trees smaller. Grammars and trees stay the same. In Rust, read **Changed** before you upgrade. For Python and npm, only the change to `max_memory` matters.
+This release makes Earley much faster with ambiguous grammars, creates CLR and LALR parsers faster, and stores tokens directly in the tree. Grammars and trees stay the same. In Rust, read **Changed** before you upgrade. For Python and npm, everything under **Performance** and **Fixed** applies too, although most numbers there were measured in Rust.
 
 ### Changed
 - Rust: `Ast::Token` holds a `Token` instead of an `Arc<Token>`, and `Ast::as_token`, `Ast::tokens` and `Ast::find_tokens` return `&Token`. Code that only reads tokens, such as `token.word()`, works as before. Write `Ast::Token(token)` instead of `Ast::Token(Arc::new(token))`, and `token.clone()` to keep a token without its tree.
@@ -29,6 +29,9 @@ This release stores tokens directly in the tree, which makes parsing faster and 
 
 ### Fixed
 - Earley no longer takes exponential time for some grammars with rule priorities, `%left` or `%right` in which rules can lead back to themselves without matching any text. With `ambiguity` set to resolve, a grammar with five rules took 3 s for an empty text, and another one did not finish a text with four characters. In Rust, they now take less than 0.1 ms and about 1 ms. `max_memory` did not stop such a parse. The trees are the same.
+
+### Security
+- Python: the bindings use pyo3 0.29, which fixes the advisories RUSTSEC-2026-0176 and RUSTSEC-2026-0177.
 
 ### Rust: v0.8.0 & Python: v0.8.0 & npm: v0.8.0 - 2026-12-24
 
