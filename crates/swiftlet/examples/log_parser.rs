@@ -72,11 +72,10 @@ fn to_record(tree: &Ast) -> Option<Record> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let parser = Swiftlet::from_str(GRAMMAR)?
-        .parser()
+    let config = ParserConfig::default()
         .algorithm(Algorithm::LALR)
-        .keep_all_tokens(false)
-        .build();
+        .keep_all_tokens(false);
+    let parser = Swiftlet::from_str(GRAMMAR)?.parser(config);
 
     // One line at a time, so that a broken line does not stop the others.
     let mut records = Vec::new();

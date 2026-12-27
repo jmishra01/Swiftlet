@@ -3,13 +3,12 @@ macro_rules! test_case {
     ($fn_name:ident, $grammar:expr, $text:expr, $start:expr, $algorithm:expr) => {
         #[test]
         fn $fn_name() {
-            match Swiftlet::from_str($grammar).map(|grammar| {
-                grammar
-                    .parser()
+            let parser_opt = Arc::new(
+                ParserConfig::default()
                     .algorithm($algorithm)
-                    .start($start.to_string())
-                    .build()
-            }) {
+                    .start($start.to_string()),
+            );
+            match Swiftlet::from_str($grammar).map(|grammar| grammar.parser(parser_opt)) {
                 Ok(parsed) => {
                     assert!(parsed.parse($text).is_ok());
                 }
@@ -26,13 +25,12 @@ macro_rules! test_case_multi_input_texts {
     ($fn_name:ident, $grammar:expr, $text:expr, $start:expr, $algorithm:expr) => {
         #[test]
         fn $fn_name() {
-            match Swiftlet::from_str($grammar).map(|grammar| {
-                grammar
-                    .parser()
+            let parser_opt = Arc::new(
+                ParserConfig::default()
                     .algorithm($algorithm)
-                    .start($start.to_string())
-                    .build()
-            }) {
+                    .start($start.to_string()),
+            );
+            match Swiftlet::from_str($grammar).map(|grammar| grammar.parser(parser_opt)) {
                 Ok(parsed) => {
                     for text in $text.iter() {
                         assert!(parsed.parse(text).is_ok(), "{:?} not parse.", text);

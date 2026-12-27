@@ -1,5 +1,6 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
 use swiftlet::ast::Ast;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn transform(ast: &Ast) -> Option<i32> {
     match ast {
@@ -26,8 +27,10 @@ fn main() {
         %ignore WS
         "#;
 
+    let conf = Arc::new(ParserConfig::default());
+
     let text_parser = Swiftlet::from_str(text)
-        .map(|grammar| grammar.parser().build())
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
 
     match text_parser.parse("1 + 2 + 3") {

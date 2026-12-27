@@ -9,7 +9,7 @@ use std::cell::RefCell;
 use swiftlet::ast::Ast;
 use swiftlet::error::{LexerError, ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Swiftlet};
+use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 use wasm_bindgen::prelude::*;
 
 /// A node: its depth and name, and for a token also its place in the text.
@@ -122,26 +122,26 @@ impl Parser {
         max_memory: Option<usize>,
         keep_all_tokens: bool,
     ) -> Result<Self, Failure> {
-        let algorithm = match algorithm {
-            "earley" => Algorithm::Earley,
-            "clr" => Algorithm::CLR,
-            "lalr" => Algorithm::LALR,
-            _ => return Err(in_grammar(format!("Unknown algorithm \"{algorithm}\""))),
-        };
-        // Whatever fails while loading is about the grammar, even if it has a position.
-        let inner = Swiftlet::from_str(grammar)
-            .map_err(|error| in_grammar(error.to_string()))?
-            .parser()
-            .start(start)
-            .algorithm(algorithm)
+        let config = ParserConfig::default()
+            .start(start.to_string())
+            .algorithm(match algorithm {
+                "earley" => Algorithm::Earley,
+                "clr" => Algorithm::CLR,
+                "lalr" => Algorithm::LALR,
+                _ => return Err(in_grammar(format!("Unknown algorithm \"{algorithm}\""))),
+            })
             .ambiguity(if explicit {
                 Ambiguity::Explicit
             } else {
                 Ambiguity::Resolve
             })
+            .debug(false)
             .max_memory(max_memory)
-            .keep_all_tokens(keep_all_tokens)
-            .build();
+            .keep_all_tokens(keep_all_tokens);
+        // Whatever fails while loading is about the grammar, even if it has a position.
+        let inner = Swiftlet::from_str(grammar)
+            .map_err(|error| in_grammar(error.to_string()))?
+            .parser(config);
         // A parser with a conflict still parses the texts that avoid it, so only a missing start
         // rule is an error here.
         match inner.check() {

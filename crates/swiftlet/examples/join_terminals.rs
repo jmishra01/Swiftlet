@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use swiftlet::preclude::*;
 
 fn main() {
@@ -21,8 +23,9 @@ fn main() {
     X: "x"
     "#;
 
+    let parser_opt = Arc::new(ParserConfig::default().start("s".to_string()).debug(true));
     let parser = Swiftlet::from_str(g)
-        .map(|grammar| grammar.parser().start("s".to_string()).debug(true).build())
+        .map(|grammar| grammar.parser(parser_opt))
         .expect("failed to build parser");
 
     let parsed = parser.parse("xaxb").expect("Failed to parse a text");

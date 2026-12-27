@@ -5,7 +5,7 @@ use std::thread;
 use std::time::Duration;
 use swiftlet::ast::Ast;
 use swiftlet::error::SwiftletError;
-use swiftlet::{ParserBuilder, Swiftlet};
+use swiftlet::{ParserConfig, Swiftlet};
 
 /// The parses take milliseconds, so this leaves enough time for a slow or busy machine.
 const LIMIT: Duration = Duration::from_secs(2);
@@ -27,11 +27,11 @@ fn run_within<T: Send + 'static>(limit: Duration, run: impl FnOnce() -> T + Send
 pub fn parse(
     grammar: &'static str,
     text: &'static str,
-    options: impl FnOnce(ParserBuilder) -> ParserBuilder + Send + 'static,
+    config: ParserConfig,
 ) -> Result<Ast, SwiftletError> {
     run_within(LIMIT, move || {
         let grammar = Swiftlet::from_str(grammar).unwrap();
-        options(grammar.parser()).build().parse(text)
+        grammar.parser(config).parse(text)
     })
 }
 

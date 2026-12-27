@@ -36,9 +36,7 @@ fn describe(ast: &Ast) -> String {
 fn check(parser: &Parser, grammar: &str, algorithm: Algorithm, pieces: &[&str], length: usize) {
     let expected = Swiftlet::from_str(grammar)
         .unwrap()
-        .parser()
-        .algorithm(algorithm)
-        .build();
+        .parser(ParserConfig::default().algorithm(algorithm));
     let mut parsed = 0;
     for text in texts(pieces, length) {
         match (parser.parse(&text), expected.parse(&text)) {

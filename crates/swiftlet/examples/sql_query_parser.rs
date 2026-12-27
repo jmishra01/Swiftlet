@@ -1,17 +1,17 @@
+use std::sync::Arc;
 use std::time::Instant;
-use swiftlet::Swiftlet;
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn parse_text(grammar: &str, text: &str) {
     let current = Instant::now();
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .debug(true),
+    );
     let parser = Swiftlet::from_str(grammar)
-        .map(|grammar| {
-            grammar
-                .parser()
-                .algorithm(Algorithm::CLR)
-                .debug(true)
-                .build()
-        })
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     let parsed = parser.parse(text);
     println!("Time elapsed: {:?}", current.elapsed());

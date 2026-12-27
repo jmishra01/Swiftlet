@@ -1,4 +1,5 @@
-use swiftlet::{Swiftlet, grammar::Algorithm};
+use std::sync::Arc;
+use swiftlet::{ParserConfig, Swiftlet, grammar::Algorithm};
 
 fn main() {
     let grammar = r#"
@@ -11,14 +12,13 @@ fn main() {
 
     let text = "12.34 + 10";
 
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .debug(true),
+    );
     let parser = Swiftlet::from_str(grammar)
-        .map(|grammar| {
-            grammar
-                .parser()
-                .algorithm(Algorithm::CLR)
-                .debug(true)
-                .build()
-        })
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     match parser.parse(text) {
         Ok(ast) => {

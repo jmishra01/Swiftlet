@@ -1,6 +1,15 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
+
+fn clr_option(start: &str) -> Arc<ParserConfig> {
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start(start.to_string()),
+    )
+}
 
 #[test]
 fn clr_returns_conflict_for_ambiguous_grammar() {
@@ -14,9 +23,7 @@ fn clr_returns_conflict_for_ambiguous_grammar() {
 
     let parser = Swiftlet::from_str(grammar)
         .expect("ambiguous grammar should still build")
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .build();
+        .parser(clr_option("start"));
 
     let err = parser
         .parse("1 + 2 + 3")
@@ -39,9 +46,7 @@ fn clr_returns_failed_to_parse_for_unknown_start_token() {
 
     let parser = Swiftlet::from_str(grammar)
         .expect("parser should build")
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .build();
+        .parser(clr_option("start"));
 
     let err = parser
         .parse("abc")
@@ -64,9 +69,7 @@ fn clr_returns_failed_to_parse_for_incomplete_expression() {
 
     let parser = Swiftlet::from_str(grammar)
         .expect("parser should build")
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .build();
+        .parser(clr_option("start"));
 
     let err = parser
         .parse("42 +")

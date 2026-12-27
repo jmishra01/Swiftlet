@@ -8,7 +8,7 @@ use std::cell::RefCell;
 use swiftlet::ast::Ast;
 use swiftlet::error::{LexerError, ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Swiftlet};
+use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 use wasm_bindgen::prelude::*;
 
 /// Larger trees are refused, because showing them would freeze the page.
@@ -122,20 +122,22 @@ fn run(
     explicit: bool,
     keep_all_tokens: bool,
 ) -> Result<Vec<Row>, Failure> {
-    let offsets = utf16_offsets(text);
-    let ast = Swiftlet::from_str(grammar)
-        // Anything that fails while loading is about the grammar, even a position.
-        .map_err(|error| grammar_failure(error.to_string()))?
-        .parser()
-        .start(start)
+    let config = ParserConfig::default()
+        .start(start.to_string())
         .algorithm(algorithm)
         .ambiguity(if explicit {
             Ambiguity::Explicit
         } else {
             Ambiguity::Resolve
         })
-        .keep_all_tokens(keep_all_tokens)
-        .build()
+        .debug(false)
+        .max_memory(None)
+        .keep_all_tokens(keep_all_tokens);
+    let offsets = utf16_offsets(text);
+    let ast = Swiftlet::from_str(grammar)
+        // Anything that fails while loading is about the grammar, even a position.
+        .map_err(|error| grammar_failure(error.to_string()))?
+        .parser(config)
         .parse(text)
         .map_err(|error| failure(error, text, &offsets))?;
     flatten(&ast, &offsets).ok_or_else(|| Failure {

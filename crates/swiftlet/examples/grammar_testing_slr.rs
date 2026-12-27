@@ -1,4 +1,5 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn main() {
     // Below grammar is not LR(0), as it contain SR conflicts
@@ -11,8 +12,9 @@ fn main() {
         %import WS
         %ignore WS
         "#;
+    let conf = Arc::new(ParserConfig::default().start("a".to_string()));
     let text_parser = Swiftlet::from_str(text)
-        .map(|grammar| grammar.parser().start("a".to_string()).build())
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     let ast = text_parser.parse("AB");
     ast.unwrap().print();

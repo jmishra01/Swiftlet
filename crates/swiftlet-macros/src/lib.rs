@@ -40,7 +40,7 @@ mod lexer;
 /// # Options
 ///
 /// They go between the name and the grammar, in any order. All but `actions` have the names and
-/// the defaults of the fields of [`ParserBuilder`](swiftlet::ParserBuilder):
+/// the defaults of the fields of [`ParserConfig`](swiftlet::ParserConfig):
 ///
 /// | Option | Value |
 /// |---|---|

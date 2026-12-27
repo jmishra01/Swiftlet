@@ -1,6 +1,7 @@
+use std::sync::Arc;
 use std::time::Instant;
-use swiftlet::Swiftlet;
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn main() {
     let grammars = [
@@ -20,16 +21,15 @@ fn main() {
         "#,
     ];
 
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start("s".to_string()),
+    );
     for grammar in grammars {
         let t1 = Instant::now();
         let parser = Swiftlet::from_str(grammar)
-            .map(|grammar| {
-                grammar
-                    .parser()
-                    .algorithm(Algorithm::CLR)
-                    .start("s".to_string())
-                    .build()
-            })
+            .map(|grammar| grammar.parser(conf.clone()))
             .expect("failed to build parser");
         for text in ["ABAB", "ABAAAB"].iter() {
             let t11 = Instant::now();

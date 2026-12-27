@@ -4,7 +4,6 @@
 
 ### Changed
 - A grammar with a rule that can never match, because each of its alternatives leads to endless recursion, such as `a: a "x"`, is now rejected when it is loaded. In Rust, the error is the new `GrammarError::NonProductiveRule`. Add an alternative that ends the recursion, or remove the rule.
-- Rust: `ParserConfig` is gone. `Swiftlet::parser` takes no argument and returns a `ParserBuilder`, which has the same setters; finish with `build`. Change `grammar.parser(ParserConfig::default().algorithm(Algorithm::LALR))` to `grammar.parser().algorithm(Algorithm::LALR).build()`, and `grammar.parser(ParserConfig::default())` to `grammar.parser().build()`. To use the same options with several grammars, write a function that takes and returns a `ParserBuilder`. `swiftlet::preclude` exports `ParserBuilder` instead of `ParserConfig`.
 
 ### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-26
 

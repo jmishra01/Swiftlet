@@ -1,6 +1,5 @@
 //! Checks that parsers read from data do the same as those that the data was made from.
 
-use swiftlet::compiled::ParserConfig;
 use swiftlet::compiled::{decode, encode};
 use swiftlet::preclude::*;
 
@@ -56,7 +55,7 @@ fn outcome(parser: &Parser, text: &str) -> String {
 fn check(grammar: &str, config: &ParserConfig, texts: &[String]) -> bool {
     let create = || {
         let swiftlet = Swiftlet::from_str(grammar).unwrap_or_else(|e| panic!("{e}\n{grammar}"));
-        swiftlet.parser().with_config(config.clone()).build()
+        swiftlet.parser(config.clone())
     };
     let original = create();
     let data = encode(&original);
@@ -157,7 +156,7 @@ fn unsuitable_data_is_not_read() {
         unreachable!()
     };
     let swiftlet = Swiftlet::from_str(CALC).unwrap();
-    let data = encode(&swiftlet.parser().with_config(config.clone()).build()).unwrap();
+    let data = encode(&swiftlet.parser(config.clone())).unwrap();
     for length in 0..data.len() {
         assert!(decode(&data[..length], config.clone(), None).is_none());
     }
@@ -170,5 +169,5 @@ fn unsuitable_data_is_not_read() {
     assert!(decode(&data, with(Algorithm::CLR, "start"), None).is_none());
     assert!(decode(&data, with(Algorithm::LALR, "sum"), None).is_none());
     assert!(decode(&data, with(Algorithm::Earley, "start"), None).is_none());
-    assert!(encode(&swiftlet.parser().build()).is_none());
+    assert!(encode(&swiftlet.parser(ParserConfig::default())).is_none());
 }

@@ -6,14 +6,13 @@
 //!
 //! [`describe`] returns what `grammar!` needs to know to write a [`Lexer`] for the same parser.
 
-pub use crate::config::ParserConfig;
 use crate::engine::ParserEngine;
 use crate::grammar::{Algorithm, Rule};
 use crate::lexer::{LexerConf, Symbol, TerminalDef};
 use crate::parser::lr::LrParser;
 use crate::parser::lr_table::LrTable;
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
-use crate::{Parser, Swiftlet};
+use crate::{Parser, ParserConfig, Swiftlet};
 use indexmap::IndexSet;
 use std::sync::Arc;
 
@@ -359,9 +358,7 @@ pub fn parser(data: &[u8], grammar: &str, config: ParserConfig, lexer: Option<Le
     decode(data, config.clone(), lexer).unwrap_or_else(|| {
         Swiftlet::from_str(grammar)
             .expect("the grammar was checked at compile time")
-            .parser()
-            .with_config(config)
-            .build()
+            .parser(config)
     })
 }
 
@@ -405,11 +402,7 @@ mod tests {
     fn data_of_another_version_is_not_used() {
         let grammar = "start: \"a\"";
         let config = ParserConfig::default().algorithm(Algorithm::LALR);
-        let original = Swiftlet::from_str(grammar)
-            .unwrap()
-            .parser()
-            .with_config(config.clone())
-            .build();
+        let original = Swiftlet::from_str(grammar).unwrap().parser(config.clone());
         let mut data = encode(&original).unwrap();
         assert!(decode(&data, config.clone(), None).is_some());
         // The text starts after its length.

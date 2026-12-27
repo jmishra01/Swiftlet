@@ -123,14 +123,14 @@ DATABASE_URL="postgres://swiftlet:secret@localhost:5432/app"
 LOG_LEVEL=debug
 "#;
 
+    let parser_opt = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start("start".to_string()),
+    );
+
     let parser = Swiftlet::from_str(GRAMMAR)
-        .map(|grammar| {
-            grammar
-                .parser()
-                .algorithm(Algorithm::CLR)
-                .start("start".to_string())
-                .build()
-        })
+        .map(|grammar| grammar.parser(parser_opt))
         .expect("failed to build parser");
 
     match parser.parse(input) {

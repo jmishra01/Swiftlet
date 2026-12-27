@@ -1,5 +1,6 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn main() {
     let grammar = r#"
@@ -13,8 +14,9 @@ fn main() {
 
     let text = "3 + 10 - 5 + 20";
 
+    let conf = Arc::new(ParserConfig::default().algorithm(Algorithm::Earley));
     let parser = Swiftlet::from_str(grammar)
-        .map(|grammar| grammar.parser().algorithm(Algorithm::Earley).build())
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
     let parsed_text = parser.parse(text);
 

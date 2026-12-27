@@ -1,21 +1,22 @@
+use std::sync::Arc;
 use swiftlet::error::{GrammarError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Parser, Swiftlet};
+use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 
-fn earley(grammar: &Swiftlet, start: &str) -> Parser {
-    grammar
-        .parser()
-        .algorithm(Algorithm::Earley)
-        .start(start)
-        .build()
+fn earley(start: &str) -> Arc<ParserConfig> {
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .start(start.to_string()),
+    )
 }
 
-fn clr(grammar: &Swiftlet, start: &str) -> Parser {
-    grammar
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .start(start)
-        .build()
+fn clr(start: &str) -> Arc<ParserConfig> {
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start(start.to_string()),
+    )
 }
 
 // ---------- RuleCompiler coverage ----------
@@ -32,8 +33,8 @@ fn rule_compiler_maybe_in_rule_earley() {
     %ignore WS
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("hi").is_ok());
-    assert!(earley(&s, "start").parse("hi Alice").is_ok());
+    assert!(s.parser(earley("start")).parse("hi").is_ok());
+    assert!(s.parser(earley("start")).parse("hi Alice").is_ok());
 }
 
 #[test]
@@ -47,15 +48,16 @@ fn rule_compiler_maybe_in_rule_clr() {
     %ignore WS
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(clr(&s, "start").parse("hi").is_ok());
-    assert!(clr(&s, "start").parse("hi Alice").is_ok());
+    assert!(s.parser(clr("start")).parse("hi").is_ok());
+    assert!(s.parser(clr("start")).parse("hi Alice").is_ok());
 }
 
 #[test]
 fn rule_compiler_range_in_rule() {
     // A range written directly in a rule becomes an anonymous terminal.
     let s = Swiftlet::from_str("start: letter\nletter: \"a\"..\"z\"\n").unwrap();
-    for parser in [earley(&s, "start"), clr(&s, "start")] {
+    for config in [earley("start"), clr("start")] {
+        let parser = s.parser(config);
         assert!(parser.parse("q").is_ok());
         assert!(parser.parse("5").is_err());
     }
@@ -69,7 +71,7 @@ fn rule_compiler_inline_regex_in_rule_earley() {
     token: /[a-z]+/
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("hello").is_ok());
+    assert!(s.parser(earley("start")).parse("hello").is_ok());
 }
 
 #[test]
@@ -79,7 +81,7 @@ fn rule_compiler_inline_regex_in_rule_clr() {
     token: /[a-z]+/
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(clr(&s, "start").parse("hello").is_ok());
+    assert!(s.parser(clr("start")).parse("hello").is_ok());
 }
 
 #[test]
@@ -95,8 +97,8 @@ fn rule_compiler_rule_priority_earley() {
     %ignore WS
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("select").is_ok());
-    assert!(earley(&s, "start").parse("hello").is_ok());
+    assert!(s.parser(earley("start")).parse("select").is_ok());
+    assert!(s.parser(earley("start")).parse("hello").is_ok());
 }
 
 #[test]
@@ -110,8 +112,8 @@ fn rule_compiler_or_expansion_cache_hit() {
     d: "y"
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("x").is_ok());
-    assert!(earley(&s, "start").parse("y").is_ok());
+    assert!(s.parser(earley("start")).parse("x").is_ok());
+    assert!(s.parser(earley("start")).parse("y").is_ok());
 }
 
 #[test]
@@ -122,9 +124,9 @@ fn rule_compiler_inline_string_case_insensitive_in_rule() {
     greeting: "hello"i
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("hello").is_ok());
-    assert!(earley(&s, "start").parse("HELLO").is_ok());
-    assert!(earley(&s, "start").parse("Hello").is_ok());
+    assert!(s.parser(earley("start")).parse("hello").is_ok());
+    assert!(s.parser(earley("start")).parse("HELLO").is_ok());
+    assert!(s.parser(earley("start")).parse("Hello").is_ok());
 }
 
 #[test]
@@ -134,7 +136,7 @@ fn rule_compiler_inline_string_case_insensitive_in_rule_clr() {
     greeting: "hello"i
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(clr(&s, "start").parse("HELLO").is_ok());
+    assert!(s.parser(clr("start")).parse("HELLO").is_ok());
 }
 
 // ---------- load_grammar.rs coverage ----------
@@ -199,7 +201,7 @@ fn load_grammar_with_inline_literal_ignore_directive() {
     %ignore " "
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("hello world").is_ok());
+    assert!(s.parser(earley("start")).parse("hello world").is_ok());
 }
 
 #[test]
@@ -210,7 +212,7 @@ fn load_grammar_with_inline_literal_ignore_clr() {
     %ignore " "
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(clr(&s, "start").parse("foo bar").is_ok());
+    assert!(s.parser(clr("start")).parse("foo bar").is_ok());
 }
 
 // ---------- terminal compiler coverage ----------
@@ -246,15 +248,15 @@ fn earley_explicit_ambiguity_returns_ambiguity_tree() {
     %import (WS, INT)
     %ignore WS
     "#;
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
-    let result = swiftlet
-        .parser()
-        .algorithm(Algorithm::Earley)
-        .ambiguity(Ambiguity::Explicit)
-        .start("start".to_string())
-        .debug(false)
-        .build()
-        .parse("1 + 2 + 3");
+    let result = swiftlet.parser(config).parse("1 + 2 + 3");
     assert!(result.is_ok(), "explicit ambiguity parse should succeed");
     let tree_str = result.unwrap().inline_text();
     assert!(
@@ -275,7 +277,7 @@ fn clr_parse_fails_cleanly_on_incomplete_input() {
     B: "y"
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    let err = clr(&s, "start").parse("x").unwrap_err();
+    let err = s.parser(clr("start")).parse("x").unwrap_err();
     assert!(
         matches!(err, SwiftletError::Parse(_) | SwiftletError::Lexer(_)),
         "unexpected error type: {:?}",
@@ -294,7 +296,7 @@ fn grammar_with_ignore_uses_string_literal_form() {
     %ignore ","
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("hello").is_ok());
+    assert!(s.parser(earley("start")).parse("hello").is_ok());
 }
 
 // ---------- Grammar with repeated terminal dedup ----------
@@ -309,8 +311,8 @@ fn grammar_with_multiple_terminals_deduplicates_correctly() {
     C: "cc"
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(earley(&s, "start").parse("aabbcc").is_ok());
-    assert!(clr(&s, "start").parse("aabbcc").is_ok());
+    assert!(s.parser(earley("start")).parse("aabbcc").is_ok());
+    assert!(s.parser(clr("start")).parse("aabbcc").is_ok());
 }
 
 // ---------- Expandable-rule (?rule) coverage ----------
@@ -330,14 +332,14 @@ fn rule_compiler_expandable_rule_earley() {
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
     // ?value expands inline — neither a "value" nor "_ambiguity" tree node appears.
-    let result = earley(&s, "start").parse("42").unwrap();
+    let result = s.parser(earley("start")).parse("42").unwrap();
     let text = result.inline_text();
     assert!(
         !text.contains("Tree(\"value\""),
         "?value should be expanded away, got: {}",
         text
     );
-    let result2 = earley(&s, "start").parse("hello").unwrap();
+    let result2 = s.parser(earley("start")).parse("hello").unwrap();
     let text2 = result2.inline_text();
     assert!(
         !text2.contains("Tree(\"value\""),
@@ -358,8 +360,8 @@ fn rule_compiler_expandable_rule_clr() {
     %ignore WS
     "#;
     let s = Swiftlet::from_str(grammar).unwrap();
-    assert!(clr(&s, "start").parse("99").is_ok());
-    assert!(clr(&s, "start").parse("abc").is_ok());
+    assert!(s.parser(clr("start")).parse("99").is_ok());
+    assert!(s.parser(clr("start")).parse("abc").is_ok());
 }
 
 // ---------- Explicit ambiguity — verify _ambiguity node ----------
@@ -374,17 +376,16 @@ fn earley_explicit_ambiguity_produces_ambiguity_node_for_ambiguous_input() {
     %import (WS, INT)
     %ignore WS
     "#;
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     // "1 + 2 + 3" is genuinely ambiguous: (1+2)+3 or 1+(2+3)
-    let result = swiftlet
-        .parser()
-        .algorithm(Algorithm::Earley)
-        .ambiguity(Ambiguity::Explicit)
-        .start("start".to_string())
-        .debug(false)
-        .build()
-        .parse("1 + 2 + 3")
-        .unwrap();
+    let result = swiftlet.parser(config).parse("1 + 2 + 3").unwrap();
     let text = result.inline_text();
     // With explicit ambiguity, multiple derivations are wrapped in an _ambiguity node.
     assert!(
@@ -406,15 +407,15 @@ fn earley_explicit_ambiguity_with_expandable_rule() {
     %import (WS, INT)
     %ignore WS
     "#;
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
-    let result = swiftlet
-        .parser()
-        .algorithm(Algorithm::Earley)
-        .ambiguity(Ambiguity::Explicit)
-        .start("start".to_string())
-        .debug(false)
-        .build()
-        .parse("1 + 2 + 3");
+    let result = swiftlet.parser(config).parse("1 + 2 + 3");
     assert!(
         result.is_ok(),
         "explicit ambiguity with ?base should succeed: {:?}",
@@ -433,9 +434,7 @@ fn clr_fails_on_unknown_token_at_start() {
     "#;
     let err = Swiftlet::from_str(grammar)
         .unwrap()
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .build()
+        .parser(clr("start"))
         .parse("abc")
         .unwrap_err();
     assert!(matches!(

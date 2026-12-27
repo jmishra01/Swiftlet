@@ -1,6 +1,7 @@
 use std::fs;
-use swiftlet::Swiftlet;
+use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
 
 #[macro_use]
 mod common;
@@ -193,6 +194,22 @@ multi_test!(
 );
 
 #[test]
+fn parser_option_default_values() {
+    let opt = ParserConfig::default();
+    assert_eq!(
+        opt.to_string(),
+        "ParserConfig { start: start, algorithm: Earley, ambiguity: resolve, debug: false, \
+         max_memory: None, keep_all_tokens: true }"
+    );
+    assert_eq!(
+        ParserConfig::new().algorithm(Algorithm::CLR).to_string(),
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .to_string()
+    );
+}
+
+#[test]
 fn swiftlet_from_file_parses_input() {
     let grammar = r#"
         start: expr
@@ -203,11 +220,10 @@ fn swiftlet_from_file_parses_input() {
     let path = std::env::temp_dir().join("swiftlet_test_grammar.lark");
     fs::write(&path, grammar).unwrap();
 
+    let parser_option = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     let parser = Swiftlet::from_file(path.to_string_lossy().as_ref())
         .expect("failed to load grammar")
-        .parser()
-        .algorithm(Algorithm::CLR)
-        .build();
+        .parser(parser_option);
     assert!(parser.parse("10").is_ok());
 
     let _ = fs::remove_file(path);

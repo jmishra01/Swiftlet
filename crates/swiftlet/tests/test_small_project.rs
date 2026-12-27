@@ -1,5 +1,6 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
+use swiftlet::{ParserConfig, Swiftlet};
 
 #[macro_use]
 mod common;

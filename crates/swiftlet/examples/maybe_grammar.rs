@@ -1,4 +1,5 @@
-use swiftlet::Swiftlet;
+use std::sync::Arc;
+use swiftlet::{ParserConfig, Swiftlet};
 
 fn main() {
     let text = r#"
@@ -11,8 +12,9 @@ fn main() {
         %ignore WS
         "#;
 
+    let conf = Arc::new(ParserConfig::default());
     let text_parser = Swiftlet::from_str(text)
-        .map(|grammar| grammar.parser().build())
+        .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
 
     for w in ["AB", "A-+B"].iter() {

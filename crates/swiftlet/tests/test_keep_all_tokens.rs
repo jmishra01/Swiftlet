@@ -24,13 +24,13 @@ fn parse(grammar: &str, text: &str, keep_all_tokens: bool) -> String {
         (Algorithm::LALR, Ambiguity::Resolve),
     ]
     .map(|(algorithm, ambiguity)| {
-        let parser = swiftlet
-            .parser()
-            .start("s".to_string())
-            .algorithm(algorithm)
-            .ambiguity(ambiguity)
-            .keep_all_tokens(keep_all_tokens)
-            .build();
+        let parser = swiftlet.parser(
+            ParserConfig::default()
+                .start("s".to_string())
+                .algorithm(algorithm)
+                .ambiguity(ambiguity)
+                .keep_all_tokens(keep_all_tokens),
+        );
         let first = shape(&parser.parse(text).unwrap());
         // After enough text, Earley switches to LR tables.
         for _ in 0..200 {
@@ -110,12 +110,11 @@ fn precedence_still_works() {
         %left "*"
         %import INT
         "#;
-    let parser = Swiftlet::from_str(grammar)
-        .unwrap()
-        .parser()
-        .start("s".to_string())
-        .keep_all_tokens(false)
-        .build();
+    let parser = Swiftlet::from_str(grammar).unwrap().parser(
+        ParserConfig::default()
+            .start("s".to_string())
+            .keep_all_tokens(false),
+    );
     let ast = parser.parse("1+2*3").unwrap();
     assert_eq!(shape(&ast), "s(add(1, mul(2, 3)))");
 }
