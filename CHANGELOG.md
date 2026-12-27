@@ -1,9 +1,16 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.10.0 & Python: v0.10.0 & npm: v0.10.0 - 2026-12-27
+
+Changes in `v0.9.0..v0.10.0`
+
+This release makes the public Rust API smaller, and rejects grammars with a rule that can never match. In Rust, read **Changed** before you upgrade. For Python and npm, only the rejected grammars are different.
 
 ### Changed
-- A grammar with a rule that can never match, because each of its alternatives leads to endless recursion, such as `a: a "x"`, is now rejected when it is loaded. In Rust, the error is the new `GrammarError::NonProductiveRule`. Add an alternative that ends the recursion, or remove the rule.
+- A grammar with a rule that can never match, because each of its alternatives leads to endless recursion, such as `a: a "x"`, is now rejected when it is loaded. In Rust, the error is the new `GrammarError::NonProductiveRule`, and `grammar!` reports it when the program is compiled. Add an alternative that ends the recursion, or remove the rule. ([`eaa29fe`](https://github.com/jmishra01/Swiftlet/commit/eaa29fe))
+- Rust: the fields of `ParserConfig` are private. Set them with the methods of the same names: write `ParserConfig::new().algorithm(Algorithm::LALR)` instead of `ParserConfig { algorithm: Algorithm::LALR, ..Default::default() }`. ([`65f15b4`](https://github.com/jmishra01/Swiftlet/commit/65f15b4))
+- Rust: the modules `lexer`, `parser` and `parser_frontends` are private, and `ParserEngine` is no longer exported. `swiftlet::lexer::Token` is now `swiftlet::Token`. ([`65f15b4`](https://github.com/jmishra01/Swiftlet/commit/65f15b4))
+- Rust: `Algorithm`, `Ambiguity` and the error enums are `#[non_exhaustive]`, so a `match` on them needs a `_` arm. ([`65f15b4`](https://github.com/jmishra01/Swiftlet/commit/65f15b4))
 
 ### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-26
 
