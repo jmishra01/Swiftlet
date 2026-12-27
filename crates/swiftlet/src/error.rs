@@ -24,6 +24,13 @@ pub enum GrammarError {
     Parse(String),
     #[error("Rule '{0}' is used, but production rules are not defined.")]
     RuleProductionNotFound(String),
+    /// A rule matches no text, because every alternative needs a rule that never finishes,
+    /// as in `a: a "x"`.
+    #[error(
+        "Rule '{0}' can never match: each of its alternatives leads to endless recursion. \
+Add an alternative that ends it."
+    )]
+    NonProductiveRule(String),
 }
 
 /// Errors produced while tokenizing parser input.

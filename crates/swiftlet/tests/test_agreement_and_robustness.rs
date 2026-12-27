@@ -227,9 +227,15 @@ fn random_rule_grammar(rng: &mut Rng) -> String {
             if alternative > 0 {
                 grammar.push_str(" |");
             }
+            // Often let a rule end with text alone; a rule that can never end does not load.
+            let choices = if alternative == 0 && rng.below(2) == 0 {
+                &["\"a\"", "\"b\"", "\"+\"", "INT"][..]
+            } else {
+                &symbols[..]
+            };
             for _ in 0..(1 + rng.below(3)) {
                 grammar.push(' ');
-                grammar.push_str(rng.pick(&symbols));
+                grammar.push_str(rng.pick(choices));
                 grammar.push_str(rng.pick(&["", "", "*", "+", "?"]));
             }
         }
