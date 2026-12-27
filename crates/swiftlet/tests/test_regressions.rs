@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 use swiftlet::ast::Ast;
-use swiftlet::error::{LexerError, ParseError, SwiftletError};
+use swiftlet::error::{GrammarError, LexerError, ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
 
@@ -371,7 +371,10 @@ fn check_reports_grammar_problems() {
 
 #[test]
 fn rules_that_never_finish_are_rejected_without_a_panic() {
-    rejects("start: \"b\" x\nx: y\ny: x", &["b", "bb"]);
+    assert!(matches!(
+        Swiftlet::from_str("start: \"b\" x\nx: y\ny: x"),
+        Err(SwiftletError::Grammar(GrammarError::NonProductiveRule(rule))) if rule == "x"
+    ));
 }
 
 // ---------- Directives and grammar text ----------

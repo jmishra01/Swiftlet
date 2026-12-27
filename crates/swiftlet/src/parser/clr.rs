@@ -484,9 +484,6 @@ pub(crate) mod tests {
         assert_is_canonical("start: l \"=\" r | r\nl: \"*\" r | \"i\"\nr: l");
         assert_is_canonical("start: \"a\" x y z \"b\"\nx: \"c\"?\ny: x \"d\"?\nz: y x");
         assert_is_canonical("start: x start x | \"a\"\nx: \"b\"?");
-        // A rule that can never finish has no lookaheads, and so no items.
-        assert_is_canonical("start: \"a\" | x \"b\"\nx: \"c\" x");
-        assert_is_canonical("start: \"a\" | y x\nx: x \"c\"\ny: \"d\"");
     }
 
     /// Sets of more than 64 terminals take several words.

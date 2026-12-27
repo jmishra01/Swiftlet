@@ -330,6 +330,8 @@ pub struct RuleCompiler {
     named: HashMap<String, String>,
     /// Rule names that are taken, by declared rules or by aliases.
     rule_names: HashSet<String>,
+    /// Names of the rules that the grammar declares.
+    declared: HashSet<String>,
     /// Names of the alias rules created for the rule being compiled.
     aliases: Vec<String>,
     count: usize,
@@ -350,6 +352,7 @@ impl RuleCompiler {
                 .map(|terminal| (terminal.name.get_value(), terminal.value.clone()))
                 .collect(),
             rule_names: HashSet::new(),
+            declared: HashSet::new(),
             aliases: Vec::new(),
             count: 0,
             inline_choices: false,
@@ -363,7 +366,8 @@ impl RuleCompiler {
         self.inline_choices = true;
     }
 
-    /// Returns the compiled rules after checking that every referenced rule exists.
+    /// Returns the compiled rules after checking that every referenced rule exists
+    /// and that every rule can match some text.
     pub fn get_grammar(&self) -> Result<HashMap<Arc<Symbol>, Vec<Arc<Rule>>>> {
         for rule in self.rules.values().flatten() {
             for symbol in &rule.expansion {
@@ -372,7 +376,67 @@ impl RuleCompiler {
                 }
             }
         }
+        if let Some(name) = self.non_productive_rule() {
+            return Err(GrammarError::NonProductiveRule(name).into());
+        }
         Ok(self.rules.clone())
+    }
+
+    /// Returns a rule whose recursion never ends, if the grammar has one.
+    ///
+    /// Every referenced rule must exist.
+    fn non_productive_rule(&self) -> Option<String> {
+        // A rule is productive once one alternative has only terminals and productive rules.
+        let mut productive: HashSet<&Arc<Symbol>> = HashSet::new();
+        loop {
+            let before = productive.len();
+            for (name, rules) in &self.rules {
+                if rules.iter().any(|rule| {
+                    rule.expansion
+                        .iter()
+                        .all(|symbol| symbol.is_terminal() || productive.contains(symbol))
+                }) {
+                    productive.insert(name);
+                }
+            }
+            if productive.len() == before {
+                break;
+            }
+        }
+
+        // A rule such as `start: expr` fails only because of another one. Report a rule of
+        // the recursion itself: every failing rule that it leads to leads back to it.
+        let reachable: HashMap<&Arc<Symbol>, HashSet<&Arc<Symbol>>> = self
+            .rules
+            .keys()
+            .filter(|name| !productive.contains(name))
+            .map(|name| {
+                let mut seen = HashSet::new();
+                let mut pending = vec![name];
+                while let Some(current) = pending.pop() {
+                    for rule in &self.rules[current] {
+                        for symbol in &rule.expansion {
+                            if !symbol.is_terminal()
+                                && !productive.contains(symbol)
+                                && seen.insert(symbol)
+                            {
+                                pending.push(symbol);
+                            }
+                        }
+                    }
+                }
+                (name, seen)
+            })
+            .collect();
+        // Helper and alias rules have names that the grammar's author did not write.
+        reachable
+            .iter()
+            .filter(|(name, seen)| {
+                self.declared.contains(name.as_str())
+                    && seen.iter().all(|other| reachable[other].contains(*name))
+            })
+            .map(|(name, _)| name.get_value())
+            .min()
     }
 
     /// Returns generated terminals.
@@ -385,11 +449,12 @@ impl RuleCompiler {
     /// Call [`get_grammar`](Self::get_grammar) and [`get_terminal`](Self::get_terminal)
     /// afterward to retrieve the results.
     pub fn compile(&mut self, rules: &[&Ast]) -> Result<()> {
-        self.rule_names.extend(
+        self.declared.extend(
             rules
                 .iter()
                 .map(|rule| leaf_text(rule).trim_start_matches('?').to_string()),
         );
+        self.rule_names.extend(self.declared.iter().cloned());
         rules.iter().try_for_each(|rule| self.rule(rule))
     }
 

@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Changed
+- A grammar with a rule that can never match, because each of its alternatives leads to endless recursion, such as `a: a "x"`, is now rejected when it is loaded. In Rust, the error is the new `GrammarError::NonProductiveRule`. Add an alternative that ends the recursion, or remove the rule.
+
 ### Rust: v0.9.0 & Python: v0.9.0 & npm: v0.9.0 - 2026-12-26
 
 Changes in `v0.8.0..v0.9.0`

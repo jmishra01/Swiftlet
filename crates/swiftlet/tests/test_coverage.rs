@@ -160,6 +160,38 @@ fn load_grammar_returns_error_for_undefined_non_terminal() {
 }
 
 #[test]
+fn load_grammar_returns_error_for_non_productive_rule() {
+    for (grammar, name) in [
+        ("start: expr\nexpr: expr \"+\" INT\n%import INT\n", "expr"),
+        ("start: start\n", "start"),
+        ("start: \"a\" | b\nb: c\nc: b \"x\"\n", "b"),
+        ("start: a\na: a+\n", "a"),
+        ("start: (start \"x\")*  b\nb: b \"y\"\n", "b"),
+        ("start: z\nz: z \"x\" -> more\n", "z"),
+    ] {
+        match Swiftlet::from_str(grammar) {
+            Err(SwiftletError::Grammar(GrammarError::NonProductiveRule(rule))) => {
+                assert_eq!(rule, name, "{grammar}")
+            }
+            Err(e) => panic!("expected NonProductiveRule for {grammar}, got: {e:?}"),
+            Ok(_) => panic!("expected an error for {grammar}"),
+        }
+    }
+}
+
+#[test]
+fn load_grammar_accepts_recursion_that_can_end() {
+    for grammar in [
+        "start: start \"x\" | \"y\"\n",
+        "start: \"x\" start?\n",
+        "start: start*\n",
+        "start: a\na: b \"x\" | \"y\"\nb: a\n",
+    ] {
+        assert!(Swiftlet::from_str(grammar).is_ok(), "{grammar}");
+    }
+}
+
+#[test]
 fn load_grammar_with_inline_literal_ignore_directive() {
     // Covers update_terminals else branch in load_grammar.rs (lines 175-179):
     // %ignore applied to a literal string that is NOT a common terminal name.
