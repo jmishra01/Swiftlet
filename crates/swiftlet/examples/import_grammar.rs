@@ -10,10 +10,7 @@ fn main() {
         %ignore WS
         "#;
 
-    let opt = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        ..Default::default()
-    });
+    let opt = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     let text_parser = Swiftlet::from_str(text)
         .map(|grammar| grammar.parser(opt))
         .expect("failed to build parser");

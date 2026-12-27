@@ -1,8 +1,6 @@
 use crate::ast::Ast;
 use crate::error::SwiftletError;
 use crate::lexer::Tokenizer;
-use crate::parser_frontends::GrammarRuntime;
-use std::sync::Arc;
 
 pub mod clr;
 pub mod earley;
@@ -17,9 +15,6 @@ mod utils;
 
 /// Common interface implemented by concrete parser backends.
 pub trait ParserBackend {
-    /// Returns a reference to the parser frontend (avoids Arc clone at call site).
-    fn get_parser_frontend(&self) -> &Arc<GrammarRuntime>;
-
     /// Returns an error if the grammar does not suit this backend.
     fn check(&self) -> Result<(), SwiftletError> {
         Ok(())

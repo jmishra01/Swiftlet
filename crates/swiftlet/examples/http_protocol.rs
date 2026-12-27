@@ -38,11 +38,11 @@ BODY: /.+/s
 "#;
 
 fn main() {
-    let parser_opt = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        debug: false,
-        ..Default::default()
-    });
+    let parser_opt = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .debug(false),
+    );
     match Swiftlet::from_str(GRAMMAR).map(|grammar| grammar.parser(parser_opt)) {
         Ok(parser) => {
             let texts = [

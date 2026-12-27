@@ -4,19 +4,19 @@ use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 
 fn earley(start: &str) -> Arc<ParserConfig> {
-    Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        start: start.to_string(),
-        ..Default::default()
-    })
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .start(start.to_string()),
+    )
 }
 
 fn clr(start: &str) -> Arc<ParserConfig> {
-    Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        start: start.to_string(),
-        ..Default::default()
-    })
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start(start.to_string()),
+    )
 }
 
 // ---------- RuleCompiler coverage ----------
@@ -216,13 +216,13 @@ fn earley_explicit_ambiguity_returns_ambiguity_tree() {
     %import (WS, INT)
     %ignore WS
     "#;
-    let config = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        ambiguity: Ambiguity::Explicit,
-        start: "start".to_string(),
-        debug: false,
-        ..ParserConfig::default()
-    });
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     let result = swiftlet.parser(config).parse("1 + 2 + 3");
     assert!(result.is_ok(), "explicit ambiguity parse should succeed");
@@ -344,13 +344,13 @@ fn earley_explicit_ambiguity_produces_ambiguity_node_for_ambiguous_input() {
     %import (WS, INT)
     %ignore WS
     "#;
-    let config = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        ambiguity: Ambiguity::Explicit,
-        start: "start".to_string(),
-        debug: false,
-        ..ParserConfig::default()
-    });
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     // "1 + 2 + 3" is genuinely ambiguous: (1+2)+3 or 1+(2+3)
     let result = swiftlet.parser(config).parse("1 + 2 + 3").unwrap();
@@ -375,13 +375,13 @@ fn earley_explicit_ambiguity_with_expandable_rule() {
     %import (WS, INT)
     %ignore WS
     "#;
-    let config = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        ambiguity: Ambiguity::Explicit,
-        start: "start".to_string(),
-        debug: false,
-        ..ParserConfig::default()
-    });
+    let config = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .ambiguity(Ambiguity::Explicit)
+            .start("start".to_string())
+            .debug(false),
+    );
     let swiftlet = Swiftlet::from_str(grammar).unwrap();
     let result = swiftlet.parser(config).parse("1 + 2 + 3");
     assert!(

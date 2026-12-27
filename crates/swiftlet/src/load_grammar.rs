@@ -14,10 +14,7 @@ use crate::{ParserConfig, terminal_def};
 pub(crate) static PARSER: LazyLock<Arc<GrammarRuntime>> = LazyLock::new(grammar_runtime);
 
 pub static GRAMMAR_PARSER: LazyLock<ParserEngine> = LazyLock::new(|| {
-    let tp_conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        ..Default::default()
-    });
+    let tp_conf = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     ParserEngine::new(PARSER.clone(), tp_conf)
 });
 

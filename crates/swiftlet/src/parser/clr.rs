@@ -218,10 +218,6 @@ impl ClrParser {
 }
 
 impl ParserBackend for ClrParser {
-    fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
-        self.lr.get_parser_frontend()
-    }
-
     fn check(&self) -> Result<(), SwiftletError> {
         self.lr.check()
     }

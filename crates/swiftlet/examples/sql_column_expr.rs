@@ -46,10 +46,7 @@ const TEXTS: [&str; 10] = [
 ];
 
 fn details() {
-    let parser_opt = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        ..Default::default()
-    });
+    let parser_opt = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     let grammar_time = Instant::now();
     match Swiftlet::from_str(GRAMMAR).map(|grammar| grammar.parser(parser_opt)) {
         Ok(parser) => {
@@ -89,10 +86,8 @@ fn perf() {
     };
     // Earley
     let earley_durations = calculate_instant(Arc::new(ParserConfig::default()));
-    let clr_durations = calculate_instant(Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        ..Default::default()
-    }));
+    let clr_durations =
+        calculate_instant(Arc::new(ParserConfig::default().algorithm(Algorithm::CLR)));
     println!("Earley       | CLR          | Text");
     println!("{}", "-".repeat(100));
     for ((text, earley_time), clr_time) in TEXTS

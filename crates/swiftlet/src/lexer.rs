@@ -3,7 +3,6 @@ use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
-use re_parser;
 use regex_syntax::hir::{Class, Hir, HirKind};
 use rustc_hash::FxHashMap;
 use std::cell::RefCell;

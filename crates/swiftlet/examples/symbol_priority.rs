@@ -9,11 +9,11 @@ fn main() {
         %import WS
         %ignore WS
         "#;
-    let conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        start: "e".to_string(),
-        ..Default::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start("e".to_string()),
+    );
     let text_parser = Swiftlet::from_str(text)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");

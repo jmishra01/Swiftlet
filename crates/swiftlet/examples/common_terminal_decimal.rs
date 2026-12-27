@@ -12,11 +12,11 @@ fn main() {
 
     let text = "12.34 + 10";
 
-    let conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        debug: true,
-        ..Default::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .debug(true),
+    );
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");

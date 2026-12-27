@@ -10,11 +10,11 @@ use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
 fn parser(grammar: &str, algorithm: Algorithm, ambiguity: Ambiguity) -> Parser {
     Swiftlet::from_str(grammar)
         .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
-        .parser(ParserConfig {
-            algorithm,
-            ambiguity,
-            ..Default::default()
-        })
+        .parser(
+            ParserConfig::default()
+                .algorithm(algorithm)
+                .ambiguity(ambiguity),
+        )
 }
 
 fn backends(grammar: &str) -> [Parser; 3] {
@@ -323,13 +323,11 @@ fn many_optionals_load_quickly() {
 #[test]
 fn missing_start_rule_is_a_parse_error() {
     for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
-        let parser = Swiftlet::from_str("start: \"a\"")
-            .unwrap()
-            .parser(ParserConfig {
-                start: "nope".to_string(),
-                algorithm,
-                ..Default::default()
-            });
+        let parser = Swiftlet::from_str("start: \"a\"").unwrap().parser(
+            ParserConfig::default()
+                .start("nope".to_string())
+                .algorithm(algorithm),
+        );
         assert!(matches!(
             parser.parse("a"),
             Err(SwiftletError::Parse(ParseError::RuleNotFound(name))) if name == "nope"
@@ -342,11 +340,11 @@ fn check_reports_grammar_problems() {
     let build = |grammar: &str, start: &str, algorithm| {
         Swiftlet::from_str(grammar)
             .unwrap()
-            .parser(ParserConfig {
-                start: start.to_string(),
-                algorithm,
-                ..Default::default()
-            })
+            .parser(
+                ParserConfig::default()
+                    .start(start.to_string())
+                    .algorithm(algorithm),
+            )
             .check()
     };
     let ambiguous = "start: e\ne: e \"+\" e | \"1\"";
@@ -743,11 +741,11 @@ fn lr_keeps_a_hidden_start_rule() {
     for algorithm in [Algorithm::CLR, Algorithm::LALR] {
         let parser = Swiftlet::from_str("_start: _E x*\nx: A\n_E: \"e\"\nA: \"a\"")
             .unwrap()
-            .parser(Arc::new(ParserConfig {
-                start: "_start".to_string(),
-                algorithm,
-                ..ParserConfig::default()
-            }));
+            .parser(Arc::new(
+                ParserConfig::default()
+                    .start("_start".to_string())
+                    .algorithm(algorithm),
+            ));
         for (text, expected) in [
             ("e", "_start()"),
             ("ea", "_start(x(a))"),

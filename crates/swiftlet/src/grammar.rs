@@ -7,6 +7,7 @@ use std::hash::Hash;
 use std::sync::Arc;
 
 /// Selects the parsing algorithm used to build the parser.
+#[non_exhaustive]
 #[derive(Clone, Debug)]
 pub enum Algorithm {
     Earley,

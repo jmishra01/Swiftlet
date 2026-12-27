@@ -23,11 +23,7 @@ fn main() {
     X: "x"
     "#;
 
-    let parser_opt = Arc::new(ParserConfig {
-        start: "s".to_string(),
-        debug: true,
-        ..Default::default()
-    });
+    let parser_opt = Arc::new(ParserConfig::default().start("s".to_string()).debug(true));
     let parser = Swiftlet::from_str(g)
         .map(|grammar| grammar.parser(parser_opt))
         .expect("failed to build parser");

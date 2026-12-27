@@ -9,10 +9,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
+    Token as RustToken,
     ast::Ast,
     error::{ParseError, SwiftletError},
     grammar::Algorithm as RustAlgorithm,
-    lexer::Token as RustToken,
 };
 
 // ---------------------------------------------------------------------------
@@ -58,14 +58,15 @@ fn build_parser_config(
     max_memory: Option<usize>,
     keep_all_tokens: bool,
 ) -> PyResult<Arc<ParserConfig>> {
-    Ok(Arc::new(ParserConfig {
-        start: start.to_string(),
-        algorithm: parse_algorithm(algorithm)?,
-        ambiguity: parse_ambiguity(ambiguity)?,
-        debug,
-        max_memory,
-        keep_all_tokens,
-    }))
+    Ok(Arc::new(
+        ParserConfig::default()
+            .start(start.to_string())
+            .algorithm(parse_algorithm(algorithm)?)
+            .ambiguity(parse_ambiguity(ambiguity)?)
+            .debug(debug)
+            .max_memory(max_memory)
+            .keep_all_tokens(keep_all_tokens),
+    ))
 }
 
 /// Builds a parser and checks its grammar. A conflict is only a warning, because the parser

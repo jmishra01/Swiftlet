@@ -14,10 +14,7 @@ fn main() {
 
     let text = "3 + 10 - 5 + 20";
 
-    let conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        ..Default::default()
-    });
+    let conf = Arc::new(ParserConfig::default().algorithm(Algorithm::Earley));
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");

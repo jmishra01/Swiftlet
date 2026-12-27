@@ -661,10 +661,6 @@ impl EarleyParser {
 }
 
 impl ParserBackend for EarleyParser {
-    fn get_parser_frontend(&self) -> &Arc<GrammarRuntime> {
-        &self.parser_frontend
-    }
-
     /// Parses with the preferred token at every position, which is fast and usually right.
     ///
     /// If that fails although other tokens could have been chosen, the text is parsed again
@@ -1257,11 +1253,11 @@ mod tests {
         let mut tk = pf.tokenizer("x");
         assert!(earley.parse(&mut tk).is_ok());
 
-        let explicit_opt = Arc::new(ParserConfig {
-            algorithm: Algorithm::Earley,
-            ambiguity: Ambiguity::Explicit,
-            ..ParserConfig::default()
-        });
+        let explicit_opt = Arc::new(
+            ParserConfig::default()
+                .algorithm(Algorithm::Earley)
+                .ambiguity(Ambiguity::Explicit),
+        );
         let explicit_pf = test_frontend(grammar, explicit_opt.clone());
         let explicit = EarleyParser::new(explicit_pf.clone(), explicit_opt);
         let mut tk = explicit_pf.tokenizer("x");
@@ -1278,9 +1274,7 @@ mod tests {
         %ignore WS
         "#;
 
-        let _opt = Arc::new(ParserConfig {
-            ..ParserConfig::default()
-        });
+        let _opt = Arc::new(ParserConfig::default());
         let _pf = test_frontend(grammar, _opt.clone());
         let parser = EarleyParser::new(_pf.clone(), _opt);
         let mut tk = _pf.tokenizer("select users");
@@ -1558,11 +1552,9 @@ mod tests {
     }
 
     fn earley(frontend: &Arc<GrammarRuntime>, ambiguity: &Ambiguity, debug: bool) -> EarleyParser {
-        let config = ParserConfig {
-            ambiguity: ambiguity.clone(),
-            debug,
-            ..ParserConfig::default()
-        };
+        let config = ParserConfig::default()
+            .ambiguity(ambiguity.clone())
+            .debug(debug);
         EarleyParser::new(frontend.clone(), Arc::new(config))
     }
 
@@ -1771,17 +1763,11 @@ mod tests {
                 assert!(parser.tables.set(None).is_ok());
                 outcome(&parser, &vec!["a"; length].join(","))
             };
-            let limited = ParserConfig {
-                max_memory: Some(10_000_000),
-                ..ParserConfig::default()
-            };
+            let limited = ParserConfig::default().max_memory(Some(10_000_000));
             let tree = parse(limited, 3000);
             assert!(!tree.starts_with("error"), "{tree}\n{grammar}");
 
-            let debug = ParserConfig {
-                debug: true,
-                ..ParserConfig::default()
-            };
+            let debug = ParserConfig::default().debug(true);
             let tree = parse(ParserConfig::default(), 30);
             assert_eq!(tree, parse(debug, 30), "{grammar}");
         }
@@ -1800,11 +1786,9 @@ mod tests {
             let frontend = load_grammar(&grammar).unwrap();
             for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
                 let text = |length: usize| format!("[{}{end}", vec!["a"; length].join(","));
-                let config = ParserConfig {
-                    ambiguity: ambiguity.clone(),
-                    max_memory: Some(10_000_000),
-                    ..ParserConfig::default()
-                };
+                let config = ParserConfig::default()
+                    .ambiguity(ambiguity.clone())
+                    .max_memory(Some(10_000_000));
                 let limited = EarleyParser::new(frontend.clone(), Arc::new(config));
                 assert!(limited.tables.set(None).is_ok());
                 let tree = outcome(&limited, &text(3000));
@@ -1829,11 +1813,9 @@ mod tests {
         "#;
         let frontend = load_grammar(&normalize_grammar(list)).unwrap();
         for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
-            let config = ParserConfig {
-                ambiguity: ambiguity.clone(),
-                max_memory: Some(20_000_000),
-                ..ParserConfig::default()
-            };
+            let config = ParserConfig::default()
+                .ambiguity(ambiguity.clone())
+                .max_memory(Some(20_000_000));
             let limited = EarleyParser::new(frontend.clone(), Arc::new(config));
             assert!(limited.tables.set(None).is_ok());
             let plain = plain(&frontend, &ambiguity);
@@ -2059,11 +2041,9 @@ mod tests {
             ),
         ] {
             let frontend = load_grammar(&format!("start: e\n{rules}")).unwrap();
-            let config = ParserConfig {
-                ambiguity: ambiguity.clone(),
-                max_memory: Some(3_000_000),
-                ..ParserConfig::default()
-            };
+            let config = ParserConfig::default()
+                .ambiguity(ambiguity.clone())
+                .max_memory(Some(3_000_000));
             let parser = EarleyParser::new(frontend.clone(), Arc::new(config));
             let plain = plain(&frontend, &ambiguity);
             for end in ["+", "+*1", "1", "?"] {
@@ -2244,11 +2224,11 @@ mod tests {
             ),
         ];
         for (grammar, text, count) in cases {
-            let config = Arc::new(ParserConfig {
-                ambiguity: Ambiguity::Explicit,
-                max_memory: Some(64 << 20),
-                ..ParserConfig::default()
-            });
+            let config = Arc::new(
+                ParserConfig::default()
+                    .ambiguity(Ambiguity::Explicit)
+                    .max_memory(Some(64 << 20)),
+            );
             let parser = EarleyParser::new(load_grammar(grammar).unwrap(), config);
             match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
                 Ok(Ast::Tree(name, trees)) => {
@@ -2292,11 +2272,11 @@ mod tests {
             let Ok(frontend) = load_grammar(&grammar) else {
                 continue;
             };
-            let config = Arc::new(ParserConfig {
-                ambiguity: Ambiguity::Explicit,
-                max_memory: Some(1 << 20),
-                ..ParserConfig::default()
-            });
+            let config = Arc::new(
+                ParserConfig::default()
+                    .ambiguity(Ambiguity::Explicit)
+                    .max_memory(Some(1 << 20)),
+            );
             let parser = EarleyParser::new(frontend, config);
             for text in ["", "a", "a+a", "aa+a"] {
                 let result = outcome(&parser, text);
@@ -2330,10 +2310,7 @@ mod tests {
     #[test]
     fn a_hidden_start_rule_gets_no_tables() {
         let frontend = test_frontend("_top: \"a\"+", Arc::new(ParserConfig::default()));
-        let config = ParserConfig {
-            start: "_top".to_string(),
-            ..ParserConfig::default()
-        };
+        let config = ParserConfig::default().start("_top".to_string());
         let parser = EarleyParser::new(frontend, Arc::new(config));
         assert!(parser.tables(&"a".repeat(100_000)).is_none());
     }

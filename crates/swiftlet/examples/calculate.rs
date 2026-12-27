@@ -29,11 +29,11 @@ fn main() {
         %ignore WS
         "#;
 
-    let conf = Arc::new(ParserConfig {
-        algorithm: Algorithm::Earley,
-        debug: true,
-        ..Default::default()
-    });
+    let conf = Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::Earley)
+            .debug(true),
+    );
     let parser = Swiftlet::from_str(grammar)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to get parser");

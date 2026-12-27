@@ -28,11 +28,9 @@ fn assert_stopped(result: Result<Ast, SwiftletError>, max_memory: usize) {
 #[test]
 fn stops_an_explosion_of_trees() {
     let text = vec!["1"; 20].join("-");
-    let config = ParserConfig {
-        ambiguity: Ambiguity::Explicit,
-        max_memory: Some(16 * MB),
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default()
+        .ambiguity(Ambiguity::Explicit)
+        .max_memory(Some(16 * MB));
     assert_stopped(parse(AMBIGUOUS, &text, config), 16 * MB);
 }
 
@@ -44,10 +42,7 @@ fn stops_a_single_tree_that_explodes() {
         grammar += &format!("r{rule}: r{next} r{next}\n", next = rule + 1);
     }
     grammar += "r40: \"y\"?";
-    let config = ParserConfig {
-        max_memory: Some(16 * MB),
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default().max_memory(Some(16 * MB));
     assert_stopped(parse(&grammar, "x", config), 16 * MB);
 }
 
@@ -55,10 +50,7 @@ fn stops_a_single_tree_that_explodes() {
 fn stops_while_filling_the_chart_and_choosing_by_priority() {
     let text = vec!["1"; 400].join("-");
     for grammar in [AMBIGUOUS, "start: e\ne.2: e \"-\" e\ne: \"1\""] {
-        let config = ParserConfig {
-            max_memory: Some(MB),
-            ..ParserConfig::default()
-        };
+        let config = ParserConfig::default().max_memory(Some(MB));
         assert_stopped(parse(grammar, &text, config), MB);
     }
 }
@@ -71,12 +63,10 @@ fn stops_all_algorithms_on_long_nested_text() {
     for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
         for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
             let parser = |max_memory| {
-                let config = ParserConfig {
-                    algorithm: algorithm.clone(),
-                    ambiguity: ambiguity.clone(),
-                    max_memory,
-                    ..ParserConfig::default()
-                };
+                let config = ParserConfig::default()
+                    .algorithm(algorithm.clone())
+                    .ambiguity(ambiguity.clone())
+                    .max_memory(max_memory);
                 Swiftlet::from_str(NESTED).unwrap().parser(config)
             };
             parser(None).parse(&text).unwrap().drop_deep();
@@ -97,10 +87,10 @@ fn stops_all_algorithms_on_long_nested_text() {
 fn does_not_change_a_parse_that_fits() {
     let text = ["1"; 8].join("-");
     for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
-        let config = |max_memory| ParserConfig {
-            ambiguity: ambiguity.clone(),
-            max_memory,
-            ..ParserConfig::default()
+        let config = |max_memory| {
+            ParserConfig::default()
+                .ambiguity(ambiguity.clone())
+                .max_memory(max_memory)
         };
         let limited = parse(AMBIGUOUS, &text, config(Some(16 * MB))).unwrap();
         assert_eq!(limited, parse(AMBIGUOUS, &text, config(None)).unwrap());
@@ -110,11 +100,11 @@ fn does_not_change_a_parse_that_fits() {
 /// The limit is for each parse, so one that was stopped does not affect the next.
 #[test]
 fn parser_works_after_it_was_stopped() {
-    let parser = Swiftlet::from_str(AMBIGUOUS).unwrap().parser(ParserConfig {
-        ambiguity: Ambiguity::Explicit,
-        max_memory: Some(MB),
-        ..ParserConfig::default()
-    });
+    let parser = Swiftlet::from_str(AMBIGUOUS).unwrap().parser(
+        ParserConfig::default()
+            .ambiguity(Ambiguity::Explicit)
+            .max_memory(Some(MB)),
+    );
     assert_stopped(parser.parse(&vec!["1"; 20].join("-")), MB);
     for _ in 0..100 {
         assert!(parser.parse("1-1-1-1").is_ok());
@@ -123,10 +113,7 @@ fn parser_works_after_it_was_stopped() {
 
 #[test]
 fn a_wrong_text_is_still_a_syntax_error() {
-    let config = ParserConfig {
-        max_memory: Some(MB),
-        ..ParserConfig::default()
-    };
+    let config = ParserConfig::default().max_memory(Some(MB));
     let error = parse(AMBIGUOUS, "1-+", config).unwrap_err();
     assert!(matches!(error, SwiftletError::Lexer(_)), "{error}");
 }

@@ -16,10 +16,7 @@ WS: /[ \t\r\n]+/
 "#;
 
 pub fn new(algorithm: Algorithm) -> Parser {
-    Swiftlet::from_str(GRAMMAR).unwrap().parser(ParserConfig {
-        algorithm,
-        ..Default::default()
-    })
+    Swiftlet::from_str(GRAMMAR).unwrap().parser(ParserConfig::default().algorithm(algorithm))
 }
 
 pub fn parse(parser: &Parser, text: &'static str) -> Borrowed {

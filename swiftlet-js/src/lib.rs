@@ -122,23 +122,22 @@ impl Parser {
         max_memory: Option<usize>,
         keep_all_tokens: bool,
     ) -> Result<Self, Failure> {
-        let config = ParserConfig {
-            start: start.to_string(),
-            algorithm: match algorithm {
+        let config = ParserConfig::default()
+            .start(start.to_string())
+            .algorithm(match algorithm {
                 "earley" => Algorithm::Earley,
                 "clr" => Algorithm::CLR,
                 "lalr" => Algorithm::LALR,
                 _ => return Err(in_grammar(format!("Unknown algorithm \"{algorithm}\""))),
-            },
-            ambiguity: if explicit {
+            })
+            .ambiguity(if explicit {
                 Ambiguity::Explicit
             } else {
                 Ambiguity::Resolve
-            },
-            debug: false,
-            max_memory,
-            keep_all_tokens,
-        };
+            })
+            .debug(false)
+            .max_memory(max_memory)
+            .keep_all_tokens(keep_all_tokens);
         // Whatever fails while loading is about the grammar, even if it has a position.
         let inner = Swiftlet::from_str(grammar)
             .map_err(|error| in_grammar(error.to_string()))?

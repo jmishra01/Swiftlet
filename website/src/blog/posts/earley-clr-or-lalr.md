@@ -125,10 +125,7 @@ If the conflict is about operators, as in `expr: expr "+" expr`, you do not need
 This is how to set the algorithm:
 
 ```rust
-let parser = grammar.parser(ParserConfig {
-    algorithm: Algorithm::LALR,
-    ..Default::default()
-});
+let parser = grammar.parser(ParserConfig::default().algorithm(Algorithm::LALR));
 ```
 
 ```python

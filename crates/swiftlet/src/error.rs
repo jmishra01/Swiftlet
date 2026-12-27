@@ -17,6 +17,7 @@ fn expectation(expected: &[String]) -> String {
 }
 
 /// Errors produced while loading or transforming grammars.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum GrammarError {
     #[error("Failed to parse grammar: {0}")]
@@ -26,6 +27,7 @@ pub enum GrammarError {
 }
 
 /// Errors produced while tokenizing parser input.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum LexerError {
     #[error(
@@ -46,6 +48,7 @@ pub enum LexerError {
 }
 
 /// Errors produced while constructing parse tables or parsing token streams.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ParseError {
     /// A Shift/reduce or reduce/reduce conflict was found in the grammar.
@@ -80,6 +83,7 @@ The text is too long, or the grammar allows too many ways to read it."
 }
 
 /// Public crate-level error type returned by Swiftlet APIs.
+#[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum SwiftletError {
     #[error(transparent)]

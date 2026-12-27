@@ -12,10 +12,7 @@ fn main() {
         %import WS
         %ignore WS
         "#;
-    let conf = Arc::new(ParserConfig {
-        start: "a".to_string(),
-        ..Default::default()
-    });
+    let conf = Arc::new(ParserConfig::default().start("a".to_string()));
     let text_parser = Swiftlet::from_str(text)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");

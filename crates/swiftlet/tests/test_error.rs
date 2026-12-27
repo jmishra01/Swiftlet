@@ -4,11 +4,11 @@ use swiftlet::grammar::Algorithm;
 use swiftlet::{ParserConfig, Swiftlet};
 
 fn clr_option(start: &str) -> Arc<ParserConfig> {
-    Arc::new(ParserConfig {
-        algorithm: Algorithm::CLR,
-        start: start.to_string(),
-        ..Default::default()
-    })
+    Arc::new(
+        ParserConfig::default()
+            .algorithm(Algorithm::CLR)
+            .start(start.to_string()),
+    )
 }
 
 #[test]

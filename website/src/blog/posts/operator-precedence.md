@@ -120,10 +120,7 @@ fn calculate(ast: &Ast) -> f64 {
 
 fn main() {
     let grammar = Swiftlet::from_str(GRAMMAR).expect("the grammar is valid");
-    let parser = grammar.parser(ParserConfig {
-        algorithm: Algorithm::LALR,
-        ..Default::default()
-    });
+    let parser = grammar.parser(ParserConfig::default().algorithm(Algorithm::LALR));
 
     for text in ["1 + 2 * 3", "8 - 3 - 2", "2 ^ 3 ^ 2", "-2 * (3 + 4)", "2 * * 3"] {
         match parser.parse(text) {
