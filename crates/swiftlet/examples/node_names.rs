@@ -16,7 +16,9 @@ const HANDLED: [&str; 2] = ["start", "add"];
 fn main() {
     let parser = Swiftlet::from_str(GRAMMAR)
         .expect("the grammar is valid")
-        .parser(ParserConfig::default().keep_all_tokens(false));
+        .parser()
+        .keep_all_tokens(false)
+        .build();
 
     // `sum` and `atom` are missing: they always have a single child, which takes their place.
     let names = parser.node_names();

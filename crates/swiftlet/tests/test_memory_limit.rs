@@ -1,17 +1,19 @@
 use swiftlet::ast::Ast;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, ParserBuilder, Swiftlet};
 
 const MB: usize = 1024 * 1024;
 const AMBIGUOUS: &str = "start: e\ne: e \"-\" e | \"1\"";
 const NESTED: &str = "start: e\ne: \"(\" e \")\" | \"1\"";
 
-fn parse(grammar: &str, text: &str, config: ParserConfig) -> Result<Ast, SwiftletError> {
-    Swiftlet::from_str(grammar)
-        .unwrap()
-        .parser(config)
-        .parse(text)
+fn parse(
+    grammar: &str,
+    text: &str,
+    options: impl FnOnce(ParserBuilder) -> ParserBuilder,
+) -> Result<Ast, SwiftletError> {
+    let grammar = Swiftlet::from_str(grammar).unwrap();
+    options(grammar.parser()).build().parse(text)
 }
 
 fn assert_stopped(result: Result<Ast, SwiftletError>, max_memory: usize) {
@@ -28,10 +30,12 @@ fn assert_stopped(result: Result<Ast, SwiftletError>, max_memory: usize) {
 #[test]
 fn stops_an_explosion_of_trees() {
     let text = vec!["1"; 20].join("-");
-    let config = ParserConfig::default()
-        .ambiguity(Ambiguity::Explicit)
-        .max_memory(Some(16 * MB));
-    assert_stopped(parse(AMBIGUOUS, &text, config), 16 * MB);
+    let options = |builder: ParserBuilder| {
+        builder
+            .ambiguity(Ambiguity::Explicit)
+            .max_memory(Some(16 * MB))
+    };
+    assert_stopped(parse(AMBIGUOUS, &text, options), 16 * MB);
 }
 
 /// Rules that can match nothing give a tree that doubles with each rule.
@@ -42,16 +46,16 @@ fn stops_a_single_tree_that_explodes() {
         grammar += &format!("r{rule}: r{next} r{next}\n", next = rule + 1);
     }
     grammar += "r40: \"y\"?";
-    let config = ParserConfig::default().max_memory(Some(16 * MB));
-    assert_stopped(parse(&grammar, "x", config), 16 * MB);
+    let options = |builder: ParserBuilder| builder.max_memory(Some(16 * MB));
+    assert_stopped(parse(&grammar, "x", options), 16 * MB);
 }
 
 #[test]
 fn stops_while_filling_the_chart_and_choosing_by_priority() {
     let text = vec!["1"; 400].join("-");
     for grammar in [AMBIGUOUS, "start: e\ne.2: e \"-\" e\ne: \"1\""] {
-        let config = ParserConfig::default().max_memory(Some(MB));
-        assert_stopped(parse(grammar, &text, config), MB);
+        let options = |builder: ParserBuilder| builder.max_memory(Some(MB));
+        assert_stopped(parse(grammar, &text, options), MB);
     }
 }
 
@@ -63,11 +67,13 @@ fn stops_all_algorithms_on_long_nested_text() {
     for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
         for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
             let parser = |max_memory| {
-                let config = ParserConfig::default()
+                Swiftlet::from_str(NESTED)
+                    .unwrap()
+                    .parser()
                     .algorithm(algorithm.clone())
                     .ambiguity(ambiguity.clone())
-                    .max_memory(max_memory);
-                Swiftlet::from_str(NESTED).unwrap().parser(config)
+                    .max_memory(max_memory)
+                    .build()
             };
             parser(None).parse(&text).unwrap().drop_deep();
             for limit in [MB, 40 * MB, 70 * MB] {
@@ -87,24 +93,25 @@ fn stops_all_algorithms_on_long_nested_text() {
 fn does_not_change_a_parse_that_fits() {
     let text = ["1"; 8].join("-");
     for ambiguity in [Ambiguity::Resolve, Ambiguity::Explicit] {
-        let config = |max_memory| {
-            ParserConfig::default()
-                .ambiguity(ambiguity.clone())
-                .max_memory(max_memory)
+        let parse_within = |max_memory: Option<usize>| {
+            let options = |builder: ParserBuilder| {
+                builder.ambiguity(ambiguity.clone()).max_memory(max_memory)
+            };
+            parse(AMBIGUOUS, &text, options).unwrap()
         };
-        let limited = parse(AMBIGUOUS, &text, config(Some(16 * MB))).unwrap();
-        assert_eq!(limited, parse(AMBIGUOUS, &text, config(None)).unwrap());
+        assert_eq!(parse_within(Some(16 * MB)), parse_within(None));
     }
 }
 
 /// The limit is for each parse, so one that was stopped does not affect the next.
 #[test]
 fn parser_works_after_it_was_stopped() {
-    let parser = Swiftlet::from_str(AMBIGUOUS).unwrap().parser(
-        ParserConfig::default()
-            .ambiguity(Ambiguity::Explicit)
-            .max_memory(Some(MB)),
-    );
+    let parser = Swiftlet::from_str(AMBIGUOUS)
+        .unwrap()
+        .parser()
+        .ambiguity(Ambiguity::Explicit)
+        .max_memory(Some(MB))
+        .build();
     assert_stopped(parser.parse(&vec!["1"; 20].join("-")), MB);
     for _ in 0..100 {
         assert!(parser.parse("1-1-1-1").is_ok());
@@ -113,7 +120,7 @@ fn parser_works_after_it_was_stopped() {
 
 #[test]
 fn a_wrong_text_is_still_a_syntax_error() {
-    let config = ParserConfig::default().max_memory(Some(MB));
-    let error = parse(AMBIGUOUS, "1-+", config).unwrap_err();
+    let options = |builder: ParserBuilder| builder.max_memory(Some(MB));
+    let error = parse(AMBIGUOUS, "1-+", options).unwrap_err();
     assert!(matches!(error, SwiftletError::Lexer(_)), "{error}");
 }

@@ -6,10 +6,8 @@ use std::collections::HashMap;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
 use swiftlet::{
-    Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
-    Token as RustToken,
+    Ambiguity as RustAmbiguity, Parser as RustParser, Swiftlet as RustSwiftlet, Token as RustToken,
     ast::Ast,
     error::{ParseError, SwiftletError},
     grammar::Algorithm as RustAlgorithm,
@@ -50,31 +48,12 @@ fn panic_payload_to_string(payload: Box<dyn std::any::Any + Send>) -> String {
     "swiftlet panicked".to_string()
 }
 
-fn build_parser_config(
-    start: &str,
-    algorithm: &str,
-    ambiguity: &str,
-    debug: bool,
-    max_memory: Option<usize>,
-    keep_all_tokens: bool,
-) -> PyResult<Arc<ParserConfig>> {
-    Ok(Arc::new(
-        ParserConfig::default()
-            .start(start.to_string())
-            .algorithm(parse_algorithm(algorithm)?)
-            .ambiguity(parse_ambiguity(ambiguity)?)
-            .debug(debug)
-            .max_memory(max_memory)
-            .keep_all_tokens(keep_all_tokens),
-    ))
-}
-
 /// Builds a parser and checks its grammar. A conflict is only a warning, because the parser
 /// still works for every text that avoids it.
 #[allow(clippy::too_many_arguments)]
 fn build_parser(
     py: Python<'_>,
-    make: impl FnOnce(Arc<ParserConfig>) -> Result<RustParser, SwiftletError> + std::panic::UnwindSafe,
+    load: impl FnOnce() -> Result<RustSwiftlet, SwiftletError> + std::panic::UnwindSafe,
     start: &str,
     algorithm: &str,
     ambiguity: &str,
@@ -82,17 +61,23 @@ fn build_parser(
     max_memory: Option<usize>,
     keep_all_tokens: bool,
 ) -> PyResult<RustParser> {
-    let config = build_parser_config(
-        start,
-        algorithm,
-        ambiguity,
-        debug,
-        max_memory,
-        keep_all_tokens,
-    )?;
-    let parser = catch_unwind(|| make(config))
-        .map_err(|p| PyRuntimeError::new_err(panic_payload_to_string(p)))?
-        .map_err(|e| PyValueError::new_err(e.to_string()))?;
+    let parsed_algorithm = parse_algorithm(algorithm)?;
+    let ambiguity = parse_ambiguity(ambiguity)?;
+    let parser = catch_unwind(|| {
+        load().map(|grammar| {
+            grammar
+                .parser()
+                .start(start)
+                .algorithm(parsed_algorithm)
+                .ambiguity(ambiguity)
+                .debug(debug)
+                .max_memory(max_memory)
+                .keep_all_tokens(keep_all_tokens)
+                .build()
+        })
+    })
+    .map_err(|p| PyRuntimeError::new_err(panic_payload_to_string(p)))?
+    .map_err(|e| PyValueError::new_err(e.to_string()))?;
     match parser.check() {
         Ok(()) => {}
         Err(SwiftletError::Parse(ParseError::Conflict { description })) => {
@@ -795,7 +780,7 @@ impl Swiftlet {
         let grammar = grammar.to_string();
         let parser = build_parser(
             py,
-            move |cfg| RustSwiftlet::from_str(&grammar).map(|g| g.parser((*cfg).clone())),
+            move || RustSwiftlet::from_str(&grammar),
             start,
             algorithm,
             ambiguity,
@@ -823,7 +808,7 @@ impl Swiftlet {
         let file = file.to_string();
         let parser = build_parser(
             py,
-            move |cfg| RustSwiftlet::from_file(&file).map(|g| g.parser((*cfg).clone())),
+            move || RustSwiftlet::from_file(&file),
             start,
             algorithm,
             ambiguity,

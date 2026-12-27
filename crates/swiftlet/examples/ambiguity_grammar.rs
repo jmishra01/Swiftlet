@@ -1,6 +1,5 @@
-use std::sync::Arc;
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Swiftlet};
 
 fn main() {
     // Shows the two derivations of `id + id - id` under one `_ambiguity` node.
@@ -15,16 +14,16 @@ fn main() {
         %ignore WS
         "#;
 
-    let conf = Arc::new(
-        ParserConfig::default()
-            .start("e".to_string())
-            .algorithm(Algorithm::Earley)
-            .ambiguity(Ambiguity::Explicit)
-            .debug(true),
-    );
-
     let text_parser = Swiftlet::from_str(text)
-        .map(|grammar| grammar.parser(conf))
+        .map(|grammar| {
+            grammar
+                .parser()
+                .start("e".to_string())
+                .algorithm(Algorithm::Earley)
+                .ambiguity(Ambiguity::Explicit)
+                .debug(true)
+                .build()
+        })
         .expect("failed to build parser");
 
     match text_parser.parse("id + id - id") {

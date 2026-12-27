@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use swiftlet::preclude::*;
 
 const GRAMMAR: &str = r#"
@@ -38,12 +37,13 @@ BODY: /.+/s
 "#;
 
 fn main() {
-    let parser_opt = Arc::new(
-        ParserConfig::default()
+    match Swiftlet::from_str(GRAMMAR).map(|grammar| {
+        grammar
+            .parser()
             .algorithm(Algorithm::Earley)
-            .debug(false),
-    );
-    match Swiftlet::from_str(GRAMMAR).map(|grammar| grammar.parser(parser_opt)) {
+            .debug(false)
+            .build()
+    }) {
         Ok(parser) => {
             let texts = [
                 "GET /users?id=42&active=true HTTP/1.1\r\nHost: example.com\r\nAccept: application/json\r\n\r\n",

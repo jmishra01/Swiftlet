@@ -5,14 +5,16 @@ mod time_limit;
 
 use swiftlet::ast::Ast;
 use swiftlet::error::{ParseError, SwiftletError};
-use swiftlet::{Ambiguity, ParserConfig};
+use swiftlet::{Ambiguity, ParserBuilder};
 
 /// Returns the number of trees, or `None` if they need too much memory.
 fn count_trees(grammar: &'static str, text: &'static str) -> Option<usize> {
-    let config = ParserConfig::default()
-        .ambiguity(Ambiguity::Explicit)
-        .max_memory(Some(32 << 20));
-    match time_limit::parse(grammar, text, config) {
+    let options = |builder: ParserBuilder| {
+        builder
+            .ambiguity(Ambiguity::Explicit)
+            .max_memory(Some(32 << 20))
+    };
+    match time_limit::parse(grammar, text, options) {
         Ok(Ast::Tree(name, trees)) if name.as_str() == "_ambiguity" => Some(trees.len()),
         Ok(_) => Some(1),
         Err(SwiftletError::Parse(ParseError::MemoryLimit { .. })) => None,

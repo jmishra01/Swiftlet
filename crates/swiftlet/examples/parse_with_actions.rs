@@ -54,11 +54,10 @@ impl<'t> Actions<'t> for Calculator {
 fn main() {
     let parser = Swiftlet::from_str(GRAMMAR)
         .expect("the grammar is valid")
-        .parser(
-            ParserConfig::default()
-                .algorithm(Algorithm::LALR)
-                .keep_all_tokens(false),
-        );
+        .parser()
+        .algorithm(Algorithm::LALR)
+        .keep_all_tokens(false)
+        .build();
 
     for text in ["1 + 2 * 3", "(1 + 2) * 3", "1 / 0", "1 +"] {
         match parser.parse_with(text, &mut Calculator) {

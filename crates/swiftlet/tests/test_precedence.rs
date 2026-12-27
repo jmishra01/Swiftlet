@@ -2,14 +2,16 @@
 
 use swiftlet::ast::Ast;
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Parser, Swiftlet};
 
 const ALGORITHMS: [Algorithm; 3] = [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR];
 
 fn parser(grammar: &str, algorithm: Algorithm) -> Parser {
     Swiftlet::from_str(grammar)
         .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
-        .parser(ParserConfig::default().algorithm(algorithm))
+        .parser()
+        .algorithm(algorithm)
+        .build()
 }
 
 /// Writes a tree with parentheses around every node that has several children.
@@ -215,7 +217,9 @@ fn explicit_ambiguity_still_returns_every_tree() {
     let grammar = "start: e\ne: e \"+\" e | \"1\"\n%left \"+\"";
     let tree = Swiftlet::from_str(grammar)
         .unwrap()
-        .parser(ParserConfig::default().ambiguity(Ambiguity::Explicit))
+        .parser()
+        .ambiguity(Ambiguity::Explicit)
+        .build()
         .parse("1+1+1")
         .unwrap();
     assert_eq!(tree.tree_name(), Some("_ambiguity"));

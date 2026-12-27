@@ -54,11 +54,20 @@ fn check(grammar: &str, texts: &[&str]) {
         (Algorithm::LALR, Ambiguity::Resolve),
     ] {
         for keep_all_tokens in [true, false] {
-            let config = ParserConfig::default()
-                .algorithm(algorithm.clone())
-                .ambiguity(ambiguity.clone())
-                .keep_all_tokens(keep_all_tokens);
-            let (trees, actions) = (swiftlet.parser(config.clone()), swiftlet.parser(config));
+            let (trees, actions) = (
+                swiftlet
+                    .parser()
+                    .algorithm(algorithm.clone())
+                    .ambiguity(ambiguity.clone())
+                    .keep_all_tokens(keep_all_tokens)
+                    .build(),
+                swiftlet
+                    .parser()
+                    .algorithm(algorithm.clone())
+                    .ambiguity(ambiguity.clone())
+                    .keep_all_tokens(keep_all_tokens)
+                    .build(),
+            );
             // After enough text, Earley switches to LR tables.
             for _ in 0..100 {
                 for text in texts {
@@ -162,11 +171,11 @@ impl<'t> Actions<'t> for Digits {
 fn values_borrow_and_errors_stop_the_parse() {
     let swiftlet = Swiftlet::from_str("start: INT (\",\" INT)*\n%import INT").unwrap();
     for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
-        let parser = swiftlet.parser(
-            ParserConfig::default()
-                .algorithm(algorithm)
-                .keep_all_tokens(false),
-        );
+        let parser = swiftlet
+            .parser()
+            .algorithm(algorithm)
+            .keep_all_tokens(false)
+            .build();
         for _ in 0..100 {
             let text = String::from("1,2,3");
             let digits = {
@@ -189,6 +198,6 @@ fn values_borrow_and_errors_stop_the_parse() {
 #[test]
 fn a_missing_start_rule_is_an_error() {
     let swiftlet = Swiftlet::from_str("start: INT\n%import INT").unwrap();
-    let parser = swiftlet.parser(ParserConfig::default().start("other".to_string()));
+    let parser = swiftlet.parser().start("other".to_string()).build();
     assert!(parser.parse_with("1", &mut Describe).is_err());
 }

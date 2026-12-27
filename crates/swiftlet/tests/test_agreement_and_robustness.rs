@@ -4,7 +4,7 @@
 //! The random inputs come from a small seeded generator, so a failure can be reproduced.
 
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Parser, Swiftlet};
 
 /// Small deterministic generator (xorshift), so the tests need no extra dependency.
 struct Rng(u64);
@@ -36,12 +36,11 @@ const EXPRESSIONS: &str = "start: sum\n\
 fn parser(grammar: &str, algorithm: Algorithm, ambiguity: Ambiguity) -> Parser {
     Swiftlet::from_str(grammar)
         .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
-        .parser(
-            ParserConfig::default()
-                .algorithm(algorithm)
-                .ambiguity(ambiguity)
-                .max_memory(Some(64 * 1024 * 1024)),
-        )
+        .parser()
+        .algorithm(algorithm)
+        .ambiguity(ambiguity)
+        .max_memory(Some(64 * 1024 * 1024))
+        .build()
 }
 
 /// Writes a random expression that the grammar accepts.
@@ -140,12 +139,13 @@ fn explicit_ambiguity_is_the_same_on_every_run() {
         %import WS
         %ignore WS
         "#;
-    let parser = Swiftlet::from_str(grammar).unwrap().parser(
-        ParserConfig::default()
-            .start("e".to_string())
-            .algorithm(Algorithm::Earley)
-            .ambiguity(Ambiguity::Explicit),
-    );
+    let parser = Swiftlet::from_str(grammar)
+        .unwrap()
+        .parser()
+        .start("e".to_string())
+        .algorithm(Algorithm::Earley)
+        .ambiguity(Ambiguity::Explicit)
+        .build();
 
     let first = parser.parse("id + id - id").unwrap();
     // Both derivations sit under one `_ambiguity` node, in the same order every time.
@@ -188,10 +188,13 @@ fn random_grammars_and_texts_never_panic() {
         loaded += 1;
 
         for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
-            let config = ParserConfig::default()
-                .algorithm(algorithm)
-                .max_memory(Some(8 * 1024 * 1024));
-            let Ok(text) = std::panic::catch_unwind(|| swiftlet.parser(config)) else {
+            let Ok(text) = std::panic::catch_unwind(|| {
+                swiftlet
+                    .parser()
+                    .algorithm(algorithm)
+                    .max_memory(Some(8 * 1024 * 1024))
+                    .build()
+            }) else {
                 panic!("creating a parser panicked for {grammar:?}");
             };
             for _ in 0..3 {

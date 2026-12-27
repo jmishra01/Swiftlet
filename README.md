@@ -106,9 +106,8 @@ fn main() {
         %ignore WS
         "#;
 
-  let conf = ParserConfig::default();
   let grammar = Swiftlet::from_str(grammar).expect("failed to load grammar");
-  let parser = grammar.parser(conf);
+  let parser = grammar.parser().build();
   let text = "10 - 2 + 5 - 2";
 
   match parser.parse(text) {

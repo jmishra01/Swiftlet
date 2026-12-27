@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use swiftlet::preclude::*;
 
 fn main() {
@@ -16,11 +15,11 @@ fn main() {
 
     let text = "apple 123 text word";
 
-    let conf = Arc::new(ParserConfig::default().debug(true));
-    let parser = match Swiftlet::from_str(grammar).map(|grammar| grammar.parser(conf)) {
-        Ok(p) => p,
-        Err(err) => panic!("{}", err),
-    };
+    let parser =
+        match Swiftlet::from_str(grammar).map(|grammar| grammar.parser().debug(true).build()) {
+            Ok(p) => p,
+            Err(err) => panic!("{}", err),
+        };
     match parser.parse(text) {
         Ok(ast) => {
             ast.print()

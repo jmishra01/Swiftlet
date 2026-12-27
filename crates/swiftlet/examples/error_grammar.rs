@@ -1,6 +1,5 @@
-use std::sync::Arc;
+use swiftlet::Swiftlet;
 use swiftlet::grammar::Algorithm;
-use swiftlet::{ParserConfig, Swiftlet};
 
 fn main() {
     let text = r#"
@@ -12,9 +11,8 @@ fn main() {
         %import (WS, INT)
         %ignore WS
         "#;
-    let conf = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     let text_parser = Swiftlet::from_str(text)
-        .map(|grammar| grammar.parser(conf))
+        .map(|grammar| grammar.parser().algorithm(Algorithm::CLR).build())
         .expect("failed to build parser");
     match text_parser.parse("BCA") {
         Ok(res) => res.pretty_print(),

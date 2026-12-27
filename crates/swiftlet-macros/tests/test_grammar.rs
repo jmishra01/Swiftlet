@@ -43,7 +43,8 @@ fn child_count(ast: &Ast) -> usize {
 fn defaults_match_the_runtime_api() {
     let runtime = swiftlet::Swiftlet::from_str(Defaults::GRAMMAR)
         .unwrap()
-        .parser(swiftlet::ParserConfig::default());
+        .parser()
+        .build();
     let text = "1 + 2 + 3";
     let tree = Defaults::parser().parse(text).unwrap();
     assert_eq!(child_count(&tree), 5);

@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use swiftlet::preclude::*;
 
 #[global_allocator]
@@ -29,13 +28,14 @@ fn main() {
         %ignore WS
         "#;
 
-    let conf = Arc::new(
-        ParserConfig::default()
-            .algorithm(Algorithm::Earley)
-            .debug(true),
-    );
     let parser = Swiftlet::from_str(grammar)
-        .map(|grammar| grammar.parser(conf))
+        .map(|grammar| {
+            grammar
+                .parser()
+                .algorithm(Algorithm::Earley)
+                .debug(true)
+                .build()
+        })
         .expect("failed to get parser");
     let text = "10 - 2 + 5 - 2";
 

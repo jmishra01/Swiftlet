@@ -1,7 +1,7 @@
 use crate::value::{Borrowed, Value, scalar, unquote};
 use swiftlet::ast::Ast;
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Parser, ParserConfig, Swiftlet};
+use swiftlet::{Parser, Swiftlet};
 
 const GRAMMAR: &str = r#"
 start: value
@@ -16,7 +16,7 @@ WS: /[ \t\r\n]+/
 "#;
 
 pub fn new(algorithm: Algorithm) -> Parser {
-    Swiftlet::from_str(GRAMMAR).unwrap().parser(ParserConfig::default().algorithm(algorithm))
+    Swiftlet::from_str(GRAMMAR).unwrap().parser().algorithm(algorithm).build()
 }
 
 pub fn parse(parser: &Parser, text: &'static str) -> Borrowed {

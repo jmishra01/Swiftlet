@@ -1,8 +1,7 @@
 use criterion::{Criterion, criterion_group, criterion_main};
 use std::hint::black_box;
-use std::sync::Arc;
+use swiftlet::Swiftlet;
 use swiftlet::grammar::Algorithm;
-use swiftlet::{ParserConfig, Swiftlet};
 
 const GRAMMAR_AND_TEXT: [(&str, &str); 4] = [
     (
@@ -79,19 +78,14 @@ const ALGORITHMS: [(&str, Algorithm); 3] = [
     ("EARLEY", Algorithm::Earley),
 ];
 
-fn config(algorithm: &Algorithm) -> Arc<ParserConfig> {
-    Arc::new(ParserConfig::default().algorithm(algorithm.clone()))
-}
-
 /// Measures creating a parser from a loaded grammar, which includes the CLR and LALR tables.
 fn bench_build(c: &mut Criterion) {
     let mut group = c.benchmark_group("build");
     for (i, (grammar, _)) in GRAMMAR_AND_TEXT.iter().enumerate() {
         let grammar = Swiftlet::from_str(grammar).unwrap();
         for (name, algorithm) in &ALGORITHMS {
-            let conf = config(algorithm);
             group.bench_function(format!("Grammar {i} | {name}"), |b| {
-                b.iter(|| grammar.parser(conf.clone()))
+                b.iter(|| grammar.parser().algorithm(algorithm.clone()).build())
             });
         }
     }
@@ -107,7 +101,7 @@ fn bench_parse(c: &mut Criterion) {
     for (i, (grammar, text)) in GRAMMAR_AND_TEXT.iter().enumerate() {
         let grammar = Swiftlet::from_str(grammar).unwrap();
         for (name, algorithm) in &ALGORITHMS {
-            let parser = grammar.parser(config(algorithm));
+            let parser = grammar.parser().algorithm(algorithm.clone()).build();
             group.bench_function(format!("Grammar {i} | {name}"), |b| {
                 b.iter(|| parser.parse(black_box(text)).unwrap())
             });

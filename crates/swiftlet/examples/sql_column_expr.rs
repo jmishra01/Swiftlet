@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Instant;
 use swiftlet::preclude::*;
 
@@ -46,9 +45,10 @@ const TEXTS: [&str; 10] = [
 ];
 
 fn details() {
-    let parser_opt = Arc::new(ParserConfig::default().algorithm(Algorithm::CLR));
     let grammar_time = Instant::now();
-    match Swiftlet::from_str(GRAMMAR).map(|grammar| grammar.parser(parser_opt)) {
+    match Swiftlet::from_str(GRAMMAR)
+        .map(|grammar| grammar.parser().algorithm(Algorithm::CLR).build())
+    {
         Ok(parser) => {
             println!("Grammar build time: {:?}", grammar_time.elapsed());
             let prefix_text = "Column expr: ";
@@ -71,9 +71,9 @@ fn details() {
 }
 
 fn perf() {
-    let calculate_instant = |opt: Arc<ParserConfig>| {
+    let calculate_instant = |algorithm: Algorithm| {
         let parser = Swiftlet::from_str(GRAMMAR)
-            .map(|grammar| grammar.parser(opt))
+            .map(|grammar| grammar.parser().algorithm(algorithm).build())
             .unwrap();
         TEXTS
             .iter()
@@ -85,9 +85,8 @@ fn perf() {
             .collect::<Vec<_>>()
     };
     // Earley
-    let earley_durations = calculate_instant(Arc::new(ParserConfig::default()));
-    let clr_durations =
-        calculate_instant(Arc::new(ParserConfig::default().algorithm(Algorithm::CLR)));
+    let earley_durations = calculate_instant(Algorithm::Earley);
+    let clr_durations = calculate_instant(Algorithm::CLR);
     println!("Earley       | CLR          | Text");
     println!("{}", "-".repeat(100));
     for ((text, earley_time), clr_time) in TEXTS

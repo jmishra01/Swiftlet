@@ -34,7 +34,7 @@
 //!         "#;
 //!
 //!     let swiftlet = Swiftlet::from_str(grammar).expect("failed to load grammar");
-//!     let parser = swiftlet.parser(ParserConfig::default());
+//!     let parser = swiftlet.parser().build();
 //!     let text = "10 - 2 + 5 - 2";
 //!
 //!     match parser.parse(text) {
@@ -51,6 +51,7 @@ pub mod ast;
 mod common;
 #[doc(hidden)]
 pub mod compiled;
+mod config;
 mod engine;
 pub mod error;
 pub mod grammar;
@@ -70,8 +71,8 @@ pub use crate::grammar::Algorithm;
 pub use crate::lexer::Token;
 
 use crate::actions::Actions;
+pub(crate) use crate::config::ParserConfig;
 use crate::engine::ParserEngine;
-use crate::lexer::TerminalDef;
 use crate::load_grammar::load_grammar;
 use crate::parser_frontends::GrammarRuntime;
 use error::SwiftletError;
@@ -94,107 +95,6 @@ impl Display for Ambiguity {
             Ambiguity::Resolve => write!(f, "resolve"),
             Ambiguity::Explicit => write!(f, "explicit"),
         }
-    }
-}
-
-/// Configures parser construction and runtime behavior.
-#[derive(Debug, Clone)]
-pub struct ParserConfig {
-    pub(crate) start: String,
-    pub(crate) algorithm: Algorithm,
-    pub(crate) ambiguity: Ambiguity,
-    pub(crate) debug: bool,
-    /// About how many bytes one call to [`Parser::parse`] may use, or `None` for no limit.
-    ///
-    /// A parse that needs more fails with [`MemoryLimit`](error::ParseError::MemoryLimit). Set
-    /// this if you do not trust the text or the grammar: with [`Ambiguity::Explicit`], a text of
-    /// 40 characters can have billions of trees. This is an estimate of the parser's own data and
-    /// of the tree, so leave some room. It does not limit the time that a parse takes.
-    pub(crate) max_memory: Option<usize>,
-    /// Whether strings written in a rule, such as `"+"`, are part of the tree.
-    ///
-    /// With `false`, they are left out, as Lark does by default. Named terminals and regexes stay.
-    /// So does `"if"` if the grammar defines `IF: "if"`, because both are the same terminal. A
-    /// `?rule` counts its children without the strings, so `"(" expr ")"` becomes just the `expr`.
-    pub(crate) keep_all_tokens: bool,
-}
-
-impl Default for ParserConfig {
-    fn default() -> Self {
-        Self {
-            start: "start".to_string(),
-            algorithm: Algorithm::Earley,
-            ambiguity: Ambiguity::Resolve,
-            debug: false,
-            max_memory: None,
-            keep_all_tokens: true,
-        }
-    }
-}
-
-impl ParserConfig {
-    /// Returns the default configuration. Change it with the setter methods, for example
-    /// `ParserConfig::new().algorithm(Algorithm::CLR).debug(true)`.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Sets the rule to start parsing from. The default is `start`.
-    pub fn start(mut self, start: impl Into<String>) -> Self {
-        self.start = start.into();
-        self
-    }
-
-    /// Sets the parsing algorithm. The default is [`Algorithm::Earley`].
-    pub fn algorithm(mut self, algorithm: Algorithm) -> Self {
-        self.algorithm = algorithm;
-        self
-    }
-
-    /// Sets how the Earley parser handles ambiguity. The default is [`Ambiguity::Resolve`].
-    pub fn ambiguity(mut self, ambiguity: Ambiguity) -> Self {
-        self.ambiguity = ambiguity;
-        self
-    }
-
-    /// Turns on printing of each parser step. The default is `false`.
-    pub fn debug(mut self, debug: bool) -> Self {
-        self.debug = debug;
-        self
-    }
-
-    /// Limits the memory of one parse, in bytes; pass `None` for no limit (the default).
-    /// Accepts a plain number or an `Option`, so `max_memory(64 << 20)` and
-    /// `max_memory(None)` both work. See the field documentation for what counts.
-    pub fn max_memory(mut self, max_memory: impl Into<Option<usize>>) -> Self {
-        self.max_memory = max_memory.into();
-        self
-    }
-
-    /// Whether strings in rules, such as `"+"`, are kept in the tree. The default is `true`.
-    pub fn keep_all_tokens(mut self, keep_all_tokens: bool) -> Self {
-        self.keep_all_tokens = keep_all_tokens;
-        self
-    }
-
-    /// Returns whether tokens of `terminal` are left out of the tree by `keep_all_tokens`.
-    pub(crate) fn drops(&self, terminal: &TerminalDef) -> bool {
-        !self.keep_all_tokens && terminal.is_in_rule
-    }
-}
-
-impl Display for ParserConfig {
-    fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {}, max_memory: {:?}, keep_all_tokens: {} }}",
-            self.start,
-            self.algorithm,
-            self.ambiguity,
-            self.debug,
-            self.max_memory,
-            self.keep_all_tokens
-        )
     }
 }
 
@@ -236,15 +136,105 @@ impl Swiftlet {
         Self::from_str(&content)
     }
 
-    /// Builds a parser instance for the given configuration.
+    /// Returns a builder for a parser of this grammar, with the default options.
     ///
-    /// Accepts `ParserConfig` by value, by reference clone, or as `Arc<ParserConfig>`
-    /// ```ignore
-    /// swiftlet.parser(ParserConfig::default())            // by value
-    /// swiftlet.parser(Arc::new(ParserConfig::default()))   // existing Arc
-    /// ```
-    pub fn parser(&self, config: impl Into<Arc<ParserConfig>>) -> Parser {
-        let config = config.into();
+    /// The grammar can make any number of parsers, and they share its compiled rules.
+    pub fn parser(&self) -> ParserBuilder {
+        ParserBuilder {
+            frontend: self.frontend.clone(),
+            config: ParserConfig::default(),
+        }
+    }
+}
+
+impl std::str::FromStr for Swiftlet {
+    type Err = SwiftletError;
+
+    fn from_str(grammar: &str) -> Result<Self, Self::Err> {
+        Self::load_from_str(grammar)
+    }
+}
+
+/// Sets the options of a [`Parser`]. Made by [`Swiftlet::parser`].
+///
+/// ```
+/// use swiftlet::Swiftlet;
+/// use swiftlet::grammar::Algorithm;
+///
+/// let grammar = Swiftlet::from_str("start: INT\n%import INT").unwrap();
+/// let parser = grammar.parser().algorithm(Algorithm::LALR).build();
+/// assert!(parser.parse("42").is_ok());
+/// ```
+#[must_use = "a builder does nothing until `build` is called"]
+#[derive(Clone)]
+pub struct ParserBuilder {
+    frontend: Arc<GrammarRuntime>,
+    config: ParserConfig,
+}
+
+impl ParserBuilder {
+    /// Sets the rule to start parsing from. The default is `start`.
+    pub fn start(mut self, start: impl Into<String>) -> Self {
+        self.config = self.config.start(start);
+        self
+    }
+
+    /// Sets the parsing algorithm. The default is [`Algorithm::Earley`].
+    pub fn algorithm(mut self, algorithm: Algorithm) -> Self {
+        self.config = self.config.algorithm(algorithm);
+        self
+    }
+
+    /// Sets how the Earley parser handles ambiguity. The default is [`Ambiguity::Resolve`].
+    pub fn ambiguity(mut self, ambiguity: Ambiguity) -> Self {
+        self.config = self.config.ambiguity(ambiguity);
+        self
+    }
+
+    /// Turns on printing of each parser step. The default is `false`.
+    ///
+    /// Nothing is printed unless the `debug` feature of this crate is on.
+    pub fn debug(mut self, debug: bool) -> Self {
+        self.config = self.config.debug(debug);
+        self
+    }
+
+    /// Limits the memory of one call to [`Parser::parse`], to about this many bytes. Pass a
+    /// number or `None` for no limit (the default).
+    ///
+    /// A parse that needs more fails with [`MemoryLimit`](error::ParseError::MemoryLimit). Set
+    /// this if you do not trust the text or the grammar: with [`Ambiguity::Explicit`], a text of
+    /// 40 characters can have billions of trees. This is an estimate of the parser's own data and
+    /// of the tree, so leave some room. It does not limit the time that a parse takes.
+    pub fn max_memory(mut self, max_memory: impl Into<Option<usize>>) -> Self {
+        self.config = self.config.max_memory(max_memory);
+        self
+    }
+
+    /// Whether strings written in a rule, such as `"+"`, are part of the tree. The default is
+    /// `true`.
+    ///
+    /// With `false`, they are left out, as Lark does by default. Named terminals and regexes stay.
+    /// So does `"if"` if the grammar defines `IF: "if"`, because both are the same terminal. A
+    /// `?rule` counts its children without the strings, so `"(" expr ")"` becomes just the `expr`.
+    pub fn keep_all_tokens(mut self, keep_all_tokens: bool) -> Self {
+        self.config = self.config.keep_all_tokens(keep_all_tokens);
+        self
+    }
+
+    /// Replaces all options. For the code that `grammar!` generates.
+    #[doc(hidden)]
+    pub fn with_config(mut self, config: ParserConfig) -> Self {
+        self.config = config;
+        self
+    }
+
+    /// Creates the parser.
+    ///
+    /// This does not fail: call [`Parser::check`] to learn about a missing start rule or a
+    /// conflict before the first parse.
+    pub fn build(self) -> Parser {
+        let config = Arc::new(self.config);
         #[cfg(feature = "debug")]
         if config.debug {
             println!("\nBNF Grammar");
@@ -259,16 +249,8 @@ impl Swiftlet {
         }
 
         Parser {
-            parser_engine: ParserEngine::new(self.frontend.clone(), config),
+            parser_engine: ParserEngine::new(self.frontend, config),
         }
-    }
-}
-
-impl std::str::FromStr for Swiftlet {
-    type Err = SwiftletError;
-
-    fn from_str(grammar: &str) -> Result<Self, Self::Err> {
-        Self::load_from_str(grammar)
     }
 }
 
@@ -289,13 +271,13 @@ impl Parser {
     /// at all. Otherwise Earley builds one first and then runs the actions on it, so that the
     /// result is the same. Set `keep_all_tokens` to `false` to leave out strings written in rules.
     ///
-    /// [`max_memory`](ParserConfig::max_memory) does not count what the values allocate.
+    /// [`max_memory`](ParserBuilder::max_memory) does not count what the values allocate.
     ///
     /// ```
     /// use swiftlet::actions::{Actions, Children, Lexeme};
     /// use swiftlet::error::SwiftletError;
     /// use swiftlet::grammar::Algorithm;
-    /// use swiftlet::{ParserConfig, Swiftlet};
+    /// use swiftlet::Swiftlet;
     ///
     /// struct Sum;
     ///
@@ -313,8 +295,7 @@ impl Parser {
     /// }
     ///
     /// let grammar = Swiftlet::from_str("start: INT (\"+\" INT)*\n%import INT").unwrap();
-    /// let config = ParserConfig::new().algorithm(Algorithm::LALR).keep_all_tokens(false);
-    /// let parser = grammar.parser(config);
+    /// let parser = grammar.parser().algorithm(Algorithm::LALR).keep_all_tokens(false).build();
     /// assert_eq!(parser.parse_with("1+2+39", &mut Sum).unwrap(), 42);
     /// ```
     pub fn parse_with<'t, A: Actions<'t>>(
@@ -331,12 +312,12 @@ impl Parser {
     /// node are left out, such as a `?rule` that always has a single child.
     ///
     /// ```
-    /// use swiftlet::{ParserConfig, Swiftlet};
+    /// use swiftlet::Swiftlet;
     ///
     /// let grammar = Swiftlet::from_str(
     ///     "start: sum\n?sum: sum \"+\" INT -> add | INT\n%import INT",
     /// ).unwrap();
-    /// let parser = grammar.parser(ParserConfig::default());
+    /// let parser = grammar.parser().build();
     /// assert_eq!(parser.node_names(), ["add", "start"]);
     /// ```
     pub fn node_names(&self) -> Vec<String> {
@@ -361,23 +342,6 @@ mod tests {
     fn ambiguity_display_works_for_both_variants() {
         assert_eq!(format!("{}", Ambiguity::Resolve), "resolve");
         assert_eq!(format!("{}", Ambiguity::Explicit), "explicit");
-    }
-
-    #[test]
-    fn parser_config_display_contains_all_fields() {
-        let config = ParserConfig::default();
-        let s = format!("{}", config);
-        assert!(s.contains("start"));
-        assert!(s.contains("Earley"));
-        assert!(s.contains("resolve"));
-        assert!(s.contains("false"));
-    }
-
-    #[test]
-    fn parser_config_debug_is_derivable() {
-        let config = ParserConfig::default();
-        let debug_str = format!("{:?}", config);
-        assert!(debug_str.contains("ParserConfig"));
     }
 
     #[test]
@@ -406,7 +370,7 @@ mod tests {
 
         let swiftlet =
             Swiftlet::from_file(path.to_str().unwrap()).expect("valid grammar file should load");
-        let result = swiftlet.parser(ParserConfig::default()).parse("hello");
+        let result = swiftlet.parser().build().parse("hello");
         assert!(result.is_ok());
         std::fs::remove_file(path).ok();
     }

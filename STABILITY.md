@@ -7,11 +7,12 @@ This page lists which parts of Swiftlet are public promises and which are intern
 These items are part of the public API. Changing or removing them is a breaking change.
 
 **Loading and parsing** (`lib.rs`)
-- `Swiftlet::from_str`, `Swiftlet::from_file`, the `FromStr` implementation, `Swiftlet::parser`, `Swiftlet::node_names`, `Swiftlet::check`
+- `Swiftlet::from_str`, `Swiftlet::from_file`, the `FromStr` implementation, `Swiftlet::parser`
+- `Parser::node_names`, `Parser::check`
 - `Parser::parse`, `Parser::parse_with`
 
 **Configuration**
-- `ParserConfig`: `new`, `Default`, and the setters `start`, `algorithm`, `ambiguity`, `debug`, `max_memory`, `keep_all_tokens`. Its fields are private, so set options only through the setters; a struct literal is not allowed.
+- `ParserBuilder`, returned by `Swiftlet::parser`: the setters `start`, `algorithm`, `ambiguity`, `debug`, `max_memory`, `keep_all_tokens`, and `build`
 - `Algorithm` (Earley, CLR, LALR), `Ambiguity` (resolve, explicit). `Algorithm` and `Ambiguity` are `#[non_exhaustive]`: match them with a `_` arm.
 
 **Results**
@@ -57,7 +58,7 @@ A change to the following is treated as a breaking change, even if the signature
 
 - The tree that a grammar produces for a text, including node names, token order and suppressed (`keep_all_tokens` set to false) tokens
 - Which texts are accepted and rejected
-- The default values of `ParserConfig`
+- The default options of `ParserBuilder`
 
 ## Minimum supported Rust version (MSRV)
 

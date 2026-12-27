@@ -4,9 +4,10 @@ use crate::lexer;
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::quote;
 use swiftlet::compiled;
+use swiftlet::compiled::ParserConfig;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Parser, Swiftlet};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Error, Expr, Ident, LitBool, LitStr, Result, Token, Visibility};
 
@@ -114,7 +115,7 @@ impl Options {
         Ok(config)
     }
 
-    /// Returns the setter calls that the generated code makes on `ParserConfig::default()`.
+    /// Returns the setter calls that the generated code makes on the options of the parser.
     fn setters(&self) -> TokenStream {
         let algorithm = self.algorithm.iter();
         let start = self.start.iter();
@@ -148,7 +149,7 @@ impl Grammar {
         let text = self.text.value();
         Swiftlet::from_str(&text)
             .and_then(|grammar| {
-                let parser = grammar.parser(config);
+                let parser = grammar.parser().with_config(config).build();
                 parser.check().map(|()| parser)
             })
             .map_err(|error| self.describe(&error))
@@ -333,6 +334,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             quote! {
                 static TABLES: &[u8] = #tables;
                 #lexer
+                let config = ::swiftlet::compiled::ParserConfig::default() #setters;
                 ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function)
             }
         }
@@ -340,7 +342,9 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         None => quote! {
             ::swiftlet::Swiftlet::from_str(#name::GRAMMAR)
                 .expect("the grammar was checked at compile time")
-                .parser(config)
+                .parser()
+                #setters
+                .build()
         },
     };
     let actions = match &options.actions {
@@ -360,7 +364,6 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
             pub fn parser() -> &'static ::swiftlet::Parser {
                 static PARSER: ::std::sync::LazyLock<::swiftlet::Parser> =
                     ::std::sync::LazyLock::new(|| {
-                        let config = ::swiftlet::ParserConfig::default() #setters;
                         #create
                     });
                 &PARSER

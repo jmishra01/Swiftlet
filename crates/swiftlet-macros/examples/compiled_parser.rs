@@ -42,11 +42,10 @@ fn main() {
     let start = Instant::now();
     let runtime = Swiftlet::from_str(Json::GRAMMAR)
         .expect("the macro has checked the grammar")
-        .parser(
-            ParserConfig::default()
-                .algorithm(Algorithm::LALR)
-                .keep_all_tokens(false),
-        );
+        .parser()
+        .algorithm(Algorithm::LALR)
+        .keep_all_tokens(false)
+        .build();
     println!(
         "create, at runtime:  {:8.3} ms",
         start.elapsed().as_secs_f64() * 1e3

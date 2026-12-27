@@ -2,12 +2,14 @@
 
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Parser, ParserConfig, Swiftlet};
+use swiftlet::{Parser, Swiftlet};
 
 fn parser(grammar: &str, algorithm: Algorithm) -> Parser {
     Swiftlet::from_str(grammar)
         .unwrap_or_else(|err| panic!("{err}\n{grammar}"))
-        .parser(ParserConfig::default().algorithm(algorithm))
+        .parser()
+        .algorithm(algorithm)
+        .build()
 }
 
 /// LR(1) but not LALR(1): `x` and `y` need to know what came before "c".

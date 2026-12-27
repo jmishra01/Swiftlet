@@ -1,4 +1,4 @@
-//! Estimates how much memory a parse uses, to stop it at `ParserConfig::max_memory`.
+//! Estimates how much memory a parse uses, to stop it at `ParserBuilder::max_memory`.
 
 use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};

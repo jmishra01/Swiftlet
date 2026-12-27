@@ -12,9 +12,8 @@ fn main() {
     "#;
     let text = "case when Sales then 'hello' else 'world' end";
 
-    let parse_opt = Arc::new(ParserConfig::default().debug(true));
     let parser = Swiftlet::from_str(g)
-        .map(|grammar| grammar.parser(parse_opt))
+        .map(|grammar| grammar.parser().debug(true).build())
         .unwrap();
     match parser.parse(text) {
         Ok(parsed) => {

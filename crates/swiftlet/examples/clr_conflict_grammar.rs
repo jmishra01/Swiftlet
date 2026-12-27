@@ -1,5 +1,4 @@
-use std::sync::Arc;
-use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Swiftlet};
 fn main() {
     let grammar = r#"
     s: e
@@ -8,13 +7,14 @@ fn main() {
     DIGIT: "0" .. "9"
     "#;
 
-    let conf = Arc::new(
-        ParserConfig::default()
-            .start("s".to_string())
-            .ambiguity(Ambiguity::Explicit),
-    );
     let parser = Swiftlet::from_str(grammar)
-        .map(|grammar| grammar.parser(conf))
+        .map(|grammar| {
+            grammar
+                .parser()
+                .start("s".to_string())
+                .ambiguity(Ambiguity::Explicit)
+                .build()
+        })
         .expect("failed to build parser");
     match parser.parse("12") {
         Ok(ast) => ast.pretty_print(),

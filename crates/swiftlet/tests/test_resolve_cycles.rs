@@ -3,12 +3,12 @@
 
 mod time_limit;
 
-use swiftlet::ParserConfig;
+use swiftlet::ParserBuilder;
 use swiftlet::error::{ParseError, SwiftletError};
 
 /// Checks that the tree has all of `text`.
 fn assert_parses(grammar: &'static str, text: &'static str) {
-    let tree = time_limit::parse(grammar, text, ParserConfig::default()).unwrap();
+    let tree = time_limit::parse(grammar, text, |builder| builder).unwrap();
     let words: String = tree.tokens().map(|token| token.word()).collect();
     assert_eq!(words, text);
 }
@@ -81,8 +81,8 @@ y: [y] [x] (y | _z)? y?
 _z: [y]
 %right "b"
 "#;
-    let config = ParserConfig::default().max_memory(Some(16 << 20));
-    let result = time_limit::parse(grammar, "*a", config);
+    let options = |builder: ParserBuilder| builder.max_memory(Some(16 << 20));
+    let result = time_limit::parse(grammar, "*a", options);
     assert!(matches!(
         result,
         Err(SwiftletError::Parse(ParseError::MemoryLimit { .. }))
