@@ -20,23 +20,26 @@ pub static GRAMMAR_PARSER: LazyLock<ParserEngine> = LazyLock::new(|| {
 
 const _RE_FLAGS: &str = "imsux";
 
+/// Ends a name or a flag only where no letter, digit or `_` follows, so that `abC` is an error
+/// instead of the names `ab` and `C`.
+const WORD_END: &str = "(?![_a-zA-Z0-9])";
+
 /// Returns terminal definitions used by the grammar-language parser.
 pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
-    let _regex: String = format!(r"/(?!/)(\\/|\\\\|[^/])*?/[{_RE_FLAGS}]*");
+    let rule = format!(r"(_|\?)?[a-z][_a-z0-9]*{WORD_END}");
+    let terminal = format!("_?[A-Z][_A-Z0-9]*{WORD_END}");
+    // An `i` that starts a longer word is not the flag, so `"a"if` is `"a" if`.
+    let string = format!(r#""(\\\\|\\"|\\|[^"\n])*?"(i{WORD_END})?"#);
+    let regex = format!(r"/(?!/)(\\/|\\\\|[^/])*?/[{_RE_FLAGS}]*{WORD_END}");
     let terminals = vec![
         terminal_def!("_COLON", ":", 27),
         terminal_def!("_OR", r"|", 26),
         terminal_def!("_DOT", r"\.(?!\.)", RegexFlag::default(), 25),
         terminal_def!("_DOT_DOT", r"..", 24),
-        terminal_def!("RULE", r"(_|\?)?[a-z][_a-z0-9]*", RegexFlag::default(), 23),
-        terminal_def!("TERMINAL", "_?[A-Z][_A-Z0-9]*", RegexFlag::default(), 22),
-        terminal_def!(
-            "STRING",
-            r#""(\\\\|\\"|\\|[^"\n])*?"i?"#,
-            RegexFlag::default(),
-            21
-        ),
-        terminal_def!("REGEXP", _regex.as_str(), RegexFlag::default(), 20),
+        terminal_def!("RULE", rule.as_str(), RegexFlag::default(), 23),
+        terminal_def!("TERMINAL", terminal.as_str(), RegexFlag::default(), 22),
+        terminal_def!("STRING", string.as_str(), RegexFlag::default(), 21),
+        terminal_def!("REGEXP", regex.as_str(), RegexFlag::default(), 20),
         // Line breaks absorb the comments and blank lines around them.
         terminal_def!(
             "_NL_OR",

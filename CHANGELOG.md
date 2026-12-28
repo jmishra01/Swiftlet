@@ -5,6 +5,9 @@
 ### Added
 - Grammars can repeat an item a given number of times, in rules and in terminals: `x~3` for exactly three, and `x~1..3` for one to three. A rule allows counts up to 256.
 
+### Fixed
+- A name written against another name or a flag is now an error. Before, `abC` was read as `ab C`, `Ab` as `A b`, and the regex `/a/g` as `/a/` followed by the rule `g`. Put a space between two items.
+
 ### Rust: v0.10.0 & Python: v0.10.0 & npm: v0.10.0 - 2026-12-27
 
 Changes in `v0.9.0..v0.10.0`
