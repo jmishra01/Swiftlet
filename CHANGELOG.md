@@ -4,6 +4,7 @@
 
 ### Added
 - Grammars can repeat an item a given number of times, in rules and in terminals: `x~3` for exactly three, and `x~1..3` for one to three. A rule allows counts up to 256.
+- Grammars can have rule templates: `_sep{x, s}: x (s x)*`, used as `_sep{NUMBER, ","}`.
 
 ### Fixed
 - A name written against another name or a flag is now an error. Before, `abC` was read as `ab C`, `Ab` as `A b`, and the regex `/a/g` as `/a/` followed by the rule `g`. Put a space between two items.

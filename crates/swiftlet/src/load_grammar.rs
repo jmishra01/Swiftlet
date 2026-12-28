@@ -89,6 +89,8 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             vec![
                 "non_terminal _COLON expansions _NL",
                 "non_terminal priority _COLON expansions _NL",
+                "non_terminal params _COLON expansions _NL",
+                "non_terminal params priority _COLON expansions _NL",
             ],
         ),
         (
@@ -99,6 +101,16 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             ],
         ),
         ("priority", vec!["_DOT NUMBER"]),
+        ("params", vec!["_LBRACE _param_list _RBRACE"]),
+        (
+            "_param_list",
+            vec!["non_terminal", "_param_list _COMMA non_terminal"],
+        ),
+        (
+            "template_use",
+            vec!["non_terminal _LBRACE _arguments _RBRACE"],
+        ),
+        ("_arguments", vec!["value", "_arguments _COMMA value"]),
         ("?expansions", vec!["or_expansion"]),
         ("or_expansion", vec!["_or_expansion"]),
         (
@@ -121,7 +133,14 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ("?atom", vec!["pars", "maybe", "value"]),
         (
             "?value",
-            vec!["terminal", "non_terminal", "string", "range", "regex"],
+            vec![
+                "terminal",
+                "non_terminal",
+                "template_use",
+                "string",
+                "range",
+                "regex",
+            ],
         ),
         ("?pars", vec!["_LPAR expansions _RPAR"]),
         ("maybe", vec!["_LBAR _or_expansion _RBAR"]),

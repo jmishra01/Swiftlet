@@ -197,6 +197,27 @@ only by the size of the regex that it becomes.
 
 Example: [gr_counted_repetition.rs](crates/swiftlet/examples/gr_counted_repetition.rs)
 
+## Templates
+
+A template is a rule with parameters. Each use writes the rule out with the arguments in place
+of the parameters:
+
+    start: _sep{NUMBER, ","} ";" _sep{NAME, "|"}
+    _sep{item, separator}: item (separator item)*
+    NUMBER: /\d+/
+    NAME: /[a-z]+/
+
+- Parameters are lowercase names. An argument is a rule, a terminal, a string, a regex, a range
+  or another template use. To pass a group, give it a rule of its own.
+- A node is named after the template, such as `pair` for `pair{NUMBER}`. As with rules,
+  `_name{...}` puts its children into the parent, and `?name{...}` does so when there is one child.
+- Priorities and aliases work as in rules: `name{x}.2: x -> alias`.
+- A template cannot be the start rule, and it can only be defined once. A template that is never
+  used is not checked.
+- A grammar can expand into at most 1000 template rules.
+
+Example: [gr_template.rs](crates/swiftlet/examples/gr_template.rs)
+
 ------------------------------------------------------------------------
 
 # 8. Grouping
