@@ -12,6 +12,10 @@ use std::sync::Arc;
 /// limit an optional is moved to a nullable helper rule instead.
 const MAX_INLINE_ALTERNATIVES: usize = 256;
 
+/// Largest count that `~` accepts in a rule. Every count is written out as its own production,
+/// so their total length grows with the square of the largest one.
+const MAX_RULE_REPEAT: usize = 256;
+
 type Result<T> = std::result::Result<T, SwiftletError>;
 /// One production body.
 type Alternative = Vec<Arc<Symbol>>;
@@ -147,6 +151,28 @@ fn parse_priority(node: &Ast) -> Result<isize> {
     }
 }
 
+/// Reads the bounds of a `repeat` node: `x~3` or `x~1..3`.
+fn repeat_bounds(node: &Ast) -> Result<(usize, usize)> {
+    let bounds = children(node)
+        .iter()
+        .skip(1)
+        .map(|number| {
+            let text = leaf_text(number);
+            text.parse().or_else(|_| {
+                grammar_error(format!(
+                    "repeat count '{text}' must be a non-negative integer"
+                ))
+            })
+        })
+        .collect::<Result<Vec<usize>>>()?;
+    match *bounds.as_slice() {
+        [count] => Ok((count, count)),
+        [min, max] if min <= max => Ok((min, max)),
+        [min, max] => grammar_error(format!("repeat ~{min}..{max} is reversed")),
+        _ => grammar_error("a repeat needs a count"),
+    }
+}
+
 /// Compiles terminal AST nodes from a grammar parse tree into [`TerminalDef`] instances.
 ///
 /// References between terminals are resolved on demand, so declaration order does not matter.
@@ -271,6 +297,11 @@ impl<'a> TerminalCompiler<'a> {
                 let operand = quantifiable(self.pattern(&nodes[0])?);
                 Ok(format!("{operand}{}", leaf_text(&nodes[1])))
             }
+            "repeat" => {
+                let (min, max) = repeat_bounds(ast)?;
+                let operand = quantifiable(self.pattern(&nodes[0])?);
+                Ok(format!("{operand}{{{min},{max}}}"))
+            }
             "non_terminal" => grammar_error(format!(
                 "Rule '{}' cannot be used inside a terminal.",
                 leaf_text(ast)
@@ -283,9 +314,16 @@ impl<'a> TerminalCompiler<'a> {
 
 /// Returns whether a terminal's definition consists of string literals only.
 fn is_literal(definition: &Ast) -> bool {
-    ["regex", "range", "terminal", "maybe", "op_expansion"]
-        .iter()
-        .all(|kind| definition.iter_trees(kind).next().is_none())
+    [
+        "regex",
+        "range",
+        "terminal",
+        "maybe",
+        "op_expansion",
+        "repeat",
+    ]
+    .iter()
+    .all(|kind| definition.iter_trees(kind).next().is_none())
 }
 
 /// Wraps a pattern whose alternation or inline flags would leak into its neighbours.
@@ -542,6 +580,10 @@ impl RuleCompiler {
                 Ok(alternatives)
             }
             "op_expansion" => self.repetition(&nodes[0], leaf_text(&nodes[1])),
+            "repeat" => {
+                let (min, max) = repeat_bounds(ast)?;
+                self.counted(&nodes[0], min, max)
+            }
             "alias" => self.alias(nodes),
             other => grammar_error(format!("'{other}' cannot be used inside a rule.")),
         }
@@ -615,6 +657,59 @@ impl RuleCompiler {
             alternatives.push(vec![]);
         }
         Ok(alternatives)
+    }
+
+    /// Expands `operand~min..max` into one production for every way to write the copies.
+    fn counted(&mut self, operand: &Ast, mut min: usize, max: usize) -> Result<Vec<Alternative>> {
+        if max > MAX_RULE_REPEAT {
+            return grammar_error(format!(
+                "repeat count {max} is too large; a rule allows at most {MAX_RULE_REPEAT}"
+            ));
+        }
+        let mut alternatives = self.alternatives(operand)?;
+        let total = alternatives.len();
+        alternatives.retain(|alternative| !alternative.is_empty());
+        // Copies that may be empty make every smaller count possible.
+        if alternatives.len() < total {
+            min = 0;
+        }
+        if alternatives.is_empty() {
+            return Ok(vec![vec![]]);
+        }
+
+        // Move the operand into a helper rule if writing its copies out would be too much.
+        let longest = alternatives.iter().map(Vec::len).max().unwrap_or(0);
+        let productions = (min..=max).try_fold(0usize, |sum, count| {
+            let ways = alternatives.len().checked_pow(u32::try_from(count).ok()?)?;
+            sum.checked_add(ways)
+        });
+        let small = longest.saturating_mul(max) <= MAX_RULE_REPEAT
+            && (alternatives.len() == 1 || productions.is_some_and(|n| n <= MAX_RULE_REPEAT));
+        if !small {
+            alternatives = vec![vec![self.helper("_repeat", alternatives)]];
+        }
+
+        let mut copies: Vec<Alternative> = vec![vec![]];
+        let mut result = Vec::new();
+        for count in 0..=max {
+            if count >= min {
+                result.extend(copies.iter().cloned());
+            }
+            if count < max {
+                copies = copies
+                    .iter()
+                    .flat_map(|head| {
+                        alternatives
+                            .iter()
+                            .map(move |tail| head.iter().chain(tail).cloned().collect())
+                    })
+                    .collect();
+            }
+        }
+        // Different choices can spell the same production; keep the first.
+        let mut seen = HashSet::new();
+        result.retain(|alternative| seen.insert(alternative.clone()));
+        Ok(result)
     }
 
     /// Compiles `expansion -> name` into its own rule, which appears in the tree as `name`.

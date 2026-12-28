@@ -179,6 +179,22 @@ Matches:
 
 Example: [gr_repetition_operators.rs](crates/swiftlet/examples/gr_repetition_operators.rs)
 
+## Counted repetition
+
+`~` repeats an item a given number of times. It works in rules and in terminals.
+
+| Syntax   | Meaning             |
+|----------|---------------------|
+| `x~3`    | exactly three `x`   |
+| `x~1..3` | one to three `x`    |
+
+    start: pair~1..3
+    pair: HEX "=" HEX
+    HEX: /[0-9a-f]/~2
+
+Both ends of a range are included. In a rule, the largest count is 256. A terminal is limited
+only by the size of the regex that it becomes.
+
 ------------------------------------------------------------------------
 
 # 8. Grouping
