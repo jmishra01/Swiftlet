@@ -3,7 +3,7 @@ use std::sync::{Arc, LazyLock};
 
 use crate::common::get_common_terminals;
 use crate::engine::ParserEngine;
-use crate::error::{GrammarError, SwiftletError};
+use crate::error::{GrammarError, LexerError, ParseError, SwiftletError, source_line};
 use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
@@ -159,6 +159,83 @@ pub(crate) fn grammar_runtime() -> Arc<GrammarRuntime> {
     Arc::new(GrammarRuntime::new(lexer_conf, parser_conf))
 }
 
+/// What syntax errors call each terminal of the grammar language, in the order they are listed.
+const TERMINAL_LABELS: &[(&str, &str)] = &[
+    ("RULE", "a rule name"),
+    ("TERMINAL", "a terminal name"),
+    ("STRING", "a string"),
+    ("REGEXP", "a regex"),
+    ("NUMBER", "a number"),
+    ("_COLON", "\":\""),
+    ("_DOT", "\".\""),
+    ("_DOT_DOT", "\"..\""),
+    ("_OR", "\"|\""),
+    ("_NL_OR", "\"|\""),
+    ("_TO", "\"->\""),
+    ("_TILDE", "\"~\""),
+    ("OP", "\"+\", \"*\", \"?\""),
+    ("_COMMA", "\",\""),
+    ("_LPAR", "\"(\""),
+    ("_RPAR", "\")\""),
+    ("_LBAR", "\"[\""),
+    ("_RBAR", "\"]\""),
+    ("_LBRACE", "\"{\""),
+    ("_RBRACE", "\"}\""),
+    ("_IGNORE", "%ignore"),
+    ("_IMPORT", "%import"),
+    ("ASSOCIATIVITY", "%left, %right"),
+    ("_NL", "the end of the line"),
+];
+
+/// Names what could have come next, given the patterns of the terminals that were expected.
+fn describe_expected(patterns: &[String]) -> String {
+    let terminals = grammar_terminals();
+    let is_expected = |name: &str| {
+        terminals
+            .iter()
+            .any(|def| def.name.as_str() == name && patterns.contains(&def.value))
+    };
+    let mut labels: Vec<&str> = Vec::new();
+    for (name, label) in TERMINAL_LABELS {
+        if is_expected(name) && !labels.contains(label) {
+            labels.push(label);
+        }
+    }
+    match labels.split_last() {
+        None => "the end of the grammar".to_string(),
+        Some((last, [])) => last.to_string(),
+        Some((last, others)) => format!("{} or {last}", others.join(", ")),
+    }
+}
+
+/// Words a syntax error in grammar text without the patterns of the grammar language.
+fn syntax_error(error: SwiftletError) -> SwiftletError {
+    let message = match &error {
+        SwiftletError::Parse(ParseError::FailedToParse {
+            line,
+            column,
+            expected,
+            text,
+            caret,
+            ..
+        })
+        | SwiftletError::Lexer(LexerError::Tokenization {
+            line,
+            column,
+            expected,
+            text,
+            caret,
+            ..
+        }) => format!(
+            "Syntax error at line {line}, column {column}. Expected {}.\n{}\n{caret}",
+            describe_expected(expected),
+            source_line(text, *line)
+        ),
+        _ => error.to_string(),
+    };
+    GrammarError::Parse(message).into()
+}
+
 /// Rejects `%left` and `%right` terminals that cannot have an effect, which are likely typos.
 fn check_precedence(
     precedence: &HashMap<Arc<Symbol>, Precedence>,
@@ -189,9 +266,7 @@ fn check_precedence(
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
 pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError> {
-    let tree = GRAMMAR_PARSER
-        .parse(grammar)
-        .map_err(|e| GrammarError::Parse(e.to_string()))?;
+    let tree = GRAMMAR_PARSER.parse(grammar).map_err(syntax_error)?;
 
     let common_terminals = get_common_terminals();
     let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
@@ -453,6 +528,30 @@ mod tests {
         "#,
         r#"Tree("start", [Tree("rule", [Tree("non_terminal", [Token(RULE, "s")]), Tree("or_expansion", [Tree("non_terminal", [Token(RULE, "e")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "e")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""+"")]), Tree("string", [Token(STRING, ""-"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "t")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("expansion", [Tree("op_expansion", [Tree("or_expansion", [Tree("expansion", [Tree("non_terminal", [Token(RULE, "t")]), Tree("or_expansion", [Tree("string", [Token(STRING, ""*"")]), Tree("string", [Token(STRING, ""\"")])])])]), Token(OP, "?")]), Tree("non_terminal", [Token(RULE, "d")])])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "d")]), Tree("or_expansion", [Tree("expansion", [Tree("string", [Token(STRING, ""("")]), Tree("non_terminal", [Token(RULE, "e")]), Tree("string", [Token(STRING, "")"")])]), Tree("non_terminal", [Token(RULE, "v")])])]), Tree("rule", [Tree("non_terminal", [Token(RULE, "v")]), Tree("or_expansion", [Tree("terminal", [Token(TERMINAL, "INT")])])]), Tree("import", [Tree("terminal", [Token(TERMINAL, "WS")]), Tree("terminal", [Token(TERMINAL, "INT")])]), Tree("ignore", [Tree("terminal", [Token(TERMINAL, "WS")])])])"#
     );
+
+    #[test]
+    fn every_terminal_of_a_syntax_error_has_a_label() {
+        for terminal in grammar_terminals() {
+            let name = terminal.name.as_str();
+            // Ignored text is never expected.
+            if name != "WS" && name != "BACKSLASH" {
+                assert!(
+                    TERMINAL_LABELS.iter().any(|(other, _)| *other == name),
+                    "{name} has no label"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn syntax_errors_name_what_was_expected() {
+        let error = load_grammar("start:\n  | \"a\"").err().unwrap();
+        assert_eq!(
+            error.to_string(),
+            "Failed to parse grammar: Syntax error at line 1, column 7. \
+Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\nstart:\n      ^"
+        );
+    }
 
     #[test]
     fn load_grammar_returns_error_instead_of_panicking_for_invalid_grammar() {
