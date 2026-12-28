@@ -219,7 +219,8 @@ fn invalid_terminals_are_grammar_errors() {
         "start: T\nT: a\na: \"x\"",
         "cannot be used inside a terminal",
     );
-    grammar_error("start: T\nT: /\\w/a", "cannot be used inside a terminal"); // Lark #1527
+    // `a` is not a flag, and it cannot be written against the regex (Lark #1527).
+    grammar_error("start: T\nT: /\\w/a", "Failed to parse grammar");
     grammar_error("start: T\nT: \"a\"\nT: \"b\"", "more than once");
 }
 

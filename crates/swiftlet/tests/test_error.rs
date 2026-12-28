@@ -96,3 +96,23 @@ fn new_returns_file_read_error_for_missing_grammar_file() {
         SwiftletError::GrammarFileReadError { path: err_path, .. } if err_path == path
     ));
 }
+
+#[test]
+fn names_written_together_are_not_split() {
+    for grammar in [
+        "start: abC\nab: \"a\"\nC: \"c\"",
+        "start: Ab\nA: \"a\"\nb: \"b\"",
+        "start: A\nA: /a/g\ng: \"g\"",
+        "start: A\nA: /a/if",
+    ] {
+        assert!(Swiftlet::from_str(grammar).is_err(), "{grammar}");
+    }
+}
+
+#[test]
+fn a_name_that_starts_with_i_is_not_the_flag_of_a_string() {
+    let swiftlet = Swiftlet::from_str("start: \"a\"if\nif: \"b\"").unwrap();
+    let parser = swiftlet.parser(ParserConfig::default());
+    assert!(parser.parse("ab").is_ok());
+    assert!(parser.parse("Ab").is_err());
+}
