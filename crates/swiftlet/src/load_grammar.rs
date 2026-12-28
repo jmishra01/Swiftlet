@@ -57,7 +57,7 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
             13
         ),
         terminal_def!("NUMBER", r"[+-]?\d+", RegexFlag::default(), 12),
-        terminal_def!("TILDE", "~", RegexFlag::default(), 11),
+        terminal_def!("_TILDE", "~", RegexFlag::default(), 11),
         terminal_def!("_COMMA", ",", RegexFlag::default(), 10),
         terminal_def!("_COLON", ":", 9),
         terminal_def!("_OR", r"|", 8),
@@ -109,8 +109,12 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ("?expansion", vec!["alias", "_expansion"]),
         ("alias", vec!["_expansion _TO non_terminal"]),
         ("_expansion", vec!["_expansion _expr", "_expr"]),
-        ("_expr", vec!["atom", "op_expansion"]),
+        ("_expr", vec!["atom", "op_expansion", "repeat"]),
         ("op_expansion", vec!["atom OP"]),
+        (
+            "repeat",
+            vec!["atom _TILDE NUMBER", "atom _TILDE NUMBER _DOT_DOT NUMBER"],
+        ),
         ("?atom", vec!["pars", "maybe", "value"]),
         (
             "?value",
