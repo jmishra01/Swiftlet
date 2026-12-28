@@ -2,7 +2,7 @@ use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Associativity, Precedence, Rule, RuleMeta};
 use crate::lexer::{RegexFlag, Symbol, TerminalDef};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 /// Upper bound on the number of productions a single sequence may be multiplied out into.
@@ -15,6 +15,10 @@ const MAX_INLINE_ALTERNATIVES: usize = 256;
 /// Largest count that `~` accepts in a rule. Every count is written out as its own production,
 /// so their total length grows with the square of the largest one.
 const MAX_RULE_REPEAT: usize = 256;
+
+/// Largest number of rules that templates may expand into. A template that uses itself with ever
+/// larger arguments would otherwise expand forever.
+const MAX_TEMPLATE_RULES: usize = 1000;
 
 type Result<T> = std::result::Result<T, SwiftletError>;
 /// One production body.
@@ -173,6 +177,29 @@ fn repeat_bounds(node: &Ast) -> Result<(usize, usize)> {
     }
 }
 
+/// Returns the priority of a `rule` node, which cannot be negative.
+fn rule_priority(node: &Ast) -> Result<usize> {
+    usize::try_from(parse_priority(node)?).or_else(|_| {
+        grammar_error(format!(
+            "Rule '{}' cannot have a negative priority.",
+            leaf_text(node)
+        ))
+    })
+}
+
+/// Returns the parameters of a `rule` node if it declares a template.
+fn parameters(node: &Ast) -> Option<&[Ast]> {
+    children(node)
+        .iter()
+        .find(|child| child.tree_name() == Some("params"))
+        .map(children)
+}
+
+/// Returns the name as the grammar writes it, without the number that makes it unique.
+fn written_name(name: &str) -> &str {
+    name.split(ALIAS_SEPARATOR).next().unwrap_or(name)
+}
+
 /// Compiles terminal AST nodes from a grammar parse tree into [`TerminalDef`] instances.
 ///
 /// References between terminals are resolved on demand, so declaration order does not matter.
@@ -302,7 +329,7 @@ impl<'a> TerminalCompiler<'a> {
                 let operand = quantifiable(self.pattern(&nodes[0])?);
                 Ok(format!("{operand}{{{min},{max}}}"))
             }
-            "non_terminal" => grammar_error(format!(
+            "non_terminal" | "template_use" => grammar_error(format!(
                 "Rule '{}' cannot be used inside a terminal.",
                 leaf_text(ast)
             )),
@@ -358,6 +385,27 @@ Define it, or import it with %import if it is built in."
     )
 }
 
+/// A rule with parameters, such as `_sep{x, s}: x (s x)*`.
+struct Template {
+    parameters: Vec<String>,
+    body: Ast,
+    expand: bool,
+    priority: usize,
+}
+
+/// What each parameter of a template stands for. `None` is the empty literal `""`.
+type Arguments = HashMap<String, Option<Arc<Symbol>>>;
+
+/// A template's name and arguments.
+type TemplateUse = (String, Vec<Option<Arc<Symbol>>>);
+
+/// A rule to be made from a template.
+struct Instance {
+    symbol: Arc<Symbol>,
+    template: String,
+    arguments: Vec<Option<Arc<Symbol>>>,
+}
+
 /// Converts grammar-parser AST nodes into parser rules and anonymous terminal definitions.
 pub struct RuleCompiler {
     /// Anonymous terminals created for literals, regexes and ranges written inside rules.
@@ -377,6 +425,13 @@ pub struct RuleCompiler {
     inline_choices: bool,
     helpers: HashMap<(&'static str, Vec<Alternative>), Arc<Symbol>>,
     rules: HashMap<Arc<Symbol>, Vec<Arc<Rule>>>,
+    templates: HashMap<String, Arc<Template>>,
+    /// The rule for each template and arguments used so far, so that each is made only once.
+    instances: HashMap<TemplateUse, Arc<Symbol>>,
+    /// Rules that still have to be made from their templates.
+    pending: VecDeque<Instance>,
+    /// Arguments of the template being compiled; empty outside templates.
+    arguments: Arguments,
 }
 
 impl RuleCompiler {
@@ -396,6 +451,10 @@ impl RuleCompiler {
             inline_choices: false,
             helpers: HashMap::new(),
             rules: HashMap::new(),
+            templates: HashMap::new(),
+            instances: HashMap::new(),
+            pending: VecDeque::new(),
+            arguments: HashMap::new(),
         }
     }
 
@@ -470,10 +529,10 @@ impl RuleCompiler {
         reachable
             .iter()
             .filter(|(name, seen)| {
-                self.declared.contains(name.as_str())
+                self.declared.contains(written_name(name.as_str()))
                     && seen.iter().all(|other| reachable[other].contains(*name))
             })
-            .map(|(name, _)| name.get_value())
+            .map(|(name, _)| written_name(name.as_str()).to_string())
             .min()
     }
 
@@ -493,16 +552,139 @@ impl RuleCompiler {
                 .map(|rule| leaf_text(rule).trim_start_matches('?').to_string()),
         );
         self.rule_names.extend(self.declared.iter().cloned());
-        rules.iter().try_for_each(|rule| self.rule(rule))
+
+        // Templates come first, so that rules can use those declared after them.
+        let (templates, plain): (Vec<&Ast>, Vec<&Ast>) =
+            rules.iter().partition(|rule| parameters(rule).is_some());
+        templates
+            .into_iter()
+            .try_for_each(|rule| self.template(rule))?;
+        for rule in &plain {
+            let name = leaf_text(rule).trim_start_matches('?');
+            if self.templates.contains_key(name) {
+                return grammar_error(format!("'{name}' is defined as a rule and as a template."));
+            }
+        }
+        plain.into_iter().try_for_each(|rule| self.rule(rule))?;
+
+        // Compiling one instance can ask for more.
+        while let Some(instance) = self.pending.pop_front() {
+            self.instance(instance)?;
+        }
+        Ok(())
+    }
+
+    /// Records a template. It becomes rules when it is used.
+    fn template(&mut self, node: &Ast) -> Result<()> {
+        let written = leaf_text(node);
+        let name = written.trim_start_matches('?');
+        let mut names = Vec::new();
+        for parameter in parameters(node).unwrap_or_default() {
+            let parameter = leaf_text(parameter);
+            if parameter.starts_with('?') {
+                return grammar_error(format!("Parameter '{parameter}' cannot start with '?'."));
+            }
+            if names.iter().any(|other| other == parameter) {
+                return grammar_error(format!(
+                    "Template '{name}' has the parameter '{parameter}' twice."
+                ));
+            }
+            names.push(parameter.to_string());
+        }
+        let template = Template {
+            parameters: names,
+            body: children(node).last().unwrap_or(node).clone(),
+            expand: name != written,
+            priority: rule_priority(node)?,
+        };
+        if self
+            .templates
+            .insert(name.to_string(), Arc::new(template))
+            .is_some()
+        {
+            return grammar_error(format!("Template '{name}' is defined more than once."));
+        }
+        Ok(())
+    }
+
+    /// Returns the rule for a use of a template, such as `_sep{NUMBER, ","}`.
+    fn template_use(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
+        let Some((name, values)) = nodes.split_first() else {
+            return grammar_error("a template use needs a name");
+        };
+        let name = leaf_text(name);
+        let Some(template) = self.templates.get(name).cloned() else {
+            return grammar_error(format!("'{name}' is not a template."));
+        };
+        let expected = template.parameters.len();
+        if values.len() != expected {
+            return grammar_error(format!(
+                "Template '{name}' takes {expected} argument(s), but got {}.",
+                values.len()
+            ));
+        }
+        let mut arguments = Vec::with_capacity(expected);
+        for value in values {
+            // A value is one symbol, or nothing for `""`.
+            let alternatives = self.alternatives(value)?;
+            arguments.push(alternatives.into_iter().flatten().next());
+        }
+
+        let key = (name.to_string(), arguments);
+        if let Some(symbol) = self.instances.get(&key) {
+            return Ok(vec![vec![symbol.clone()]]);
+        }
+        if self.instances.len() == MAX_TEMPLATE_RULES {
+            return grammar_error(format!(
+                "Templates expand into more than {MAX_TEMPLATE_RULES} rules. \
+Check that '{name}' does not use itself with ever larger arguments."
+            ));
+        }
+        // `Ast::strip_alias_suffixes` turns the name back into the template's in the tree.
+        let unique = self.unique_name(name, 1);
+        let symbol = Arc::new(Symbol::NonTerminal(unique.as_str().into()));
+        self.instances.insert(key.clone(), symbol.clone());
+        self.pending.push_back(Instance {
+            symbol: symbol.clone(),
+            template: key.0,
+            arguments: key.1,
+        });
+        Ok(vec![vec![symbol]])
+    }
+
+    /// Compiles one template with its arguments.
+    fn instance(&mut self, instance: Instance) -> Result<()> {
+        let template = self.templates[&instance.template].clone();
+        self.arguments = template
+            .parameters
+            .iter()
+            .cloned()
+            .zip(instance.arguments)
+            .collect();
+        let alternatives = self.alternatives(&template.body)?;
+        self.arguments.clear();
+        let aliases = std::mem::take(&mut self.aliases);
+        let meta = RuleMeta::new(template.expand, template.priority, Some(aliases));
+        self.insert_rules(instance.symbol.as_str(), alternatives, meta);
+        Ok(())
+    }
+
+    /// Takes a rule name starting with `name` that nothing else has.
+    fn unique_name(&mut self, name: &str, mut suffix: usize) -> String {
+        loop {
+            let unique = format!("{name}{ALIAS_SEPARATOR}{suffix}");
+            if self.rule_names.insert(unique.clone()) {
+                return unique;
+            }
+            suffix += 1;
+        }
     }
 
     /// Compiles one rule declaration. Repeated declarations add alternatives.
     fn rule(&mut self, node: &Ast) -> Result<()> {
         let name = leaf_text(node);
         let body = children(node).last().unwrap_or(node);
-        let Ok(priority) = usize::try_from(parse_priority(node)?) else {
-            return grammar_error(format!("Rule '{name}' cannot have a negative priority."));
-        };
+        let priority = rule_priority(node)?;
 
         let alternatives = self.alternatives(body)?;
         let aliases = std::mem::take(&mut self.aliases);
@@ -565,9 +747,19 @@ impl RuleCompiler {
             "terminal" => Ok(vec![vec![Arc::new(Symbol::Terminal(
                 leaf_text(ast).to_string(),
             ))]]),
-            "non_terminal" => Ok(vec![vec![Arc::new(Symbol::NonTerminal(
-                leaf_text(ast).into(),
-            ))]]),
+            "non_terminal" => {
+                let name = leaf_text(ast);
+                if let Some(argument) = self.arguments.get(name) {
+                    return Ok(vec![argument.iter().cloned().collect()]);
+                }
+                if self.templates.contains_key(name) {
+                    return grammar_error(format!(
+                        "'{name}' is a template, so it needs arguments: {name}{{...}}"
+                    ));
+                }
+                Ok(vec![vec![Arc::new(Symbol::NonTerminal(name.into()))]])
+            }
+            "template_use" => self.template_use(nodes),
             "string" | "regex" | "range" => {
                 Ok(vec![self.anonymous_terminal(ast)?.into_iter().collect()])
             }
@@ -722,12 +914,11 @@ impl RuleCompiler {
 
         // The same alias may be used many times, or match a rule's name, so the rule behind
         // each use gets a name of its own. `Ast::strip_alias_suffixes` restores it in the tree.
-        let mut name = alias.to_string();
-        let mut suffix = 2;
-        while !self.rule_names.insert(name.clone()) {
-            name = format!("{alias}{ALIAS_SEPARATOR}{suffix}");
-            suffix += 1;
-        }
+        let name = if self.rule_names.insert(alias.to_string()) {
+            alias.to_string()
+        } else {
+            self.unique_name(alias, 2)
+        };
         self.aliases.push(name.clone());
         Ok(vec![vec![self.insert_rules(
             &name,

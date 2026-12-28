@@ -167,3 +167,21 @@ fn values_can_borrow_and_errors_can_be_custom() {
     assert!(matches!(parse("a x"), Err(WordError::Forbidden(2))));
     assert!(matches!(parse("1"), Err(WordError::Syntax)));
 }
+
+grammar! {
+    Lists, algorithm = LALR, actions = ListActions, r#"
+        start: list{WORD} ";" list{INT}
+        list{item}: item ("," item)*
+        %import (WORD, INT)
+    "#
+}
+
+describe!(ListActions: list start);
+
+#[test]
+fn uses_of_a_template_share_its_method() {
+    assert_eq!(
+        Lists::parse_with("a,b;1", &mut Describe).unwrap(),
+        "start(list(a , b) ; list(1))"
+    );
+}
