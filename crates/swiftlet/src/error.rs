@@ -2,7 +2,7 @@ use std::io;
 use thiserror::Error;
 
 /// Returns the 1-based `line` of `text`, which the caret is lined up with.
-fn source_line(text: &str, line: usize) -> &str {
+pub(crate) fn source_line(text: &str, line: usize) -> &str {
     let line = text.split('\n').nth(line.saturating_sub(1));
     line.unwrap_or(text).trim_end_matches('\r')
 }

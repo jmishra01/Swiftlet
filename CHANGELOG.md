@@ -9,6 +9,9 @@
 ### Fixed
 - A name written against another name or a flag is now an error. Before, `abC` was read as `ab C`, `Ab` as `A b`, and the regex `/a/g` as `/a/` followed by the rule `g`. Put a space between two items.
 
+### Changed
+- A syntax error in a grammar names what was expected, such as `a rule name` or `"("`. Before, it listed the regular expressions that the grammar loader uses.
+
 ### Rust: v0.10.0 & Python: v0.10.0 & npm: v0.10.0 - 2026-12-27
 
 Changes in `v0.9.0..v0.10.0`
