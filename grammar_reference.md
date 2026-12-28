@@ -195,6 +195,8 @@ Example: [gr_repetition_operators.rs](crates/swiftlet/examples/gr_repetition_ope
 Both ends of a range are included. In a rule, the largest count is 256. A terminal is limited
 only by the size of the regex that it becomes.
 
+Example: [gr_counted_repetition.rs](crates/swiftlet/examples/gr_counted_repetition.rs)
+
 ------------------------------------------------------------------------
 
 # 8. Grouping
