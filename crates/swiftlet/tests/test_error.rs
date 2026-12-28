@@ -99,13 +99,17 @@ fn new_returns_file_read_error_for_missing_grammar_file() {
 
 #[test]
 fn names_written_together_are_not_split() {
-    for grammar in [
-        "start: abC\nab: \"a\"\nC: \"c\"",
-        "start: Ab\nA: \"a\"\nb: \"b\"",
-        "start: A\nA: /a/g\ng: \"g\"",
-        "start: A\nA: /a/if",
+    // Each grammar with the line and column where its error is.
+    for (grammar, place) in [
+        ("start: abC\nab: \"a\"\nC: \"c\"", "line 1, column 8"),
+        ("start: Ab\nA: \"a\"\nb: \"b\"", "line 1, column 8"),
+        ("start: Foo", "line 1, column 8"),
+        ("start: A\nA: /a/g\ng: \"g\"", "line 2, column 4"),
+        ("start: A\nA: /a/if", "line 2, column 4"),
     ] {
-        assert!(Swiftlet::from_str(grammar).is_err(), "{grammar}");
+        let error = Swiftlet::from_str(grammar).err().unwrap().to_string();
+        let expected = format!("Failed to parse grammar: Syntax error at {place}.");
+        assert!(error.starts_with(&expected), "{grammar}: {error}");
     }
 }
 

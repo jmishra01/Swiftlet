@@ -576,6 +576,20 @@ Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\nstart
     }
 
     #[test]
+    fn text_that_no_terminal_matches_is_a_syntax_error() {
+        // No terminal matches `Foo` or `@`.
+        for grammar in ["start: Foo", "start: @"] {
+            assert_eq!(
+                load_grammar(grammar).err().unwrap().to_string(),
+                format!(
+                    "Failed to parse grammar: Syntax error at line 1, column 8. \
+Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\n{grammar}\n       ^"
+                )
+            );
+        }
+    }
+
+    #[test]
     fn load_grammar_returns_error_instead_of_panicking_for_invalid_grammar() {
         let result = load_grammar("start T");
         assert!(matches!(
