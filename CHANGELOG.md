@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Fixed
+- Python: IDEs and type checkers now see `Swiftlet`, `Tree` and `Token`, with suggestions and documentation. The package ships type stubs and a `py.typed` marker; before, the import was flagged because these names live in a compiled module.
+
 ### Rust: v0.10.1 & Python: v0.10.1 & npm: v0.10.1 - 2026-12-29
 
 Changes in `v0.10.0..v0.10.1`

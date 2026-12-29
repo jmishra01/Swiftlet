@@ -2,8 +2,7 @@ from typing import Callable, Dict
 from abc import ABC
 from collections import deque
 
-from ._swiftlet import *
-from ._swiftlet import _transform
+from ._swiftlet import Swiftlet, Token, Tree, __version__, _transform
 
 # ---------------------------------------------------------------------------------------------------------
 # ---------------------------

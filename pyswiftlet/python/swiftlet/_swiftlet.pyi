@@ -1,0 +1,143 @@
+"""Type stubs for the compiled Rust extension, for IDEs and type checkers.
+
+Keep in step with ``src/lib.rs``. The ``Tree`` methods from ``pretty_print`` to
+``find_token`` are added in ``__init__.py`` and are listed here too.
+"""
+
+from collections.abc import Callable, Iterator
+from typing import Any, final
+
+from . import Transformer
+
+__version__: str
+
+@final
+class Token:
+    """A matched terminal token with its source span.
+
+    Offsets are in characters, and ``line`` is zero-based.
+    """
+
+    def __new__(cls, word: str, start: int, end: int, line: int, terminal: str) -> Token: ...
+    def get_word(self) -> str:
+        """Return the matched text."""
+
+    def get_terminal(self) -> str:
+        """Return the terminal name from the grammar."""
+
+    def get_start(self) -> int:
+        """Return the start offset in the source."""
+
+    def get_end(self) -> int:
+        """Return the end offset in the source."""
+
+    def get_line(self) -> int:
+        """Return the zero-based source line."""
+
+    def __len__(self) -> int: ...
+    def __eq__(self, other: object) -> bool: ...
+    def __hash__(self) -> int: ...
+
+@final
+class Tree:
+    """A parse-tree node produced by a grammar rule."""
+
+    def __new__(cls, name: str, children: list[Any]) -> Tree: ...
+    def get_name(self) -> str:
+        """Return the grammar rule name."""
+
+    def get_children(self) -> list[Any]:
+        """Return the child ``Tree`` / ``Token`` nodes."""
+
+    def set_children(self, children: list[Any]) -> None:
+        """Replace the child nodes."""
+
+    def is_suppressed(self) -> bool:
+        """Return ``True`` if the name starts with one underscore."""
+
+    def is_anonymous(self) -> bool:
+        """Return ``True`` if the name starts with two underscores."""
+
+    def contains_tree(self, tree_name: str) -> bool:
+        """Return ``True`` if this node or a descendant tree has the name."""
+
+    def find_tree(self, tree_name: str) -> Tree | None:
+        """Return a copy of the first tree with the name (depth-first)."""
+
+    def find_all_trees(self, tree_name: str) -> list[Tree]:
+        """Return copies of all trees with the name (depth-first)."""
+
+    def last_child(self) -> Any:
+        """Return the last child node, or ``None`` if there is none."""
+
+    def get_start(self) -> int:
+        """Return the start offset of the first descendant token."""
+
+    def get_end(self) -> int:
+        """Return the end offset of the last descendant token."""
+
+    def pretty_print(self, space: str = "") -> None:
+        """Print the tree using indentation for child nodes."""
+
+    def iter_subtree(self) -> Iterator[Tree]:
+        """Yield this tree and all descendant trees, breadth-first."""
+
+    def find_pred(self, pred: Callable[[Tree], object]) -> Iterator[Tree]:
+        """Return the subtree nodes that satisfy ``pred``."""
+
+    def find_data(self, data: str) -> Iterator[Tree]:
+        """Return the subtree nodes with the name ``data``."""
+
+    def scan_values(self, pred: Callable[[Token], object]) -> Iterator[Token]:
+        """Yield descendant tokens for which ``pred`` is true."""
+
+    def find_token(self, token_type: str) -> Iterator[Token]:
+        """Yield descendant tokens of the terminal ``token_type``."""
+
+    def __len__(self) -> int: ...
+    def __iter__(self) -> Iterator[Any]: ...
+    def __getitem__(self, index: int) -> Any: ...
+
+@final
+class Swiftlet:
+    """A compiled grammar and parser. Thread-safe.
+
+    Args:
+        grammar: EBNF grammar definition.
+        start: Start rule name.
+        algorithm: ``"earley"`` (any CFG), ``"clr"`` or ``"lalr"``.
+        ambiguity: ``"resolve"`` or ``"explicit"``.
+        debug: Print internal parse tables.
+        max_memory: About how many bytes one parse may use.
+        keep_all_tokens: Whether strings written in a rule are part of the tree.
+    """
+
+    def __new__(
+        cls,
+        grammar: str,
+        start: str = "start",
+        algorithm: str = "earley",
+        ambiguity: str = "resolve",
+        debug: bool = False,
+        max_memory: int | None = None,
+        keep_all_tokens: bool = True,
+    ) -> Swiftlet: ...
+    @staticmethod
+    def from_file(
+        file: str,
+        start: str = "start",
+        algorithm: str = "earley",
+        ambiguity: str = "resolve",
+        debug: bool = False,
+        max_memory: int | None = None,
+        keep_all_tokens: bool = True,
+    ) -> Swiftlet:
+        """Construct a parser from a grammar file path."""
+
+    def parse(self, text: str, transformer: Transformer | None = None) -> Tree | Any:
+        """Parse ``text`` and return a ``Tree`` or ``Token``.
+
+        With a ``Transformer``, return what it makes of the tree.
+        """
+
+def _transform(tree: Tree, transformer: Transformer) -> Any: ...
