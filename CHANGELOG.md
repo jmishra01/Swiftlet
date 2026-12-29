@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.10.2 & Python: v0.10.2 & npm: v0.10.2 - 2026-12-29
+
+Changes in `v0.10.1..v0.10.2`
+
+This release ships type stubs with the Python package, so IDEs and type checkers can see `Swiftlet`, `Tree` and `Token`. The Rust crates and the npm package have no changes in behaviour.
 
 ### Fixed
 - Python: IDEs and type checkers now see `Swiftlet`, `Tree` and `Token`, with suggestions and documentation. The package ships type stubs and a `py.typed` marker; before, the import was flagged because these names live in a compiled module.
