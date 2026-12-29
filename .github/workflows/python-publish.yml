@@ -153,6 +153,9 @@ jobs:
       - source
     if: github.event_name != 'pull_request'
     runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/project/swiftlet/
     permissions:
       id-token: write
 
