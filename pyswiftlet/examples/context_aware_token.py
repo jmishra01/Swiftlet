@@ -1,6 +1,6 @@
 from swiftlet import Swiftlet
 
-grammar = """
+grammar = r"""
 start: hello world
 hello: HELLO
 world: WORD
