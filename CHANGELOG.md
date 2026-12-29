@@ -7,6 +7,7 @@
 - Grammars can have rule templates: `_sep{x, s}: x (s x)*`, used as `_sep{NUMBER, ","}`.
 
 ### Fixed
+- Python: a grammar syntax error on a line that lost its backslashes, such as `"\""` in a string that is not raw, now suggests `r"""..."""`. ([#110](https://github.com/jmishra01/Swiftlet/issues/110))
 - A name written against another name or a flag is now an error. Before, `abC` was read as `ab C`, `Ab` as `A b`, and the regex `/a/g` as `/a/` followed by the rule `g`. Put a space between two items.
 
 ### Changed

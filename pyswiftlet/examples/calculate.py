@@ -23,7 +23,7 @@ class Calculate(Transformer):
         return child[0]
 
 def main():
-    grammar = """
+    grammar = r"""
     start: expr
     expr: expr "+" terms -> add
         | expr "-" terms -> sub

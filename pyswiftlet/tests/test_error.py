@@ -6,6 +6,27 @@ from swiftlet import Swiftlet
 
 
 class ErrorTests(unittest.TestCase):
+    def test_grammar_that_lost_its_backslashes_suggests_a_raw_string(self) -> None:
+        # Not a raw string, so Swiftlet receives QUOTE: """""
+        grammar = """
+        start: QUOTE
+        QUOTE: "\"\"\""
+        """
+        with self.assertRaisesRegex(ValueError, "Hint: .*raw string"):
+            Swiftlet(grammar)
+
+    def test_raw_string_grammar_keeps_escaped_quotes(self) -> None:
+        grammar = r"""
+        start: QUOTE
+        QUOTE: "\"\"\""
+        """
+        self.assertIsNotNone(Swiftlet(grammar).parse('"""'))
+
+    def test_other_grammar_errors_have_no_hint(self) -> None:
+        with self.assertRaises(ValueError) as caught:
+            Swiftlet("start: (")
+        self.assertNotIn("Hint:", str(caught.exception))
+
     def test_clr_returns_conflict_for_ambiguous_grammar(self) -> None:
         grammar = r"""
         start: expr

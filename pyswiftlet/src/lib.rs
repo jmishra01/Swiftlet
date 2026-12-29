@@ -11,7 +11,7 @@ use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
     Token as RustToken,
     ast::Ast,
-    error::{ParseError, SwiftletError},
+    error::{GrammarError, ParseError, SwiftletError},
     grammar::Algorithm as RustAlgorithm,
 };
 
@@ -67,6 +67,26 @@ fn build_parser_config(
             .max_memory(max_memory)
             .keep_all_tokens(keep_all_tokens),
     ))
+}
+
+/// Python reads `\"` in an ordinary string as `"`, so a grammar written there can lose the
+/// backslashes of its strings. A syntax error on such a line says how to keep them.
+fn hint_raw_string(error: SwiftletError) -> SwiftletError {
+    match error {
+        SwiftletError::Grammar(GrammarError::Parse(message))
+            if message
+                .lines()
+                .nth(1)
+                .is_some_and(|line| line.contains(r#"""""#)) =>
+        {
+            GrammarError::Parse(format!(
+                "{message}\nHint: Python removes the backslash from \\\" in an ordinary string. \
+                 Write the grammar as a raw string: r\"\"\"...\"\"\""
+            ))
+            .into()
+        }
+        error => error,
+    }
 }
 
 /// Builds a parser and checks its grammar. A conflict is only a warning, because the parser
@@ -795,7 +815,11 @@ impl Swiftlet {
         let grammar = grammar.to_string();
         let parser = build_parser(
             py,
-            move |cfg| RustSwiftlet::from_str(&grammar).map(|g| g.parser((*cfg).clone())),
+            move |cfg| {
+                RustSwiftlet::from_str(&grammar)
+                    .map(|g| g.parser((*cfg).clone()))
+                    .map_err(hint_raw_string)
+            },
             start,
             algorithm,
             ambiguity,

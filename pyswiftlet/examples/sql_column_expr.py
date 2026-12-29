@@ -1,6 +1,6 @@
 from swiftlet import Swiftlet
 
-grammar = """
+grammar = r"""
 start: column_expr
 column_expr: func
      | column

@@ -60,7 +60,7 @@ class Calculate(Transformer):
         return child[0]
 
 def main():
-    grammar = """
+    grammar = r"""
     start: expr
     expr: expr "+" terms -> add
         | expr "-" terms -> sub
@@ -116,7 +116,7 @@ result = parser.parse(text, transformer=Calculate())
 
 ## Usage
 
-Create a parser from grammar text:
+Create a parser from grammar text. Write the grammar as a raw string (`r"""..."""`), so that Python keeps backslashes such as the one in `"\""`:
 
 ```python
 from swiftlet import Swiftlet
