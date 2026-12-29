@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.10.1 & Python: v0.10.1 & npm: v0.10.1 - 2026-12-29
+
+Changes in `v0.10.0..v0.10.1`
+
+This release adds counted repetition and rule templates to grammars. It also rejects a grammar in which a name is written against another name or a flag, such as `abC`, which earlier versions read as two items. See **Fixed** before you upgrade.
 
 ### Added
 - Grammars can repeat an item a given number of times, in rules and in terminals: `x~3` for exactly three, and `x~1..3` for one to three. A rule allows counts up to 256.
