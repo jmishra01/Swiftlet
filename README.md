@@ -1,9 +1,9 @@
-<div align="centre">
+<div align="center">
   
 <img src="https://github.com/jmishra01/Swiftlet/blob/main/images/Swiftlet-Icon.png" width=120 height=120/> 
 
 # Swiftlet - Text parsing library
-</div>
+
 
 [![CI](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml)
 [![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
@@ -18,6 +18,7 @@
 **[npm](https://www.npmjs.com/package/swiftlet-wasm)** |
 **[API docs](https://docs.rs/swiftlet)**
 
+</div>
 
 
 Swiftlet is a high-performance text-parsing library for Rust, inspired by Python’s [Lark](https://lark-parser.readthedocs.io/en/stable/index.html).
