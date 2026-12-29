@@ -231,7 +231,7 @@ Your prompt still says “Reply in JSON.” The model may still say “Sure!” 
 
 ## What’s next
 
-- [Playground](https://jmishra01.github.io/Swiftlet/playground/): try the grammar in your browser.
+- [Playground](https://jmishra01.github.io/Swiftlet/playground/): try the grammar in your browser. Paste only the JSON, since the chat around it is removed by the Python code, not the grammar.
 - [Grammar reference](https://jmishra01.github.io/Swiftlet/grammar/): every rule, terminal and operator.
 - [Python package](https://pypi.org/project/swiftlet/): installation and usage.
 - [Source on GitHub](https://github.com/jmishra01/Swiftlet): the code and more examples.

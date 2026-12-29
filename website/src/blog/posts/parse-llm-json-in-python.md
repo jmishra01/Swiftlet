@@ -301,7 +301,7 @@ is really broken, you hear about it instead of saving a guess.
 
 To learn more about Swiftlet:
 
-- [Playground](/playground/): try the grammar on a reply of your own, in your browser.
+- [Playground](/playground/): try the grammar in your browser. Paste only the JSON, since the chat around it is removed by the Python code, not the grammar.
 - [Grammar reference](/grammar/): every rule, terminal and operator the grammar supports.
 - [Python package](https://pypi.org/project/swiftlet/): installation, usage and `Transformer` examples.
 - [Source on GitHub](https://github.com/jmishra01/Swiftlet): the code and more examples.
