@@ -1,14 +1,6 @@
 <div align="center">
-  
 <img src="https://github.com/jmishra01/Swiftlet/blob/main/images/Swiftlet-Icon.png" width=120 height=120/> 
-
-# Swiftlet - Text parsing library
-
-
-[![CI](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml)
-[![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
-[![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
-[![PyPI version](https://img.shields.io/pypi/v/swiftlet.svg)](https://pypi.org/project/swiftlet/)
+<h1> Swiftlet - Text parsing library</h1>
 
 **[Website](https://jmishra01.github.io/Swiftlet/)** |
 **[Playground](https://jmishra01.github.io/Swiftlet/playground/)** |
@@ -17,6 +9,11 @@
 **[PyPI](https://pypi.org/project/swiftlet/)** |
 **[npm](https://www.npmjs.com/package/swiftlet-wasm)** |
 **[API docs](https://docs.rs/swiftlet)**
+
+[![CI](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jmishra01/Swiftlet/actions/workflows/ci.yml)
+[![Crates.io](https://img.shields.io/crates/d/swiftlet.svg)](https://crates.io/crates/swiftlet)
+[![Crates.io](https://img.shields.io/crates/v/swiftlet.svg)](https://crates.io/crates/swiftlet)
+[![PyPI version](https://img.shields.io/pypi/v/swiftlet.svg)](https://pypi.org/project/swiftlet/)
 
 </div>
 
