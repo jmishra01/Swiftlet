@@ -96,7 +96,7 @@ class Transformer(ABC):
             self.token_callback.update(token_callback)
 
     def __call__(self, tree: Tree):
-        """Transform `tree` and return the transformed result."""
+        """Return what the methods make of `tree`. The tree itself is not changed."""
         if not isinstance(tree, Tree):
             raise ExceptionTreeType("argument type is not Tree. It's type is {}".format(type(tree)))
         return _transform(tree, self)
