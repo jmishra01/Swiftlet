@@ -23,7 +23,6 @@ use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::iter::Iterator;
 use std::sync::Arc;
-use std::vec::Drain;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
 
@@ -109,7 +108,8 @@ pub(crate) trait Builder {
         &mut self,
         parser: &LrParser,
         rule: usize,
-        children: Drain<Self::Node>,
+        nodes: &mut Vec<Self::Node>,
+        first: usize,
     ) -> Result<Self::Node, Self::Error>;
 
     /// Builds the root for a hidden start rule, which gets no node otherwise.
@@ -159,10 +159,19 @@ impl Builder for TreeBuilder {
         &mut self,
         parser: &LrParser,
         rule: usize,
-        children: Drain<Ast>,
+        nodes: &mut Vec<Ast>,
+        first: usize,
     ) -> Result<Ast, SwiftletError> {
         let name = parser.rules[rule].origin.node_name();
-        Ok(Ast::Tree(name, children.collect()))
+        // Copies the children as one block. `split_off(0)` would hand over the whole stack.
+        let list = if first == 0 {
+            let mut list = Vec::with_capacity(nodes.len());
+            list.append(nodes);
+            list
+        } else {
+            nodes.split_off(first)
+        };
+        Ok(Ast::Tree(name, list))
     }
 
     fn root(&mut self, name: &str, children: Vec<Ast>) -> Result<Ast, SwiftletError> {
@@ -217,8 +226,10 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
         &mut self,
         parser: &LrParser,
         rule: usize,
-        children: Drain<Self::Node>,
+        nodes: &mut Vec<Self::Node>,
+        first: usize,
     ) -> Result<Self::Node, Self::Error> {
+        let children = nodes.drain(first..);
         let name = parser.names[rule].as_str();
         let children = Children::new(children);
         let value = if parser.is_generated {
@@ -607,7 +618,7 @@ impl LrParser {
             NodeKind::Always => false,
         };
         if !is_inlined {
-            let node = builder.rule(self, pos, nodes.drain(first_node..))?;
+            let node = builder.rule(self, pos, nodes, first_node)?;
             nodes.push(node);
             memory.add(B::RULE_BYTES)?;
         }
