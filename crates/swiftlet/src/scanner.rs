@@ -180,6 +180,19 @@ impl Part {
                     }
                 }
                 count += 1;
+                // Runs of one class, such as the text of a string, are skipped in a tight loop.
+                // All bytes outside ASCII mean the same, so this never stops inside a character
+                // that belongs to the class. Only for `min <= 1`, which needs no exact count.
+                if let [class] = choice.as_slice()
+                    && self.min <= 1
+                    && self.max == u32::MAX
+                {
+                    let rest = &text[at..];
+                    at += rest
+                        .iter()
+                        .position(|byte| class.get(*byte) != Member::Yes)
+                        .unwrap_or(rest.len());
+                }
                 continue 'repeat;
             }
             break;
@@ -192,7 +205,14 @@ impl Part {
     }
 }
 
-/// A [`Part`] in the form that is fastest to match.
+/// What a pattern is made of.
+enum Piece {
+    Part(Part),
+    /// A group that may be left out and is more than a [`Part`] can hold, such as `(\.\d+)?`.
+    Optional(Vec<Piece>),
+}
+
+/// A [`Piece`] in the form that is fastest to match.
 #[derive(Clone, Debug)]
 enum Step {
     /// One ASCII character.
@@ -203,9 +223,17 @@ enum Step {
         can_be_empty: bool,
     },
     Part(Part),
+    Optional(Vec<Step>),
 }
 
 impl Step {
+    fn of(piece: Piece) -> Self {
+        match piece {
+            Piece::Part(part) => Self::new(part),
+            Piece::Optional(pieces) => Self::Optional(pieces.into_iter().map(Self::of).collect()),
+        }
+    }
+
     fn new(part: Part) -> Self {
         if let [choice] = part.choices.as_slice()
             && let [class] = choice.as_slice()
@@ -247,6 +275,10 @@ impl Step {
                 writer.number(u64::from(part.min));
                 writer.number(u64::from(part.max));
             }
+            Self::Optional(steps) => {
+                writer.number(3);
+                writer.list(steps.iter(), |writer, step| step.write(writer));
+            }
         }
     }
 
@@ -262,8 +294,26 @@ impl Step {
                 min: reader.small()?,
                 max: reader.small()?,
             }),
+            3 => Self::Optional(reader.list(Step::read)?),
             _ => return None,
         })
+    }
+
+    /// Matches an optional group from `at` on. It calls [`Step::scan`], which must not contain
+    /// this loop, or it would no longer be inlined.
+    #[inline(never)]
+    fn scan_group(steps: &[Step], text: &[u8], at: usize) -> Scan {
+        let mut end = at;
+        for (index, step) in steps.iter().enumerate() {
+            match step.scan(text, end) {
+                Scan::Match(next) => end = next,
+                // The group cannot even start here, so it is left out.
+                Scan::NoMatch if index == 0 => return Scan::Match(at),
+                // The regex may match less of the group, or leave it out.
+                _ => return Scan::Unknown,
+            }
+        }
+        Scan::Match(end)
     }
 
     /// Matches from `at` on. A `Match` holds the end offset.
@@ -290,11 +340,12 @@ impl Step {
                 }
             }
             Self::Part(part) => part.scan(text, at),
+            Self::Optional(steps) => Self::scan_group(steps, text, at),
         }
     }
 }
 
-/// A pattern made of [`Part`]s that follow each other.
+/// A pattern made of [`Part`]s and optional groups that follow each other.
 ///
 /// Every part takes as much as it can. A regex tries that first too, so if it leads to a match,
 /// the regex finds the same one.
@@ -321,7 +372,25 @@ impl Scanner {
             }
             _ => Self::add(hir, &mut parts)?,
         }
-        let is_exact = parts.iter().enumerate().all(|(index, part)| {
+        Some(Self {
+            is_exact: Self::is_exact(&parts),
+            steps: parts.into_iter().map(Step::of).collect(),
+        })
+    }
+
+    /// Returns `false` for patterns with optional groups, which are not looked into.
+    fn is_exact(pieces: &[Piece]) -> bool {
+        let parts: Option<Vec<&Part>> = pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Part(part) => Some(part),
+                Piece::Optional(_) => None,
+            })
+            .collect();
+        let Some(parts) = parts else {
+            return false;
+        };
+        parts.iter().enumerate().all(|(index, part)| {
             part.min == part.max || {
                 // What can come next: parts that may be left out, and the first that may not.
                 let rest = &parts[index + 1..];
@@ -330,27 +399,33 @@ impl Scanner {
                     .take(optional + 1)
                     .all(|next| part.starts_apart_from(next))
             }
-        });
-        Some(Self {
-            steps: parts.into_iter().map(Step::new).collect(),
-            is_exact,
         })
     }
 
-    fn add(hir: &Hir, parts: &mut Vec<Part>) -> Option<()> {
+    fn add(hir: &Hir, pieces: &mut Vec<Piece>) -> Option<()> {
         match hir.kind() {
-            HirKind::Capture(capture) => Self::add(&capture.sub, parts)?,
+            HirKind::Capture(capture) => Self::add(&capture.sub, pieces)?,
             HirKind::Concat(hirs) => {
                 for hir in hirs {
-                    Self::add(hir, parts)?;
+                    Self::add(hir, pieces)?;
                 }
             }
-            HirKind::Repetition(repetition) if repetition.greedy => parts.push(Part {
-                choices: Self::choices(&repetition.sub)?,
-                min: repetition.min,
-                max: repetition.max.unwrap_or(u32::MAX),
-            }),
-            _ => parts.push(Part::once(Self::choices(hir)?)),
+            HirKind::Repetition(repetition) if repetition.greedy => {
+                if let Some(choices) = Self::choices(&repetition.sub) {
+                    pieces.push(Piece::Part(Part {
+                        choices,
+                        min: repetition.min,
+                        max: repetition.max.unwrap_or(u32::MAX),
+                    }));
+                } else if (repetition.min, repetition.max) == (0, Some(1)) {
+                    let mut group = Vec::new();
+                    Self::add(&repetition.sub, &mut group)?;
+                    pieces.push(Piece::Optional(group));
+                } else {
+                    return None;
+                }
+            }
+            _ => pieces.push(Piece::Part(Part::once(Self::choices(hir)?))),
         }
         Some(())
     }
@@ -431,6 +506,8 @@ mod tests {
             (r#""[^"]*""#, "\"é😀\"é", Scan::Match(8)),
             (r#""(?:[^"\\\n]|\\.)*""#, r#""a\"\é" "b""#, Scan::Match(8)),
             (r"(-|\+)?\d{1,3}", "-12345", Scan::Match(4)),
+            (r"-?\d+(\.\d+)?([eE][+-]?\d+)?", "-1.5e+3,", Scan::Match(7)),
+            (r"-?\d+(\.\d+)?([eE][+-]?\d+)?", "12,", Scan::Match(2)),
             ("(?i)null", "NuLl", Scan::Match(4)),
         ] {
             assert_eq!(scanner(pattern).unwrap().scan(text), expected, "{pattern}");
@@ -460,6 +537,13 @@ mod tests {
             r"(ab|1a){1,2}b?",
             r"a(b1)*",
             r"a(b1)?b",
+            r"1(\.1)?",
+            r"1+(\.1+)?(a1+)?",
+            r"a*(a1)?",
+            r"(1a*)?1",
+            r"(a1(b1)?)?a",
+            r"(a*1)?a",
+            r"([é-ü]1)?a",
             r"ab1",
             r"[a1](\.1)?",
             r"1+\.1+",
@@ -506,6 +590,9 @@ mod tests {
             // The regex matches by taking less than possible.
             ("[a-z]*z", "abz"),
             ("a(bc)*", "abcb"),
+            // The regex leaves the group out.
+            (r"\d+(\.\d+)?", "1.x"),
+            ("(ab)?a[a-z]", "abx"),
         ] {
             assert_eq!(
                 scanner(pattern).unwrap().scan(text),

@@ -367,6 +367,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn scanner_is_the_same_after_writing_and_reading_it() {
+        let hir = regex_syntax::parse(r"-?\d+(\.\d+)?([eE][+-]?\d+)?").unwrap();
+        let built = crate::scanner::Scanner::new(&hir).unwrap();
+        let mut writer = Writer::default();
+        built.write(&mut writer);
+        let read = crate::scanner::Scanner::read(&mut Reader(&writer.0)).unwrap();
+        assert_eq!(format!("{read:?}"), format!("{built:?}"));
+    }
+
+    #[test]
     fn values_are_read_back() {
         let numbers = [0, 1, 127, 128, 300, u64::from(u32::MAX), u64::MAX];
         let signed = [0, 1, -1, 64, -65, i64::MAX, i64::MIN];
