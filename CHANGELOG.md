@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Fixed
+- Python: calling a `Transformer` on a tree no longer changes the tree. Before, a tree whose rule had no method got the transformed values as its children, and transforming it again silently dropped those that were not a `Tree` or `Token`, such as a list returned by a method. Such a rule now gives a new `Tree`, and a child that is neither a `Tree` nor a `Token` is kept. If you read the results from the tree you passed in, use the returned value instead.
+
 ### Rust: v0.10.2 & Python: v0.10.2 & npm: v0.10.2 - 2026-12-29
 
 Changes in `v0.10.1..v0.10.2`

@@ -705,13 +705,13 @@ fn has_default_call(transformer: &Bound<'_, PyAny>) -> PyResult<bool> {
     Ok(call.is(&class.getattr("__call__")?))
 }
 
-/// Runs a Python `Transformer` on a tree, children first. Does not recurse, so the depth of the
-/// tree is not limited.
+/// Runs a Python `Transformer` on a tree, children first, and leaves the tree as it was. Does not
+/// recurse, so the depth of the tree is not limited.
 #[pyfunction]
 fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> PyResult<Py<PyAny>> {
     /// A tree whose children are being transformed.
-    struct Frame<'py> {
-        tree: Bound<'py, Tree>,
+    struct Frame {
+        name: Py<PyString>,
         children: std::vec::IntoIter<Py<PyAny>>,
         /// Where the values of its children start.
         first_value: usize,
@@ -719,12 +719,10 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
 
     let py = tree.py();
     let open = |tree: Bound<'py, Tree>, first_value| {
-        let children: Vec<_> = {
-            let tree = tree.borrow();
-            tree.children.iter().map(|c| c.clone_ref(py)).collect()
-        };
+        let tree = tree.borrow();
+        let children: Vec<_> = tree.children.iter().map(|c| c.clone_ref(py)).collect();
         Frame {
-            tree,
+            name: tree.name.clone_ref(py),
             children: children.into_iter(),
             first_value,
         }
@@ -739,26 +737,25 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
                 let token = token.get();
                 let value = handlers.token(token.word.as_str(), token.terminal.bind(py))?;
                 values.push(value);
-            } else if let Ok(tree) = child.cast_into::<Tree>() {
-                frames.push(open(tree, values.len()));
+            } else {
+                match child.cast_into::<Tree>() {
+                    Ok(tree) => frames.push(open(tree, values.len())),
+                    // Anything else, such as a value an earlier transformer returned, is kept.
+                    Err(other) => values.push(other.into_inner().unbind()),
+                }
             }
             continue;
         }
         let Some(Frame {
-            tree, first_value, ..
+            name, first_value, ..
         }) = frames.pop()
         else {
             break;
         };
         let children = values.split_off(first_value);
-        let name = tree.borrow().name.clone_ref(py);
         let value = match handlers.method(name.to_str(py)?)? {
             Some(method) => method.call1((PyList::new(py, children)?,))?.unbind(),
-            None => {
-                let old = std::mem::replace(&mut tree.try_borrow_mut()?.children, children);
-                drop(old);
-                tree.into_any().unbind()
-            }
+            None => Py::new(py, Tree { name, children })?.into_any(),
         };
         values.push(value);
     }

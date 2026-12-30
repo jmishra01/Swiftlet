@@ -83,6 +83,40 @@ class TransformerTests(unittest.TestCase):
                 self.assertEqual(result[2].get_name(), "pair")
                 self.assertEqual(result[2].get_children(), ["(", ("A",), (2,), ")"])
 
+    def test_transforming_leaves_the_tree_unchanged(self) -> None:
+        class Lists(Transformer):
+            """Has no method for `start`, whose tree is kept around the list."""
+
+            def array(self, children):
+                return children
+
+        parser = Swiftlet(
+            'start: value\n?value: INT | array\narray: "[" [value ("," value)*] "]"\n'
+            "%import (INT, WS)\n%ignore WS"
+        )
+        text = "[1, [2]]"
+        tree = parser.parse(text)
+        before = repr(tree)
+        first, second = Lists()(tree), Lists()(tree)
+        self.assertEqual(repr(tree), before)
+        self.assertIsNot(first, tree)
+        self.assertEqual(str(first), str(second))
+        self.assertEqual(str(first), str(parser.parse(text, transformer=Lists())))
+        self.assertEqual(first[0], ["[", 1, ",", ["[", 2, "]"], "]"])
+
+    def test_children_that_are_not_trees_or_tokens_are_kept(self) -> None:
+        class Count(Transformer):
+            def item(self, children):
+                return len(children)
+
+        others = [[1, 2], "text", None, 3]
+        tree = Tree("start", [*others, Tree("kept", others), Tree("item", others)])
+        result = Count()(tree)
+        self.assertEqual(result.get_children()[:4], others)
+        self.assertIs(result[0], others[0])
+        self.assertEqual(result[4].get_children(), others)
+        self.assertEqual(result[5], 4)
+
     def test_transforming_while_parsing_a_single_token(self) -> None:
         parser = Swiftlet("?start: INT\n%import INT")
         self.assertEqual(parser.parse("7", transformer=Transformer()), 7)
