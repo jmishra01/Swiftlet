@@ -5,6 +5,7 @@ use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
 use crate::compiled::{Found, Lexer};
 use crate::error::{ParseError, SwiftletError};
 use crate::lexer::{TokenProbe, count_newlines};
+use crate::parser::labels::Labels;
 use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
 use crate::parser::lr_table::{Cell, Expected, LrTable};
 use crate::{
@@ -295,13 +296,6 @@ pub(crate) struct LrParser {
     labels: ThreadLocal<Labels>,
 }
 
-/// A thread's own copy of the names that go into trees. Threads that count references to the same
-/// names slow each other down.
-struct Labels {
-    rules: Vec<NodeName>,
-    terminals: Vec<Arc<Symbol>>,
-}
-
 /// What reducing by a rule does, without having to look at the rule itself.
 #[derive(Clone, Copy)]
 struct Shape {
@@ -417,19 +411,8 @@ impl LrParser {
 
     #[inline]
     fn labels(&self) -> &Labels {
-        self.labels.get_or(|| Labels {
-            rules: self
-                .rules
-                .iter()
-                .map(|rule| NodeName::from(&*rule.origin.node_name()))
-                .collect(),
-            terminals: self
-                .table
-                .terminals()
-                .iter()
-                .map(|symbol| Arc::new(Symbol::clone(symbol)))
-                .collect(),
-        })
+        self.labels
+            .get_or(|| Labels::new(&self.rules, self.table.terminals()))
     }
 
     /// Marks a parser whose numbers of rules and terminals are known to generated code.

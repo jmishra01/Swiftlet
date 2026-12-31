@@ -1,13 +1,16 @@
 //! The chart of the Earley parser. Symbols and rules are numbered, and items refer to each other
 //! by position, so that completing an item needs no search.
 
+use crate::ast::NodeName;
 use crate::grammar::Rule;
 use crate::lexer::{LexerConf, LookAhead, Symbol, TerminalDef, Token, Tokenizer};
+use crate::parser::labels::Labels;
 #[cfg(any(feature = "debug", test))]
 use crate::parser::utils::dot_state;
 use rustc_hash::FxHashMap;
 use std::ops::{Index, IndexMut};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use thread_local::ThreadLocal;
 
 /// Marks a missing item or entry.
 const NONE: u32 = u32::MAX;
@@ -51,6 +54,8 @@ pub(crate) struct DottedRules {
     /// Terminals with their definition, if they have one.
     terminals: Vec<(Arc<Symbol>, Option<Arc<TerminalDef>>)>,
     live: LivePlaces,
+    /// With the names of `rules` and `terminals`.
+    labels: ThreadLocal<Labels>,
 }
 
 /// Tells which places are live, given how the text goes on. An item at any other place cannot be
@@ -178,6 +183,7 @@ impl DottedRules {
             starts: Vec::new(),
             terminals: Vec::new(),
             live: LivePlaces::new(),
+            labels: ThreadLocal::new(),
         };
         let mut ids: FxHashMap<&'r Arc<Symbol>, Step> = FxHashMap::default();
         for rule in std::iter::once(root).chain(rules) {
@@ -238,6 +244,13 @@ impl DottedRules {
     /// Returns the rule that `place` belongs to.
     pub(crate) fn rule(&self, place: u32) -> &Arc<Rule> {
         &self.rules[self.rule_of[place as usize] as usize]
+    }
+
+    fn labels(&self) -> &Labels {
+        self.labels.get_or(|| {
+            let terminals = self.terminals.iter().map(|(symbol, _)| symbol);
+            Labels::new(&self.rules, terminals)
+        })
     }
 
     /// Returns the symbol after `place`, or `None` at the end of a rule.
@@ -472,6 +485,7 @@ fn clear<T>(table: &mut FxHashMap<(u32, u32), T>) {
 /// `items` and of `entries`, and only the last one can grow.
 pub(crate) struct Chart<'g> {
     rules: &'g DottedRules,
+    labels: &'g Labels,
     /// Keep only the first derivation of each item.
     resolve: bool,
     pub(crate) items: Blocks<Item>,
@@ -531,6 +545,7 @@ impl<'g> Chart<'g> {
     pub(crate) fn new(rules: &'g DottedRules, resolve: bool, skips_dead: bool) -> Self {
         let mut chart = Self {
             rules,
+            labels: rules.labels(),
             resolve,
             items: Blocks::new(),
             entries: Blocks::new(),
@@ -1152,6 +1167,17 @@ impl<'g> Chart<'g> {
     /// Returns the rule of `item`.
     pub(crate) fn rule(&self, item: u32) -> &'g Rule {
         self.rules.rule(self.items[item].place)
+    }
+
+    /// Returns the name of the node that the rule of `item` builds.
+    pub(crate) fn name(&self, item: u32) -> &'g NodeName {
+        let rule = self.rules.rule_of[self.items[item].place as usize];
+        &self.labels.rules[rule as usize]
+    }
+
+    /// Returns the terminal with this number, for tokens.
+    pub(crate) fn terminal_name(&self, id: u32) -> &'g Arc<Symbol> {
+        &self.labels.terminals[id as usize]
     }
 }
 
