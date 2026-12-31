@@ -1,7 +1,7 @@
 use crate::ast::NodeName;
 use crate::grammar::Rule;
 use crate::lexer::Symbol;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// A thread's own copy of the names that go into trees. Threads that count references to the same
 /// names slow each other down.
@@ -17,6 +17,11 @@ impl Labels {
         rules: &[Arc<Rule>],
         terminals: impl IntoIterator<Item = &'a Arc<Symbol>>,
     ) -> Self {
+        // If threads create their names at the same time, names of different threads end up next to
+        // each other in memory. Counting references to them then slows the other threads down too.
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        let _guard = ONE_AT_A_TIME.lock();
+
         Self {
             rules: rules
                 .iter()

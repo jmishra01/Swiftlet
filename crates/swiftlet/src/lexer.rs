@@ -5,7 +5,7 @@ use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Match, Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -88,8 +88,15 @@ pub(crate) struct LazyRegex {
     /// The regex of the first thread that needed it, with the key of that thread.
     first: OnceLock<(ThreadKey, Regex)>,
     /// The regexes of other threads. Threads that share one wait for each other's search caches.
-    others: Box<ThreadLocal<RefCell<OtherRegex>>>,
+    others: Box<ThreadLocal<Apart>>,
 }
+
+/// Keeps the regexes of different threads on different cache lines, which have up to 128 bytes.
+///
+/// Each match writes to the `RefCell`. On a shared line, that would slow down the other threads.
+#[derive(Debug)]
+#[repr(align(128))]
+struct Apart(RefCell<OtherRegex>);
 
 /// The regex of a thread that was not the first to need it.
 ///
@@ -171,37 +178,52 @@ impl LazyRegex {
     /// Finds a match in `text`. The source of the regex must be known to be valid.
     #[inline]
     fn find<'t>(&self, text: &'t str, thread: ThreadKey) -> Option<Match<'t>> {
-        match self.first.get() {
-            Some((owner, regex)) if *owner == thread => regex.find(text).ok()?,
-            _ => self.find_with_other(text, thread),
-        }
+        // With more than one call of `Regex::find`, parsing was 3 to 4% slower. The compiler probably
+        // does not inline it then.
+        let other;
+        let regex = match self.first.get() {
+            Some((owner, regex)) if *owner == thread => regex,
+            _ => {
+                other = self.other(thread);
+                match &other {
+                    Some(other) => &other.regex,
+                    None => &self.first.get()?.1,
+                }
+            }
+        };
+        regex.find(text).ok()?
     }
 
+    /// Returns the regex of a thread that was not the first to need it, and `None` for the first.
+    ///
     /// Kept apart from `find`, so that the common case stays short.
     #[cold]
     #[inline(never)]
-    fn find_with_other<'t>(&self, text: &'t str, thread: ThreadKey) -> Option<Match<'t>> {
+    fn other(&self, thread: ThreadKey) -> Option<Ref<'_, OtherRegex>> {
         let (owner, first) = self.first.get_or_init(|| (thread, self.compile_valid()));
         if *owner == thread {
-            return first.find(text).ok()?;
+            return None;
         }
-        let mut other = self
+        let cell = &self
             .others
-            .get_or(|| RefCell::new(OtherRegex::new(thread, first)))
-            .borrow_mut();
+            .get_or(|| Apart(RefCell::new(OtherRegex::new(thread, first))))
+            .0;
+        let other = cell.borrow();
+        if other.thread == thread && other.uses == OtherRegex::MAX_USES {
+            return Some(other);
+        }
+        drop(other);
+        let mut other = cell.borrow_mut();
         if other.thread != thread {
             *other = OtherRegex::new(thread, &other.regex);
         }
-        if other.uses < OtherRegex::MAX_USES {
-            other.uses += 1;
-            // `fancy_regex` leaves a pattern that the `regex` crate can handle to that crate.
-            if other.uses == OtherRegex::MAX_USES
-                && parse_regex(&self.source, &self.flags).is_none()
-            {
-                other.regex = self.compile_valid();
-            }
+        other.uses += 1;
+        // `fancy_regex` leaves a pattern that the `regex` crate can handle to that crate.
+        if other.uses == OtherRegex::MAX_USES && parse_regex(&self.source, &self.flags).is_none() {
+            other.regex = self.compile_valid();
         }
-        other.regex.find(text).ok()?
+        drop(other);
+        Some(cell.borrow())
     }
 }
 
@@ -1167,7 +1189,7 @@ mod tests {
                     scope.spawn(|| {
                         for uses in 1..=OtherRegex::MAX_USES + 1 {
                             assert_eq!(find(), Some(6));
-                            let other = regex.others.get().unwrap().borrow();
+                            let other = regex.others.get().unwrap().0.borrow();
                             assert_eq!(other.thread, ThreadKey::current());
                             assert_eq!(other.uses, uses.min(OtherRegex::MAX_USES));
                         }
