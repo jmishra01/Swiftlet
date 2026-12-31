@@ -137,9 +137,12 @@ fn is_rejection(error: &SwiftletError) -> bool {
 }
 
 /// Builds the tree.
-pub(crate) struct TreeBuilder;
+pub(crate) struct TreeBuilder<'p> {
+    /// The names of this thread. Finding them takes too long to do it for every node.
+    labels: &'p Labels,
+}
 
-impl Builder for TreeBuilder {
+impl Builder for TreeBuilder<'_> {
     type Node = Ast;
     type Error = SwiftletError;
 
@@ -153,18 +156,18 @@ impl Builder for TreeBuilder {
         tokenizer: &Tokenizer,
         lookahead: &Lookahead,
     ) -> Result<Ast, SwiftletError> {
-        Ok(Ast::Token(parser.token(tokenizer, lookahead)))
+        Ok(Ast::Token(parser.token(tokenizer, lookahead, self.labels)))
     }
 
     #[inline]
     fn rule(
         &mut self,
-        parser: &LrParser,
+        _: &LrParser,
         rule: usize,
         nodes: &mut Vec<Ast>,
         first: usize,
     ) -> Result<Ast, SwiftletError> {
-        let name = parser.labels().rules[rule].clone();
+        let name = self.labels.rules[rule].clone();
         // Copies the children as one block. `split_off(0)` would hand over the whole stack.
         let list = if first == 0 {
             let mut list = Vec::with_capacity(nodes.len());
@@ -409,10 +412,13 @@ impl LrParser {
         }
     }
 
-    #[inline]
-    fn labels(&self) -> &Labels {
-        self.labels
-            .get_or(|| Labels::new(&self.rules, self.table.terminals()))
+    /// Returns a builder for trees, to be used on this thread.
+    pub(crate) fn tree_builder(&self) -> TreeBuilder<'_> {
+        TreeBuilder {
+            labels: self
+                .labels
+                .get_or(|| Labels::new(&self.rules, self.table.terminals())),
+        }
     }
 
     /// Marks a parser whose numbers of rules and terminals are known to generated code.
@@ -451,7 +457,7 @@ impl LrParser {
     /// token matches nothing. Without conflicts in the tables, a tree that this returns is the
     /// only one that an Earley parser can find with its preferred tokens.
     pub(crate) fn parse_unique(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.run_unique(tokenizer, &mut TreeBuilder)
+        self.run_unique(tokenizer, &mut self.tree_builder())
     }
 
     /// Like `parse_unique`, for any builder.
@@ -771,7 +777,10 @@ impl LrParser {
             let lookahead = Lookahead { terminal, probe };
             #[cfg(feature = "debug")]
             if self.parser_conf.debug {
-                println!("lookahead: {:?}", self.token(tokenizer, &lookahead));
+                println!(
+                    "lookahead: {:?}",
+                    self.token(tokenizer, &lookahead, self.tree_builder().labels)
+                );
             }
             tokenizer.commit_position(probe.next_start, probe.next_line);
             return lookahead;
@@ -794,13 +803,13 @@ impl LrParser {
     }
 
     /// Creates the token that `lookahead` stands for.
-    fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead) -> Token {
+    fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead, labels: &Labels) -> Token {
         let Lookahead { terminal, probe } = lookahead;
         tokenizer.build_token(
             probe.start,
             probe.next_start,
             probe.line,
-            &self.labels().terminals[*terminal],
+            &labels.terminals[*terminal],
             self.is_hidden[*terminal],
         )
     }
@@ -838,7 +847,7 @@ impl ParserBackend for LrParser {
     /// The preferred token is used at every position. Only if the text does not parse that way
     /// are the other matching tokens tried.
     fn parse(&self, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.parse_with(tokenizer, &mut TreeBuilder)
+        self.parse_with(tokenizer, &mut self.tree_builder())
     }
 }
 
@@ -1256,7 +1265,7 @@ impl LrParser {
             };
             #[cfg(feature = "debug")]
             if self.parser_conf.debug && action != Cell::Error {
-                let token = self.token(tokenizer, &lookahead);
+                let token = self.token(tokenizer, &lookahead, self.tree_builder().labels);
                 println!("\nstate: {:?} | lookahead: {:?}", state, token);
                 println!("action: {:?}", action);
             }

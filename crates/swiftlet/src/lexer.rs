@@ -8,7 +8,7 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thread_local::ThreadLocal;
 
 /// Distinguishes grammar terminals from non-terminals.
@@ -84,8 +84,17 @@ pub(crate) enum Pattern {
 pub(crate) struct LazyRegex {
     source: String,
     flags: RegexFlag,
-    /// One for each thread. Threads that share a regex wait for each other's search caches.
-    regex: Box<ThreadLocal<Regex>>,
+    /// The regex of the first thread that needed it, with the `thread_key` of that thread.
+    first: OnceLock<(usize, Regex)>,
+    /// The regexes of other threads. Threads that share one wait for each other's search caches.
+    others: Box<ThreadLocal<Regex>>,
+}
+
+/// Returns a number that no other running thread has. A later thread may get it again.
+#[inline]
+fn thread_key() -> usize {
+    thread_local!(static KEY: u8 = const { 0 });
+    KEY.with(|key| std::ptr::from_ref(key).addr())
 }
 
 impl Clone for LazyRegex {
@@ -99,7 +108,8 @@ impl LazyRegex {
         Self {
             source,
             flags,
-            regex: Box::default(),
+            first: OnceLock::new(),
+            others: Box::default(),
         }
     }
 
@@ -115,11 +125,26 @@ impl LazyRegex {
     }
 
     /// Returns the regex, whose source must be known to be valid.
+    #[inline]
     fn get(&self) -> &Regex {
-        self.regex.get_or(|| {
+        let key = thread_key();
+        match self.first.get() {
+            Some((owner, regex)) if *owner == key => regex,
+            _ => self.get_other(key),
+        }
+    }
+
+    fn get_other(&self, key: usize) -> &Regex {
+        let compile = || {
             self.compile()
                 .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
-        })
+        };
+        let (owner, regex) = self.first.get_or_init(|| (key, compile()));
+        if *owner == key {
+            regex
+        } else {
+            self.others.get_or(compile)
+        }
     }
 }
 
@@ -355,7 +380,7 @@ impl TerminalDef {
             let compiled = regex.compile().map_err(|err| {
                 GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
             })?;
-            regex.regex.get_or(|| compiled);
+            regex.first.get_or_init(|| (thread_key(), compiled));
             let pr = Pattern::PatternRegex(regex);
 
             let (min, max) = match re_parser::parse(value) {

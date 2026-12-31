@@ -7,7 +7,7 @@ use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, Choice, DottedRules, Item, Step, to_id};
 use crate::parser::earley_steps::Steps;
 use crate::parser::lalr::LalrParser;
-use crate::parser::lr::{ActionBuilder, Builder, Failure, LrParser, TreeBuilder};
+use crate::parser::lr::{ActionBuilder, Builder, Failure, LrParser};
 use crate::parser::lr_table::Expected;
 use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
@@ -672,7 +672,7 @@ impl ParserBackend for EarleyParser {
     fn parse(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
         if let Some(shortcut) = &self.shortcut {
             let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
-            if let Ok(ast) = shortcut.run(&mut tokenizer, &mut TreeBuilder) {
+            if let Ok(ast) = shortcut.run(&mut tokenizer, &mut shortcut.tables.tree_builder()) {
                 return Ok(ast);
             }
         }
@@ -1987,7 +1987,10 @@ mod tests {
                 let expected = outcome(&plain, &text);
                 assert_eq!(outcome(&parser, &text), expected, "{text:?}\n{grammar}");
                 let mut tokenizer = frontend.tokenizer(&text);
-                if shortcut.run(&mut tokenizer, &mut TreeBuilder).is_ok() {
+                if shortcut
+                    .run(&mut tokenizer, &mut shortcut.tables.tree_builder())
+                    .is_ok()
+                {
                     by_tables += 1;
                 } else if expected.starts_with("error") {
                     errors += 1;
