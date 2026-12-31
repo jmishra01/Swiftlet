@@ -2,12 +2,13 @@ use crate::ast::NodeName;
 use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
 use crate::scanner::{Scan, Scanner};
-use fancy_regex::{Regex, RegexBuilder};
+use fancy_regex::{Match, Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use rustc_hash::FxHashMap;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use thread_local::ThreadLocal;
 
@@ -87,7 +88,7 @@ pub(crate) struct LazyRegex {
     /// The regex of the first thread that needed it, with the key of that thread.
     first: OnceLock<(ThreadKey, Regex)>,
     /// The regexes of other threads. Threads that share one wait for each other's search caches.
-    others: Box<ThreadLocal<OtherRegex>>,
+    others: Box<ThreadLocal<RefCell<OtherRegex>>>,
 }
 
 /// The regex of a thread that was not the first to need it.
@@ -97,30 +98,40 @@ pub(crate) struct LazyRegex {
 /// that only `fancy_regex` has. Then the thread compiles the regex too, once it has used it often.
 #[derive(Debug)]
 struct OtherRegex {
-    clone: Regex,
-    /// How often `clone` was used.
-    uses: Cell<u32>,
-    /// Replaces `clone` after `MAX_USES`.
-    own: OnceCell<Regex>,
+    /// A new thread can take over the place of one that has ended. But only the first thread that
+    /// uses the search caches of a regex gets to them without locks, so it needs new ones.
+    thread: ThreadKey,
+    regex: Regex,
+    /// How often this thread used `regex`, up to `MAX_USES`.
+    uses: u32,
 }
 
 impl OtherRegex {
     /// A match takes some 60 to 500 ns longer with a clone that shares its caches, depending on how
     /// many threads use them. This many matches take about as much longer as compiling a regex.
     const MAX_USES: u32 = 1000;
+
+    fn new(thread: ThreadKey, regex: &Regex) -> Self {
+        Self {
+            thread,
+            regex: regex.clone(),
+            uses: 0,
+        }
+    }
 }
 
-/// Tells threads apart. No other running thread has the same key, but a later one may get it.
+/// Tells threads apart, also from those that have ended.
 ///
-/// Working it out for every match takes too long, so a tokenizer does it once. With the key of
+/// Looking it up for every match takes too long, so a tokenizer does it once. With the key of
 /// another thread, regexes still give the same results, but the threads slow each other down.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ThreadKey(usize);
 
 impl ThreadKey {
     pub(crate) fn current() -> Self {
-        thread_local!(static KEY: u8 = const { 0 });
-        KEY.with(|key| Self(std::ptr::from_ref(key).addr()))
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        thread_local!(static KEY: ThreadKey = ThreadKey(NEXT.fetch_add(1, Ordering::Relaxed)));
+        KEY.with(|key| *key)
     }
 }
 
@@ -151,47 +162,46 @@ impl LazyRegex {
             .map_err(Box::new)
     }
 
-    /// Returns the regex, whose source must be known to be valid.
+    /// Compiles the regex, whose source must be known to be valid.
+    fn compile_valid(&self) -> Regex {
+        self.compile()
+            .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
+    }
+
+    /// Finds a match in `text`. The source of the regex must be known to be valid.
     #[inline]
-    fn get(&self, key: ThreadKey) -> &Regex {
+    fn find<'t>(&self, text: &'t str, thread: ThreadKey) -> Option<Match<'t>> {
         match self.first.get() {
-            Some((owner, regex)) if *owner == key => regex,
-            _ => self.get_other(key),
+            Some((owner, regex)) if *owner == thread => regex.find(text).ok()?,
+            _ => self.find_with_other(text, thread),
         }
     }
 
-    /// Kept apart from `get`, so that the common case stays short.
+    /// Kept apart from `find`, so that the common case stays short.
     #[cold]
     #[inline(never)]
-    fn get_other(&self, key: ThreadKey) -> &Regex {
-        let compile = || {
-            self.compile()
-                .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
-        };
-        let (owner, regex) = self.first.get_or_init(|| (key, compile()));
-        if *owner == key {
-            return regex;
+    fn find_with_other<'t>(&self, text: &'t str, thread: ThreadKey) -> Option<Match<'t>> {
+        let (owner, first) = self.first.get_or_init(|| (thread, self.compile_valid()));
+        if *owner == thread {
+            return first.find(text).ok()?;
         }
-        let other = self.others.get_or(|| OtherRegex {
-            clone: regex.clone(),
-            uses: Cell::new(0),
-            own: OnceCell::new(),
-        });
-        if let Some(own) = other.own.get() {
-            return own;
+        let mut other = self
+            .others
+            .get_or(|| RefCell::new(OtherRegex::new(thread, first)))
+            .borrow_mut();
+        if other.thread != thread {
+            *other = OtherRegex::new(thread, &other.regex);
         }
-        if other.uses.get() < OtherRegex::MAX_USES {
-            other.uses.set(other.uses.get() + 1);
-            return &other.clone;
-        }
-        other.own.get_or_init(|| {
-            if parse_regex(&self.source, &self.flags).is_some() {
-                // `fancy_regex` leaves such a pattern to the `regex` crate.
-                other.clone.clone()
-            } else {
-                compile()
+        if other.uses < OtherRegex::MAX_USES {
+            other.uses += 1;
+            // `fancy_regex` leaves a pattern that the `regex` crate can handle to that crate.
+            if other.uses == OtherRegex::MAX_USES
+                && parse_regex(&self.source, &self.flags).is_none()
+            {
+                other.regex = self.compile_valid();
             }
-        })
+        }
+        other.regex.find(text).ok()?
     }
 }
 
@@ -206,10 +216,8 @@ impl Pattern {
                 None
             }
             Pattern::PatternRegex(regex) => {
-                if let Ok(Some(mt)) = regex.get(thread).find(text) {
-                    return Some((mt.end(), mt.as_str().len()));
-                }
-                None
+                let found = regex.find(text, thread)?;
+                Some((found.end(), found.as_str().len()))
             }
         }
     }
@@ -1142,27 +1150,30 @@ mod tests {
     }
 
     #[test]
-    fn other_threads_compile_a_regex_only_if_they_use_it_often() {
+    fn other_threads_get_a_regex_of_their_own() {
         // Only the first pattern needs `fancy_regex`.
         for source in [r"^(?!let\b)[a-z]+", "^[a-z]+"] {
             let regex = LazyRegex::new(source.to_string(), RegexFlag::default());
             let find = || {
-                let regex = regex.get(ThreadKey::current());
-                regex.find("letter 1").unwrap().map(|found| found.end())
+                let found = regex.find("letter 1", ThreadKey::current());
+                found.map(|found| found.end())
             };
             assert_eq!(find(), Some(6));
-            std::thread::scope(|scope| {
-                scope.spawn(|| {
-                    let has_own = || regex.others.get().is_some_and(|it| it.own.get().is_some());
-                    for _ in 0..OtherRegex::MAX_USES {
-                        assert_eq!(find(), Some(6));
-                    }
-                    assert!(!has_own());
-                    assert_eq!(find(), Some(6));
-                    assert!(has_own());
-                    assert_eq!(find(), Some(6));
+            assert!(regex.others.get().is_none());
+
+            // The second thread can take over the place of the first.
+            for _ in 0..2 {
+                std::thread::scope(|scope| {
+                    scope.spawn(|| {
+                        for uses in 1..=OtherRegex::MAX_USES + 1 {
+                            assert_eq!(find(), Some(6));
+                            let other = regex.others.get().unwrap().borrow();
+                            assert_eq!(other.thread, ThreadKey::current());
+                            assert_eq!(other.uses, uses.min(OtherRegex::MAX_USES));
+                        }
+                    });
                 });
-            });
+            }
         }
     }
 
