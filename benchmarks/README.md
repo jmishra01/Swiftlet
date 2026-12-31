@@ -22,62 +22,63 @@ python benchmarks/python/compare_lark.py
   tokens than Swiftlet does, so the last table uses its simpler `basic` lexer.
 - Lark is written in Python. Its optional `lark-cython` package makes it faster, and is not measured here.
 
-The numbers below were measured on 26 December 2026 on an Apple M1 Pro with macOS 27.3, Lark 1.3.1 and CPython 3.14.11.
+The numbers below were measured on 1 January 2027 on an Apple M1 Pro with macOS 27.3, Lark 1.3.1 and CPython 3.14.10.
 Other programs were running, so each time is the lowest of eight runs of the script with `--seconds 0.12`. Swiftlet is
-version 0.9.0. There are also numbers for [older versions](#older-versions).
+built from `main` after version 0.10.2 (commit `74d1308`), which is not released yet. There are also numbers for
+[older versions](#older-versions).
 
 #### LALR
 
 | Grammar | Task | Swiftlet (ms) | Lark (ms) | Swiftlet is |
 |---|---|--:|--:|--:|
-| Arithmetic | create the parser | 0.058 | 1.124 | 19.4x faster |
-| Arithmetic | parse 102 characters | 0.009 | 0.067 | 7.4x faster |
-| Arithmetic | parse 25,006 characters | 1.896 | 17.246 | 9.1x faster |
-| JSON | create the parser | 0.149 | 2.527 | 17.0x faster |
-| JSON | parse 147 characters | 0.011 | 0.088 | 8.0x faster |
-| JSON | parse 25,092 characters | 1.450 | 15.260 | 10.5x faster |
-| SQL | create the parser | 0.166 | 2.507 | 15.1x faster |
-| SQL | parse 123 characters | 0.007 | 0.049 | 7.0x faster |
-| SQL | parse 25,002 characters | 1.274 | 12.609 | 9.9x faster |
+| Arithmetic | create the parser | 0.071 | 1.112 | 15.7x faster |
+| Arithmetic | parse 102 characters | 0.009 | 0.062 | 6.9x faster |
+| Arithmetic | parse 25,006 characters | 1.790 | 16.343 | 9.1x faster |
+| JSON | create the parser | 0.171 | 2.551 | 14.9x faster |
+| JSON | parse 147 characters | 0.011 | 0.083 | 7.5x faster |
+| JSON | parse 25,092 characters | 1.393 | 14.621 | 10.5x faster |
+| SQL | create the parser | 0.193 | 2.636 | 13.7x faster |
+| SQL | parse 123 characters | 0.007 | 0.046 | 6.6x faster |
+| SQL | parse 25,002 characters | 1.206 | 11.946 | 9.9x faster |
 
 #### Earley
 
 | Grammar | Task | Swiftlet (ms) | Lark (ms) | Swiftlet is |
 |---|---|--:|--:|--:|
-| Arithmetic | create the parser | 0.043 | 0.930 | 21.6x faster |
-| Arithmetic | parse 102 characters | 0.009 | 1.053 | 117.0x faster |
-| Arithmetic | parse 4,002 characters | 0.305 | 41.047 | 134.6x faster |
-| JSON | create the parser | 0.112 | 1.808 | 16.1x faster |
-| JSON | parse 147 characters | 0.011 | 1.359 | 123.5x faster |
-| JSON | parse 4,060 characters | 0.241 | 35.902 | 149.0x faster |
-| SQL | create the parser | 0.130 | 1.959 | 15.1x faster |
-| SQL | parse 123 characters | 0.007 | 0.777 | 111.0x faster |
-| SQL | parse 4,058 characters | 0.204 | 28.476 | 139.6x faster |
+| Arithmetic | create the parser | 0.054 | 0.901 | 16.7x faster |
+| Arithmetic | parse 102 characters | 0.009 | 1.060 | 117.8x faster |
+| Arithmetic | parse 4,002 characters | 0.287 | 40.964 | 142.7x faster |
+| JSON | create the parser | 0.135 | 1.740 | 12.9x faster |
+| JSON | parse 147 characters | 0.011 | 1.313 | 119.4x faster |
+| JSON | parse 4,060 characters | 0.229 | 36.193 | 158.0x faster |
+| SQL | create the parser | 0.161 | 1.929 | 12.0x faster |
+| SQL | parse 123 characters | 0.007 | 0.750 | 107.1x faster |
+| SQL | parse 4,058 characters | 0.196 | 28.297 | 144.4x faster |
 
 #### Earley, basic lexer in Lark
 
 | Grammar | Task | Swiftlet (ms) | Lark (ms) | Swiftlet is |
 |---|---|--:|--:|--:|
-| Arithmetic | create the parser | 0.043 | 0.932 | 21.7x faster |
-| Arithmetic | parse 102 characters | 0.009 | 0.901 | 100.1x faster |
-| Arithmetic | parse 4,002 characters | 0.303 | 33.802 | 111.6x faster |
-| JSON | create the parser | 0.112 | 1.785 | 15.9x faster |
-| JSON | parse 147 characters | 0.012 | 1.118 | 93.2x faster |
-| JSON | parse 4,060 characters | 0.242 | 29.385 | 121.4x faster |
-| SQL | create the parser | 0.129 | 1.943 | 15.1x faster |
-| SQL | parse 123 characters | 0.007 | 0.589 | 84.1x faster |
-| SQL | parse 4,058 characters | 0.205 | 22.869 | 111.6x faster |
+| Arithmetic | create the parser | 0.054 | 0.901 | 16.7x faster |
+| Arithmetic | parse 102 characters | 0.009 | 0.839 | 93.2x faster |
+| Arithmetic | parse 4,002 characters | 0.284 | 32.653 | 115.0x faster |
+| JSON | create the parser | 0.135 | 1.705 | 12.6x faster |
+| JSON | parse 147 characters | 0.011 | 1.087 | 98.8x faster |
+| JSON | parse 4,060 characters | 0.226 | 30.132 | 133.3x faster |
+| SQL | create the parser | 0.157 | 1.859 | 11.8x faster |
+| SQL | parse 123 characters | 0.007 | 0.583 | 83.3x faster |
+| SQL | parse 4,058 characters | 0.194 | 22.805 | 117.6x faster |
 
 ### Older versions
 
 The same comparison for the larger texts, measured earlier. Versions 0.5.0 and 0.6.0 ran with CPython 3.15.3, and
-version 0.8.0 with CPython 3.14.11:
+versions 0.8.0 and 0.9.0 with CPython 3.14.11:
 
-| Grammar | LALR, 0.5.0 | LALR, 0.6.0 | LALR, 0.8.0 | Earley, 0.5.0 | Earley, 0.6.0 | Earley, 0.8.0 |
-|---|--:|--:|--:|--:|--:|--:|
-| Arithmetic | 6.2x faster | 7.2x faster | 9.5x faster | 66.1x faster | 71.7x faster | 141.7x faster |
-| JSON | 6.9x faster | 8.3x faster | 11.0x faster | 72.1x faster | 79.7x faster | 156.4x faster |
-| SQL | 6.7x faster | 7.9x faster | 10.1x faster | 77.1x faster | 81.5x faster | 142.7x faster |
+| Grammar | LALR, 0.5.0 | LALR, 0.6.0 | LALR, 0.8.0 | LALR, 0.9.0 | Earley, 0.5.0 | Earley, 0.6.0 | Earley, 0.8.0 | Earley, 0.9.0 |
+|---|--:|--:|--:|--:|--:|--:|--:|--:|
+| Arithmetic | 6.2x faster | 7.2x faster | 9.5x faster | 9.1x faster | 66.1x faster | 71.7x faster | 141.7x faster | 134.6x faster |
+| JSON | 6.9x faster | 8.3x faster | 11.0x faster | 10.5x faster | 72.1x faster | 79.7x faster | 156.4x faster | 149.0x faster |
+| SQL | 6.7x faster | 7.9x faster | 10.1x faster | 9.9x faster | 77.1x faster | 81.5x faster | 142.7x faster | 139.6x faster |
 
 ## Swiftlet in Rust
 
