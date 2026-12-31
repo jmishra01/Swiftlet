@@ -84,17 +84,24 @@ pub(crate) enum Pattern {
 pub(crate) struct LazyRegex {
     source: String,
     flags: RegexFlag,
-    /// The regex of the first thread that needed it, with the `thread_key` of that thread.
-    first: OnceLock<(usize, Regex)>,
+    /// The regex of the first thread that needed it, with the key of that thread.
+    first: OnceLock<(ThreadKey, Regex)>,
     /// The regexes of other threads. Threads that share one wait for each other's search caches.
     others: Box<ThreadLocal<Regex>>,
 }
 
-/// Returns a number that no other running thread has. A later thread may get it again.
-#[inline]
-fn thread_key() -> usize {
-    thread_local!(static KEY: u8 = const { 0 });
-    KEY.with(|key| std::ptr::from_ref(key).addr())
+/// Tells threads apart. No other running thread has the same key, but a later one may get it.
+///
+/// Working it out for every match takes too long, so a tokenizer does it once. With the key of
+/// another thread, regexes still give the same results, but the threads slow each other down.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct ThreadKey(usize);
+
+impl ThreadKey {
+    pub(crate) fn current() -> Self {
+        thread_local!(static KEY: u8 = const { 0 });
+        KEY.with(|key| Self(std::ptr::from_ref(key).addr()))
+    }
 }
 
 impl Clone for LazyRegex {
@@ -126,15 +133,17 @@ impl LazyRegex {
 
     /// Returns the regex, whose source must be known to be valid.
     #[inline]
-    fn get(&self) -> &Regex {
-        let key = thread_key();
+    fn get(&self, key: ThreadKey) -> &Regex {
         match self.first.get() {
             Some((owner, regex)) if *owner == key => regex,
             _ => self.get_other(key),
         }
     }
 
-    fn get_other(&self, key: usize) -> &Regex {
+    /// Kept apart from `get`, so that the common case stays short.
+    #[cold]
+    #[inline(never)]
+    fn get_other(&self, key: ThreadKey) -> &Regex {
         let compile = || {
             self.compile()
                 .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
@@ -150,7 +159,7 @@ impl LazyRegex {
 
 impl Pattern {
     /// Attempts to capture a token match at the beginning of `text`.
-    pub(crate) fn capture(&self, text: &str) -> Option<(usize, usize)> {
+    pub(crate) fn capture(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
         match self {
             Pattern::PatternStr(name) => {
                 if text.starts_with(name) {
@@ -159,7 +168,7 @@ impl Pattern {
                 None
             }
             Pattern::PatternRegex(regex) => {
-                if let Ok(Some(mt)) = regex.get().find(text) {
+                if let Ok(Some(mt)) = regex.get(thread).find(text) {
                     return Some((mt.end(), mt.as_str().len()));
                 }
                 None
@@ -380,7 +389,7 @@ impl TerminalDef {
             let compiled = regex.compile().map_err(|err| {
                 GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
             })?;
-            regex.first.get_or_init(|| (thread_key(), compiled));
+            regex.first.get_or_init(|| (ThreadKey::current(), compiled));
             let pr = Pattern::PatternRegex(regex);
 
             let (min, max) = match re_parser::parse(value) {
@@ -536,16 +545,16 @@ impl TerminalDef {
     }
 
     /// Attempts to match this terminal at the beginning of `text`.
-    fn capture(&self, text: &str) -> Option<(usize, usize)> {
+    fn capture(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
         if !self.can_start_with(text.as_bytes().first().copied()) {
             return None;
         }
-        self.capture_rest(text)
+        self.capture_rest(text, thread)
     }
 
     /// Like `capture`, for a text whose first byte `can_start_with` has accepted.
     #[inline]
-    fn capture_rest(&self, text: &str) -> Option<(usize, usize)> {
+    fn capture_rest(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
         if let Pattern::PatternStr(literal) = &self.pattern
             && literal.len() == 1
         {
@@ -555,7 +564,7 @@ impl TerminalDef {
         match self.scanner.as_ref().map(|scanner| scanner.scan(text)) {
             Some(Scan::Match(length)) => Some((length, length)),
             Some(Scan::NoMatch) => None,
-            Some(Scan::Unknown) | None => self.pattern.capture(text),
+            Some(Scan::Unknown) | None => self.pattern.capture(text, thread),
         }
     }
 }
@@ -712,6 +721,7 @@ pub(crate) enum OnlyTerminal<'a> {
 #[derive(Clone, Copy)]
 pub(crate) struct LookAhead<'a> {
     text: &'a str,
+    thread: ThreadKey,
     /// `(offset, line)` of the cursor and of each position behind some ignored text.
     positions: &'a [(usize, usize)],
 }
@@ -721,7 +731,7 @@ impl LookAhead<'_> {
     #[inline]
     pub(crate) fn probe(&self, terminal: &TerminalDef) -> Option<TokenProbe> {
         self.positions.iter().find_map(|&(start, line)| {
-            let (length, _) = terminal.capture(&self.text[start..])?;
+            let (length, _) = terminal.capture(&self.text[start..], self.thread)?;
             Some(terminal.probe_of(self.text, start, length, line))
         })
     }
@@ -766,6 +776,8 @@ pub struct Tokenizer {
     skip_cache: RefCell<Vec<(usize, usize)>>,
     /// Number of consecutive commits that did not move the cursor.
     empty_matches: usize,
+    /// The thread that created this.
+    thread: ThreadKey,
 }
 
 impl Tokenizer {
@@ -787,6 +799,7 @@ impl Tokenizer {
             ignored_bytes,
             skip_cache: RefCell::new(Vec::new()),
             empty_matches: 0,
+            thread: ThreadKey::current(),
         }
     }
 
@@ -926,7 +939,7 @@ impl Tokenizer {
         let rest = &self.text[start..];
         self.ignore_terminals
             .iter()
-            .filter_map(|term_def| term_def.capture(rest))
+            .filter_map(|term_def| term_def.capture(rest, self.thread))
             .map(|(end, _)| end)
             .max()
             .unwrap_or(0)
@@ -975,6 +988,7 @@ impl Tokenizer {
         self.with_trajectory(|positions| {
             f(LookAhead {
                 text: &self.text,
+                thread: self.thread,
                 positions,
             })
         })
@@ -1004,7 +1018,7 @@ impl Tokenizer {
                 Some((id, probe))
             }
             OnlyTerminal::Other(id, terminal) => {
-                let (length, _) = terminal.capture_rest(&self.text[start..])?;
+                let (length, _) = terminal.capture_rest(&self.text[start..], self.thread)?;
                 let probe = terminal.probe_of(&self.text, start, length, line);
                 (length > 0).then_some((id, probe))
             }
@@ -1095,8 +1109,8 @@ mod tests {
         let rg = TerminalDef::with_regex("INT", r"\d+", RegexFlag::default(), 0);
 
         assert_eq!(st.get_name().as_ref().as_str(), "PLUS");
-        assert_eq!(st.capture("+1").unwrap().0, 1);
-        assert_eq!(rg.capture("123abc").unwrap().0, 3);
+        assert_eq!(st.capture("+1", ThreadKey::current()).unwrap().0, 1);
+        assert_eq!(rg.capture("123abc", ThreadKey::current()).unwrap().0, 3);
     }
 
     #[test]
@@ -1153,8 +1167,8 @@ mod tests {
             let terminal = TerminalDef::with_regex("T", pattern, flags(flag), 0);
             for text in &texts {
                 assert_eq!(
-                    terminal.capture(text),
-                    terminal.pattern.capture(text),
+                    terminal.capture(text, ThreadKey::current()),
+                    terminal.pattern.capture(text, ThreadKey::current()),
                     "/{pattern}/{flag} on {text:?}"
                 );
             }
