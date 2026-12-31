@@ -74,7 +74,7 @@ type Place = (u32, Box<[u32]>);
 
 /// One step of building every derivation, on a stack of values. Each value lists the possible node
 /// sequences of an item.
-enum BuildAllTask<'g> {
+enum BuildAllTask {
     /// Push the sequences of an item.
     Item(u32),
     /// Push the sequences of a completed rule, unless there is nothing to add them to.
@@ -83,9 +83,9 @@ enum BuildAllTask<'g> {
     Empty,
     /// Append a token to the top value.
     Token(Token),
-    /// Take the top two values: the children of an item so far, and those of the completed
-    /// rule on top, which are added to them.
-    Attach(&'g Rule),
+    /// Take the top two values: the children of an item so far, and those of this completed item
+    /// on top, which are added to them.
+    Attach(u32),
     /// Add the derivations in the top value to the value below.
     Merge,
     /// Mark an item as finished.
@@ -299,7 +299,7 @@ impl EarleyParser {
                     let rule = chart.rule(completer);
                     if !Self::is_inlined(rule, &nodes[first..]) {
                         let children = nodes.drain(first..).collect();
-                        nodes.push(Ast::Tree(rule.origin.node_name(), children));
+                        nodes.push(Ast::Tree(chart.name(completer).clone(), children));
                         counted = memory.add(memory::TREE);
                     }
                 }
@@ -314,7 +314,7 @@ impl EarleyParser {
     }
 
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
-    fn expand<'g>(chart: &Chart<'g>, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask<'g>>) {
+    fn expand(chart: &Chart, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask>) {
         match backpointer {
             // Leo items only exist if no item has several derivations, and this is about just one.
             Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {
@@ -329,7 +329,7 @@ impl EarleyParser {
                 tasks.push(BuildAllTask::Item(*parent));
             }
             Backpointer::Complete { parent, completer } => {
-                tasks.push(BuildAllTask::Attach(chart.rule(*completer)));
+                tasks.push(BuildAllTask::Attach(*completer));
                 tasks.push(BuildAllTask::Completer(*completer));
                 tasks.push(BuildAllTask::Item(*parent));
             }
@@ -587,10 +587,11 @@ impl EarleyParser {
                     all.push(&Ast::Token(token))?;
                     values.push(Rc::new(all));
                 }
-                BuildAllTask::Attach(rule) => {
+                BuildAllTask::Attach(completer) => {
+                    let rule = chart.rule(completer);
                     let mut tails = Sequences::owned(values.pop().unwrap_or_else(none))?;
                     let heads = values.pop().unwrap_or_else(none);
-                    tails.wrap(&rule.origin.node_name(), |seq| Self::is_inlined(rule, seq))?;
+                    tails.wrap(chart.name(completer), |seq| Self::is_inlined(rule, seq))?;
                     values.push(Rc::new(Sequences::join(heads, tails)?));
                 }
             }
@@ -637,7 +638,10 @@ impl EarleyParser {
                 tails = Self::build_all_plainly(chart, completer, path, left)?;
                 for tail in &mut tails {
                     if !Self::is_inlined(rule, tail) {
-                        *tail = vec![Ast::Tree(rule.origin.node_name(), std::mem::take(tail))];
+                        *tail = vec![Ast::Tree(
+                            chart.name(completer).clone(),
+                            std::mem::take(tail),
+                        )];
                     }
                 }
             }
@@ -794,11 +798,11 @@ impl EarleyParser {
                 }
                 Step::Terminal(id) => {
                     // The token is built only if this candidate is used.
-                    if let (symbol, Some(terminal)) = self.rules.terminal(id)
+                    if let (_, Some(terminal)) = self.rules.terminal(id)
                         && let Some(probe) = tokenizer.probe(terminal)
                     {
                         candidates.push(Candidate {
-                            symbol,
+                            symbol: chart.terminal_name(id),
                             terminal,
                             probe,
                             item,

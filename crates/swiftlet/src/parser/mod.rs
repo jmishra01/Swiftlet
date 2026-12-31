@@ -6,6 +6,7 @@ pub mod clr;
 pub mod earley;
 mod earley_chart;
 mod earley_steps;
+mod labels;
 pub mod lalr;
 pub(crate) mod lr;
 mod lr_grammar;

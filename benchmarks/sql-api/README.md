@@ -94,7 +94,7 @@ Time without HTTP, in microseconds:
 ## What this showed about swiftlet
 
 - **Threads that shared a `Parser` slowed each other down.** They waited for the caches of the same regexes, and counted
-  references to the same names. This is fixed for LALR and CLR: each thread now has its own copies.
+  references to the same names. This is fixed: each thread now has its own copies.
   `rust/target/release/scaling queries/3_sales_report.sql` measures it, in parses per second for all threads together:
 
   | Threads with one parser | Before | After (four runs) |
