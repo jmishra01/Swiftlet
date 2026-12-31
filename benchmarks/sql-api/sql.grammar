@@ -1,0 +1,86 @@
+// The SQL that the API accepts. Both services load this file.
+start: _statement ";"?
+_statement: query | insert | update | delete
+
+// ---- SELECT ----
+query: with_clause? select (set_operator select)* order_clause? limit_clause?
+with_clause: "WITH"i cte ("," cte)*
+cte: NAME "AS"i "(" query ")"
+set_operator: "UNION"i "ALL"i? | "INTERSECT"i | "EXCEPT"i
+
+select: "SELECT"i DISTINCT? select_list from_clause? where_clause? group_clause? having_clause?
+select_list: select_item ("," select_item)*
+select_item: "*" -> all_columns
+    | NAME "." "*" -> all_columns
+    | expr _alias?
+_alias: "AS"i? alias
+alias: NAME
+
+from_clause: "FROM"i _source (("," _source) | join)*
+_source: table | derived_table
+table: table_name _alias?
+derived_table: "(" query ")" _alias
+table_name: NAME ("." NAME)*
+join: join_type? "JOIN"i _source join_condition?
+join_type: "INNER"i | "CROSS"i | ("LEFT"i | "RIGHT"i | "FULL"i) "OUTER"i?
+join_condition: "ON"i expr
+
+where_clause: "WHERE"i expr
+group_clause: "GROUP"i "BY"i expr ("," expr)*
+having_clause: "HAVING"i expr
+order_clause: "ORDER"i "BY"i order_item ("," order_item)*
+order_item: expr DIRECTION?
+limit_clause: "LIMIT"i expr ("OFFSET"i expr)?
+
+// ---- INSERT, UPDATE, DELETE ----
+insert: "INSERT"i "INTO"i table_name ("(" insert_column ("," insert_column)* ")")? _insert_source
+insert_column: NAME
+_insert_source: "VALUES"i row ("," row)* | query
+row: "(" expr ("," expr)* ")"
+update: "UPDATE"i table "SET"i assignment ("," assignment)* where_clause?
+assignment: column "=" expr
+delete: "DELETE"i "FROM"i table where_clause?
+
+// ---- Expressions, from loosest to tightest ----
+?expr: conjunction | expr "OR"i conjunction -> or_expr
+?conjunction: negation | conjunction "AND"i negation -> and_expr
+?negation: predicate | "NOT"i negation -> not_expr
+?predicate: sum
+    | sum COMPARATOR sum -> comparison
+    | sum "=" sum -> comparison
+    | sum "NOT"i? "LIKE"i sum -> like
+    | sum "NOT"i? "BETWEEN"i sum "AND"i sum -> between
+    | sum "NOT"i? "IN"i in_list -> in
+    | sum "IS"i "NOT"i? "NULL"i -> is_null
+    | "EXISTS"i "(" query ")" -> exists
+in_list: "(" expr ("," expr)* ")" | "(" query ")"
+?sum: product | sum ("+" | "-" | "||") product -> arithmetic
+?product: unary | product ("*" | "/" | "%") unary -> arithmetic
+?unary: atom | "-" unary -> negative
+?atom: column
+    | function
+    | literal
+    | PARAMETER -> parameter
+    | case
+    | "(" expr ")" -> group
+    | "(" query ")" -> scalar_subquery
+
+column: NAME | NAME "." NAME
+function: NAME "(" (DISTINCT? expr ("," expr)* | "*")? ")" window?
+window: "OVER"i "(" ("PARTITION"i "BY"i expr ("," expr)*)? order_clause? ")"
+case: "CASE"i expr? when+ ("ELSE"i expr)? "END"i
+when: "WHEN"i expr "THEN"i expr
+literal: NUMBER | STRING | "TRUE"i | "FALSE"i | "NULL"i
+
+DISTINCT: "DISTINCT"i
+DIRECTION: "ASC"i | "DESC"i
+COMPARATOR: "<>" | "!=" | "<=" | ">=" | "<" | ">"
+PARAMETER: /:[a-zA-Z_][a-zA-Z0-9_]*|\$[0-9]+|\?/
+NUMBER: /[0-9]+(\.[0-9]+)?/
+STRING: /'(?:[^']|'')*'/
+// Without the list of reserved words, `DELETE FROM t WHERE` would be valid, with WHERE as an alias.
+NAME: /(?!(?:select|from|where|group|having|order|limit|offset|union|intersect|except|with|as|on|join|inner|cross|left|right|full|outer|insert|into|values|update|set|delete|and|or|not|in|is|like|between|exists|null|true|false|case|when|then|else|end|distinct|asc|desc|by)\b)[a-z_][a-z0-9_]*/i
+
+%import WS
+%ignore WS
+%ignore /--[^\n]*/

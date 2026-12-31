@@ -2,6 +2,9 @@
 
 ### Unreleased
 
+### Changed
+- Threads that share a parser no longer slow each other down with CLR and LALR. On a SQL grammar, six threads with one LALR parser parse about twice as many texts per second. Each thread now has its own regexes and names, so its first parse takes longer, and it uses a little more memory. Earley only shares fewer locks; its trees still share names between threads.
+
 ### Fixed
 - Python: calling a `Transformer` on a tree no longer changes the tree. Before, a tree whose rule had no method got the transformed values as its children, and transforming it again silently dropped those that were not a `Tree` or `Token`, such as a list returned by a method. Such a rule now gives a new `Tree`, and a child that is neither a `Tree` nor a `Token` is kept. If you read the results from the tree you passed in, use the returned value instead.
 

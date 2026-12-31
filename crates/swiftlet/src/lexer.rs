@@ -8,7 +8,8 @@ use rustc_hash::FxHashMap;
 use std::cell::RefCell;
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
+use thread_local::ThreadLocal;
 
 /// Distinguishes grammar terminals from non-terminals.
 #[derive(Clone, Hash, Eq, PartialEq)]
@@ -79,11 +80,18 @@ pub(crate) enum Pattern {
 }
 
 /// A regex that is compiled when it is first needed. Scanners make many of them unnecessary.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub(crate) struct LazyRegex {
     source: String,
     flags: RegexFlag,
-    regex: OnceLock<Regex>,
+    /// One for each thread. Threads that share a regex wait for each other's search caches.
+    regex: Box<ThreadLocal<Regex>>,
+}
+
+impl Clone for LazyRegex {
+    fn clone(&self) -> Self {
+        Self::new(self.source.clone(), self.flags.clone())
+    }
 }
 
 impl LazyRegex {
@@ -91,7 +99,7 @@ impl LazyRegex {
         Self {
             source,
             flags,
-            regex: OnceLock::new(),
+            regex: Box::default(),
         }
     }
 
@@ -108,7 +116,7 @@ impl LazyRegex {
 
     /// Returns the regex, whose source must be known to be valid.
     fn get(&self) -> &Regex {
-        self.regex.get_or_init(|| {
+        self.regex.get_or(|| {
             self.compile()
                 .unwrap_or_else(|err| panic!("Invalid pattern /{}/: {err}", self.source))
         })
@@ -347,10 +355,8 @@ impl TerminalDef {
             let compiled = regex.compile().map_err(|err| {
                 GrammarError::Parse(format!("Invalid pattern /{value}/ for '{name}': {err}"))
             })?;
-            let pr = Pattern::PatternRegex(LazyRegex {
-                regex: OnceLock::from(compiled),
-                ..regex
-            });
+            regex.regex.get_or(|| compiled);
+            let pr = Pattern::PatternRegex(regex);
 
             let (min, max) = match re_parser::parse(value) {
                 Ok(re_ast) => (re_ast.min_width(), re_ast.max_width().unwrap_or(usize::MAX)),

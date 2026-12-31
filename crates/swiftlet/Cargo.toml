@@ -18,6 +18,7 @@ indexmap = {workspace = true}
 thiserror = {workspace = true}
 re-parser = {workspace = true}
 rustc-hash = {workspace = true}
+thread_local = {workspace = true}
 
 [features]
 default = []
