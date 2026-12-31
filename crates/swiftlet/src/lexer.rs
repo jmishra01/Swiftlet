@@ -5,7 +5,7 @@ use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
 use rustc_hash::FxHashMap;
-use std::cell::RefCell;
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt::{Debug, Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, OnceLock};
@@ -87,7 +87,27 @@ pub(crate) struct LazyRegex {
     /// The regex of the first thread that needed it, with the key of that thread.
     first: OnceLock<(ThreadKey, Regex)>,
     /// The regexes of other threads. Threads that share one wait for each other's search caches.
-    others: Box<ThreadLocal<Regex>>,
+    others: Box<ThreadLocal<OtherRegex>>,
+}
+
+/// The regex of a thread that was not the first to need it.
+///
+/// Compiling a regex can take longer than parsing a short text, so this starts with a clone. A
+/// clone has search caches of its own, but not if the pattern uses lookarounds or other features
+/// that only `fancy_regex` has. Then the thread compiles the regex too, once it has used it often.
+#[derive(Debug)]
+struct OtherRegex {
+    clone: Regex,
+    /// How often `clone` was used.
+    uses: Cell<u32>,
+    /// Replaces `clone` after `MAX_USES`.
+    own: OnceCell<Regex>,
+}
+
+impl OtherRegex {
+    /// A match takes some 60 to 500 ns longer with a clone that shares its caches, depending on how
+    /// many threads use them. This many matches take about as much longer as compiling a regex.
+    const MAX_USES: u32 = 1000;
 }
 
 /// Tells threads apart. No other running thread has the same key, but a later one may get it.
@@ -150,10 +170,28 @@ impl LazyRegex {
         };
         let (owner, regex) = self.first.get_or_init(|| (key, compile()));
         if *owner == key {
-            regex
-        } else {
-            self.others.get_or(compile)
+            return regex;
         }
+        let other = self.others.get_or(|| OtherRegex {
+            clone: regex.clone(),
+            uses: Cell::new(0),
+            own: OnceCell::new(),
+        });
+        if let Some(own) = other.own.get() {
+            return own;
+        }
+        if other.uses.get() < OtherRegex::MAX_USES {
+            other.uses.set(other.uses.get() + 1);
+            return &other.clone;
+        }
+        other.own.get_or_init(|| {
+            if parse_regex(&self.source, &self.flags).is_some() {
+                // `fancy_regex` leaves such a pattern to the `regex` crate.
+                other.clone.clone()
+            } else {
+                compile()
+            }
+        })
     }
 }
 
@@ -1101,6 +1139,31 @@ mod tests {
         assert!(!f.s);
         assert!(f.u);
         assert!(!f.x);
+    }
+
+    #[test]
+    fn other_threads_compile_a_regex_only_if_they_use_it_often() {
+        // Only the first pattern needs `fancy_regex`.
+        for source in [r"^(?!let\b)[a-z]+", "^[a-z]+"] {
+            let regex = LazyRegex::new(source.to_string(), RegexFlag::default());
+            let find = || {
+                let regex = regex.get(ThreadKey::current());
+                regex.find("letter 1").unwrap().map(|found| found.end())
+            };
+            assert_eq!(find(), Some(6));
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let has_own = || regex.others.get().is_some_and(|it| it.own.get().is_some());
+                    for _ in 0..OtherRegex::MAX_USES {
+                        assert_eq!(find(), Some(6));
+                    }
+                    assert!(!has_own());
+                    assert_eq!(find(), Some(6));
+                    assert!(has_own());
+                    assert_eq!(find(), Some(6));
+                });
+            });
+        }
     }
 
     #[test]
