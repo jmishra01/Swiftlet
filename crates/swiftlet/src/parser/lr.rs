@@ -23,6 +23,7 @@ use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::iter::Iterator;
 use std::sync::Arc;
+use thread_local::ThreadLocal;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
 
@@ -162,7 +163,7 @@ impl Builder for TreeBuilder {
         nodes: &mut Vec<Ast>,
         first: usize,
     ) -> Result<Ast, SwiftletError> {
-        let name = parser.rules[rule].origin.node_name();
+        let name = parser.labels().rules[rule].clone();
         // Copies the children as one block. `split_off(0)` would hand over the whole stack.
         let list = if first == 0 {
             let mut list = Vec::with_capacity(nodes.len());
@@ -291,6 +292,14 @@ pub(crate) struct LrParser {
     /// Whether generated code knows the numbers of the rules.
     is_generated: bool,
     lexer: Option<Lexer>,
+    labels: ThreadLocal<Labels>,
+}
+
+/// A thread's own copy of the names that go into trees. Threads that count references to the same
+/// names slow each other down.
+struct Labels {
+    rules: Vec<NodeName>,
+    terminals: Vec<Arc<Symbol>>,
 }
 
 /// What reducing by a rule does, without having to look at the rule itself.
@@ -402,7 +411,25 @@ impl LrParser {
             may_have_newlines,
             is_generated: false,
             lexer: None,
+            labels: ThreadLocal::new(),
         }
+    }
+
+    #[inline]
+    fn labels(&self) -> &Labels {
+        self.labels.get_or(|| Labels {
+            rules: self
+                .rules
+                .iter()
+                .map(|rule| NodeName::from(&*rule.origin.node_name()))
+                .collect(),
+            terminals: self
+                .table
+                .terminals()
+                .iter()
+                .map(|symbol| Arc::new(Symbol::clone(symbol)))
+                .collect(),
+        })
     }
 
     /// Marks a parser whose numbers of rules and terminals are known to generated code.
@@ -790,7 +817,7 @@ impl LrParser {
             probe.start,
             probe.next_start,
             probe.line,
-            self.table.symbol(*terminal),
+            &self.labels().terminals[*terminal],
             self.is_hidden[*terminal],
         )
     }
