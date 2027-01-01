@@ -46,7 +46,8 @@ impl<'t> Lexeme<'t> {
 /// Builds values while [`Parser::parse_with`](crate::Parser::parse_with) parses.
 ///
 /// The methods are called for the nodes that the tree of [`Parser::parse`](crate::Parser::parse)
-/// would have, children first and from left to right.
+/// would have, children first and from left to right. Only a string that stays in the tree because of
+/// a `!rule` may come later: then `token` is called right before the rule that the string is in.
 ///
 /// If a text can be split into tokens in several ways, the parser may give up on a way after it
 /// has called some methods, and start again. Their values are dropped, but not what they changed

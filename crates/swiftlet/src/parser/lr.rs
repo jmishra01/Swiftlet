@@ -11,7 +11,7 @@ use crate::parser::lr_table::{Cell, Expected, LrTable};
 use crate::{
     ParserConfig,
     ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name, without_alias_suffix},
-    grammar::{Algorithm, Rule, RuleMeta},
+    grammar::{Algorithm, Rule, RuleMeta, kept_terminals},
     lexer::{Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
@@ -289,6 +289,8 @@ pub(crate) struct LrParser {
     table: LrTable,
     /// Whether tokens are left out of the tree, for each terminal of the table.
     is_hidden: Vec<bool>,
+    /// Whether some rules keep hidden tokens, for each terminal of the table.
+    is_undecided: Vec<bool>,
     /// The name that the tree node of each rule ends up with.
     names: Vec<NodeName>,
     shapes: Vec<Shape>,
@@ -369,15 +371,21 @@ impl LrParser {
         table: LrTable,
     ) -> Self {
         let lexer = parser_frontend.get_lexer();
+        let is_dropped = |symbol: &Arc<Symbol>| {
+            lexer
+                .get_terminal_def(symbol)
+                .is_some_and(|def| parser_conf.drops(def))
+        };
         let is_hidden = table
             .terminals()
             .iter()
-            .map(|symbol| {
-                is_hidden_name(symbol.as_str())
-                    || lexer
-                        .get_terminal_def(symbol)
-                        .is_some_and(|def| parser_conf.drops(def))
-            })
+            .map(|symbol| is_hidden_name(symbol.as_str()) || is_dropped(symbol))
+            .collect();
+        let kept = kept_terminals(rules.iter());
+        let is_undecided = table
+            .terminals()
+            .iter()
+            .map(|symbol| kept.contains(symbol) && is_dropped(symbol))
             .collect();
 
         let names = rules
@@ -408,6 +416,7 @@ impl LrParser {
             rules,
             table,
             is_hidden,
+            is_undecided,
             names,
             may_have_newlines,
             is_generated: false,
@@ -877,6 +886,42 @@ here would reject valid texts."
         Ok(())
     }
 
+    /// Settles which undecided tokens stay in the tree before rule `pos` is reduced, adds them to
+    /// `nodes` and returns how many there are. A helper rule leaves that to the rule that uses it.
+    fn settle<B: Builder>(
+        &self,
+        pos: usize,
+        height: usize,
+        undecided: &mut Vec<Undecided>,
+        tokenizer: &Tokenizer,
+        nodes: &mut Vec<B::Node>,
+        builder: &mut B,
+    ) -> Result<usize, B::Error> {
+        let meta = &self.rules[pos].rule_option;
+        let below = height - self.shapes[pos].len as usize;
+        if meta.is_helper() {
+            // From now on, they are part of the helper's own symbol.
+            let moved = undecided
+                .iter_mut()
+                .rev()
+                .take_while(|token| token.place > below);
+            moved.for_each(|token| token.place = below);
+            return Ok(0);
+        }
+        let first = undecided.partition_point(|token| token.place < below);
+        let mut tokens = Vec::new();
+        for token in undecided.drain(first..) {
+            let symbol = self.table.symbol(token.lookahead.terminal);
+            if meta.kept_strings().keeps(symbol) {
+                let node = builder.token(self, tokenizer, &token.lookahead)?;
+                tokens.push((token.next_node, node));
+            }
+        }
+        let added = tokens.len();
+        insert_tokens(nodes, tokens);
+        Ok(added)
+    }
+
     /// Scans for the next token in `state` by probing all terminals expected there,
     /// returning the highest-priority match. When nothing matches, returns the `$END` sentinel if
     /// the input is used up, and otherwise a sentinel that has no action and so fails the parse.
@@ -1025,7 +1070,7 @@ here would reject valid texts."
         self.sentinel(terminal)
     }
 
-    /// Creates the token that `lookahead` stands for.
+    /// Creates the token that `lookahead` stands for. It is part of the tree.
     fn token(&self, tokenizer: &Tokenizer, lookahead: &Lookahead, labels: &Labels) -> Token {
         let Lookahead { terminal, probe } = lookahead;
         tokenizer.build_token(
@@ -1033,7 +1078,7 @@ here would reject valid texts."
             probe.next_start,
             probe.line,
             &labels.terminals[*terminal],
-            self.is_hidden[*terminal],
+            false,
         )
     }
 
@@ -1082,6 +1127,30 @@ struct StackEntry {
     state: usize,
     /// Index of the symbol's first node. Its nodes end where those of the next symbol start.
     first_node: usize,
+}
+
+/// A string that only some rules keep in the tree, before it is known which rule it belongs to.
+struct Undecided {
+    lookahead: Lookahead,
+    /// Index of the stack entry of its symbol.
+    place: usize,
+    /// Index of the node that comes after it.
+    next_node: usize,
+}
+
+/// Adds the nodes of `tokens` to `nodes`, each in its place.
+fn insert_tokens<N>(nodes: &mut Vec<N>, tokens: Vec<(usize, N)>) {
+    let Some(&(first, _)) = tokens.first() else {
+        return;
+    };
+    let mut rest = nodes.split_off(first).into_iter();
+    let mut taken = first;
+    for (next, token) in tokens {
+        nodes.extend(rest.by_ref().take(next - taken));
+        taken = next;
+        nodes.push(token);
+    }
+    nodes.extend(rest);
 }
 
 /// The next token, with the number of its terminal in the table. It only becomes a [`Token`] if
@@ -1466,6 +1535,21 @@ impl LrParser {
         &self,
         tokenizer: &mut Tokenizer,
         builder: &mut B,
+        next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
+    ) -> Result<B::Node, B::Error> {
+        if self.is_undecided.contains(&true) {
+            self.run_loop::<true, B>(tokenizer, builder, next_token)
+        } else {
+            self.run_loop::<false, B>(tokenizer, builder, next_token)
+        }
+    }
+
+    /// Does the work of `run`. `MARKED` is whether some tokens are undecided, so that grammars
+    /// without a `!rule` do not pay for it.
+    fn run_loop<const MARKED: bool, B: Builder>(
+        &self,
+        tokenizer: &mut Tokenizer,
+        builder: &mut B,
         mut next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
     ) -> Result<B::Node, B::Error> {
         let mut stack = vec![StackEntry {
@@ -1473,6 +1557,7 @@ impl LrParser {
             first_node: 0,
         }];
         let mut nodes = Vec::new();
+        let mut undecided = Vec::new();
         let memory = Memory::new(self.parser_conf.max_memory);
         let mut lookahead = next_token(tokenizer, 0);
         let mut reductions = 0;
@@ -1510,6 +1595,12 @@ impl LrParser {
                             B::discard(nodes);
                             return Err(error);
                         }
+                    } else if MARKED && self.is_undecided[lookahead.terminal] {
+                        undecided.push(Undecided {
+                            lookahead,
+                            place: stack.len() - 1,
+                            next_node: nodes.len(),
+                        });
                     }
                     reductions = 0;
                     max_reductions = MAX_REDUCTIONS + stack.len() * self.rules.len();
@@ -1518,6 +1609,16 @@ impl LrParser {
                 Cell::Reduce(rule) => {
                     reductions += 1;
                     let rule = rule as usize;
+                    if MARKED && !undecided.is_empty() {
+                        let height = stack.len();
+                        let counted = self
+                            .settle(rule, height, &mut undecided, tokenizer, &mut nodes, builder)
+                            .and_then(|added| Ok(memory.add(added * B::TOKEN_BYTES)?));
+                        if let Err(error) = counted {
+                            B::discard(nodes);
+                            return Err(error);
+                        }
+                    }
                     let reduced =
                         self.reduce_action(rule, &mut stack, &mut nodes, &memory, builder);
                     if let Err(error) = reduced {

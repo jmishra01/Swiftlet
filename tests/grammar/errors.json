@@ -49,6 +49,16 @@
     "grammar_error": "Syntax error at line 1, column 9"
   },
   {
+    "name": "a rule without a definition",
+    "grammar": "start:",
+    "grammar_error": "Syntax error at line 1, column 7"
+  },
+  {
+    "name": "a rule that keeps its strings is marked where it is defined",
+    "grammar": ["start: !x", "x: \"a\""],
+    "grammar_error": "'!x' cannot be used here"
+  },
+  {
     "name": "a rule that is not defined",
     "grammar": "start: x",
     "grammar_error": "'x'"

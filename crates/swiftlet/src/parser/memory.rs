@@ -2,6 +2,7 @@
 
 use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};
+use crate::grammar::KeptStrings;
 use std::cell::Cell;
 use std::mem::{size_of, take};
 use std::rc::Rc;
@@ -50,6 +51,17 @@ impl Memory {
         self.used.set(self.used.get().saturating_add(bytes));
         Ok(())
     }
+}
+
+/// Removes the hidden tokens that `kept` does not keep, and shows the others.
+pub(crate) fn settle(nodes: &mut Vec<Ast>, kept: &KeptStrings) {
+    nodes.retain_mut(|node| match node {
+        Ast::Token(token) if token.terminal_is_hidden => {
+            token.terminal_is_hidden = !kept.keeps(&token.terminal);
+            !token.terminal_is_hidden
+        }
+        _ => true,
+    });
 }
 
 /// Node sequences that count as used memory for as long as they exist.
@@ -131,6 +143,19 @@ impl<'m> Sequences<'m> {
             }
         }
         Ok(())
+    }
+
+    /// Settles which of the hidden tokens stay, now that the rule they belong to is known.
+    pub(crate) fn settle(&mut self, kept: &KeptStrings) {
+        let mut dropped = 0;
+        for seq in &mut self.list {
+            let before = seq.len();
+            settle(seq, kept);
+            dropped += LEAF * (before - seq.len());
+        }
+        self.bytes -= dropped;
+        let used = &self.memory.used;
+        used.set(used.get().saturating_sub(dropped));
     }
 
     /// Adds the sequences of `other` to these.

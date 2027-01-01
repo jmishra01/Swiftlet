@@ -111,6 +111,9 @@ Since 0.7.0, `Swiftlet(grammar, keep_all_tokens=False)` leaves strings out as La
 One difference remains: if the grammar also defines a keyword under its own name, such as `IF: "if"`, then `"if"` in a
 rule stays in the tree. Lark leaves it out.
 
+Since 0.12.0, `!rule` keeps the strings of one rule, as in Lark. The exception is a terminal whose name starts with `_`:
+Swiftlet always leaves it out, and Lark keeps it in such a rule.
+
 In older versions, or to leave out only some tokens, define a terminal whose name starts with `_` and use that instead
 of the string:
 
@@ -154,13 +157,14 @@ called `STRING`, and the others have to be defined in your grammar.
 
 | Lark | Swiftlet |
 |---|---|
-| `x: \| B` (an empty alternative) | `x: B?` |
-| `!rule: "a"` | `rule: "a"`, which keeps the token by default. With `keep_all_tokens=False`, give the string a name: `rule: A` and `A: "a"` |
-| `# comment` | `// comment` |
+| `x:` (a rule that is empty) | `x: \|` |
 | `/(?<=a)b/` (looks behind the token) | not supported, change the grammar |
 
 These work as in Lark: `|`, `*`, `+`, `?`, `(...)`, `->`, `?rule`, `_rule`, `"a".."z"`, `"text"i`, the flags `imsux`,
 priorities such as `NAME.2` and `%ignore`.
+
+Since 0.12.0, `# comment`, empty alternatives such as `x: | B` and `!rule` work as well. In older versions, write
+`// comment` and `x: B?`, and give a string that `!rule` should keep a name: `rule: A` and `A: "a"`.
 
 Since 0.10.1, counts such as `A~3` and `A~1..3` and templates such as `_sep{item, ","}` work as well. In older versions, write
 them out.

@@ -2,7 +2,7 @@
 
 const GRAMMAR_TOKEN = new RegExp(
 	[
-		/(?<comment>\/\/[^\n]*)/,
+		/(?<comment>(?:\/\/|#)[^\n]*)/,
 		/(?<string>"(?:[^"\\\n]|\\.)*"i?)/,
 		/(?<regex>\/(?:[^/\\\n]|\\.)+\/[imsux]*)/,
 		/(?<directive>%[a-z]+)/,
@@ -63,6 +63,6 @@ export function errorRange(text, offset) {
  * @param {string} grammar
  */
 export function ruleNames(grammar) {
-	const names = [...grammar.matchAll(/^[ \t]*\??([a-z_][a-z0-9_]*)(?:\.-?\d+)?[ \t]*:/gm)];
+	const names = [...grammar.matchAll(/^[ \t]*[?!]{0,2}([a-z_][a-z0-9_]*)(?:\.-?\d+)?[ \t]*:/gm)];
 	return [...new Set(names.map((match) => match[1]))];
 }

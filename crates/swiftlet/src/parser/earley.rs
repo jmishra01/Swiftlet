@@ -1,7 +1,7 @@
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged, run_on_tree};
 use crate::ast::{Ast, drop_all, without_alias_suffix};
 use crate::error::{Details, LexerError, ParseError, SwiftletError};
-use crate::grammar::{Rule, RuleMeta};
+use crate::grammar::{KeptStrings, Rule, RuleMeta, kept_terminals};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
 use crate::parser::earley_chart::{Backpointer, Chart, Choice, DottedRules, Item, Step, to_id};
@@ -13,7 +13,7 @@ use crate::parser::memory::{self, Memory, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Ambiguity, ParserConfig, non_terms};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
 use std::collections::hash_map::Entry;
 use std::rc::Rc;
@@ -54,8 +54,8 @@ enum BuildTask {
     Item(u32),
     /// Add a token of the chart.
     Token(u32),
-    /// Start the children of a rule.
-    Open,
+    /// Start the children of the rule of this completed item.
+    Open(u32),
     /// Turn the nodes added since the matching `Open` into what the rule of this completed item
     /// contributes.
     Close(u32),
@@ -276,6 +276,9 @@ pub struct EarleyParser {
     /// Whether the grammar has rule priorities, `%left` or `%right`. Choosing by them needs every
     /// derivation, so grammars without them skip that work.
     has_preferences: bool,
+    /// Terminals whose tokens only stay in the tree below some rules. Empty if no rule has a `!`
+    /// or if all tokens stay anyway.
+    kept_terminals: FxHashSet<Arc<Symbol>>,
     /// Finds the tree that `%left` and `%right` prefer in linear time, for most texts. It is only
     /// a shortcut: building every derivation to choose one takes cubic time.
     shortcut: Option<Shortcut>,
@@ -317,11 +320,17 @@ impl EarleyParser {
                 tables,
             }
         });
+        let mut kept_terminals = kept_terminals(grammar.rules.values().flatten());
+        kept_terminals.retain(|terminal| {
+            let def = parser_frontend.get_lexer().get_terminal_def(terminal);
+            def.is_some_and(|def| parser_config.drops(def))
+        });
         Self {
             parser_frontend,
             parser_config,
             rules,
             has_preferences,
+            kept_terminals,
             shortcut,
             tables: OnceLock::new(),
             parsed: AtomicUsize::new(0),
@@ -398,8 +407,8 @@ impl EarleyParser {
         memory.add(chart.bytes())?;
         let mut tasks = vec![BuildTask::Item(item)];
         let mut nodes: Vec<O::Node> = Vec::new();
-        // Where the children of the open rules start in `nodes`.
-        let mut open: Vec<usize> = Vec::new();
+        // Where the children of the open rules start in `nodes`, and the strings they keep.
+        let mut open: Vec<(usize, &KeptStrings)> = Vec::new();
 
         while let Some(task) = tasks.pop() {
             // A token or a rule that gets a node, and how much memory that takes.
@@ -415,7 +424,7 @@ impl EarleyParser {
                         Backpointer::Complete { parent, completer } => {
                             tasks.push(BuildTask::Close(completer));
                             tasks.push(BuildTask::Item(completer));
-                            tasks.push(BuildTask::Open);
+                            tasks.push(BuildTask::Open(completer));
                             tasks.push(BuildTask::Item(parent));
                         }
                         Backpointer::Leo { entry, completer } => {
@@ -429,9 +438,11 @@ impl EarleyParser {
                             }
                             tasks[start..].reverse();
                             tasks.push(BuildTask::Item(completer));
+                            let mut below = completer;
                             for item in chart.leo_chain(entry) {
-                                tasks.push(BuildTask::Open);
+                                tasks.push(BuildTask::Open(below));
                                 tasks.push(BuildTask::Item(item));
+                                below = item;
                             }
                         }
                     }
@@ -439,17 +450,31 @@ impl EarleyParser {
                 }
                 BuildTask::Token(token) => {
                     let token = &chart.tokens[token];
-                    if token.terminal_is_hidden {
+                    if !token.terminal_is_hidden {
+                        (output.token(token), O::TOKEN_BYTES)
+                    } else if open
+                        .last()
+                        .is_some_and(|(_, kept)| kept.keeps(&token.terminal))
+                    {
+                        let mut token = token.clone();
+                        token.terminal_is_hidden = false;
+                        (output.token(&token), O::TOKEN_BYTES)
+                    } else {
                         continue;
                     }
-                    (output.token(token), O::TOKEN_BYTES)
                 }
-                BuildTask::Open => {
-                    open.push(nodes.len());
+                BuildTask::Open(completer) => {
+                    let meta = &chart.rule(completer).rule_option;
+                    // A helper is part of the rule that uses it.
+                    let kept = match open.last() {
+                        Some((_, outer)) if meta.is_helper() => outer,
+                        _ => meta.kept_strings(),
+                    };
+                    open.push((nodes.len(), kept));
                     continue;
                 }
                 BuildTask::Close(completer) => {
-                    let first = open.pop().unwrap_or_default();
+                    let first = open.pop().map_or(0, |(first, _)| first);
                     let rule = chart.rule(completer);
                     let children = &nodes[first..];
                     if Self::is_plain(rule, children.len())
@@ -479,7 +504,7 @@ impl EarleyParser {
     }
 
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
-    fn expand(chart: &Chart, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask>) {
+    fn expand(&self, chart: &Chart, backpointer: &Backpointer, tasks: &mut Vec<BuildAllTask>) {
         match backpointer {
             // Leo items only exist if no item has several derivations, and this is about just one.
             Backpointer::Init | Backpointer::Leo { .. } | Backpointer::Several(_) => {
@@ -487,8 +512,7 @@ impl EarleyParser {
             }
             Backpointer::Scan { parent, token } => {
                 let token = &chart.tokens[*token];
-                // Precomputed flag avoids two starts_with calls per token.
-                if !token.terminal_is_hidden {
+                if self.may_stay(token) {
                     tasks.push(BuildAllTask::Token(token.clone()));
                 }
                 tasks.push(BuildAllTask::Item(*parent));
@@ -499,6 +523,13 @@ impl EarleyParser {
                 tasks.push(BuildAllTask::Item(*parent));
             }
         }
+    }
+
+    /// Returns whether `token` is part of the tree, or can be: that depends on the rule it ends up
+    /// in, which is not known yet if it was found by a helper rule.
+    fn may_stay(&self, token: &Token) -> bool {
+        // Precomputed flag avoids two starts_with calls per token.
+        !token.terminal_is_hidden || self.kept_terminals.contains(&token.terminal)
     }
 
     /// Returns whether a completed `rule` contributes just its `children` instead of a node,
@@ -704,7 +735,7 @@ impl EarleyParser {
                     derivations.extend(chart.derivations(key));
                     for backpointer in derivations.drain(..).rev() {
                         tasks.push(BuildAllTask::Merge);
-                        Self::expand(chart, backpointer, &mut tasks);
+                        self.expand(chart, backpointer, &mut tasks);
                     }
                 }
                 BuildAllTask::Completer(key) => {
@@ -761,6 +792,9 @@ impl EarleyParser {
                     let rule = chart.rule(completer);
                     let mut tails = Sequences::owned(values.pop().unwrap_or_else(none))?;
                     let heads = values.pop().unwrap_or_else(none);
+                    if !self.kept_terminals.is_empty() && !rule.rule_option.is_helper() {
+                        tails.settle(rule.rule_option.kept_strings());
+                    }
                     tails.wrap(chart.name(completer), |seq| Self::is_inlined(rule, seq))?;
                     values.push(Rc::new(Sequences::join(heads, tails)?));
                 }
@@ -768,7 +802,7 @@ impl EarleyParser {
         }
         let all = Sequences::owned(values.pop().unwrap_or_else(none))?.into_list();
         #[cfg(test)]
-        if let Some(expected) = Self::build_all_plainly(chart, item, &mut Vec::new(), &mut 5000) {
+        if let Some(expected) = self.build_all_plainly(chart, item, &mut Vec::new(), &mut 5000) {
             assert_eq!(all, expected);
         }
         Ok(all)
@@ -778,6 +812,7 @@ impl EarleyParser {
     /// takes more than `left` steps.
     #[cfg(test)]
     fn build_all_plainly(
+        &self,
         chart: &Chart,
         item: u32,
         path: &mut Vec<u32>,
@@ -791,11 +826,11 @@ impl EarleyParser {
         for backpointer in chart.derivations(item) {
             let [parent, completer] = Self::parts(backpointer);
             let mut heads = match parent {
-                Some(parent) => Self::build_all_plainly(chart, parent, path, left)?,
+                Some(parent) => self.build_all_plainly(chart, parent, path, left)?,
                 None => vec![Vec::new()],
             };
             if let Backpointer::Scan { token, .. } = backpointer
-                && !chart.tokens[*token].terminal_is_hidden
+                && self.may_stay(&chart.tokens[*token])
             {
                 let token = &chart.tokens[*token];
                 heads
@@ -805,8 +840,11 @@ impl EarleyParser {
             let mut tails = vec![Vec::new()];
             if let Some(completer) = completer {
                 let rule = chart.rule(completer);
-                tails = Self::build_all_plainly(chart, completer, path, left)?;
+                tails = self.build_all_plainly(chart, completer, path, left)?;
                 for tail in &mut tails {
+                    if !rule.rule_option.is_helper() {
+                        memory::settle(tail, rule.rule_option.kept_strings());
+                    }
                     if !Self::is_inlined(rule, tail) {
                         *tail = vec![Ast::Tree(
                             chart.name(completer).clone(),
@@ -2515,7 +2553,10 @@ mod tests {
                 limited += u32::from(result.contains("more memory"));
             }
         }
-        assert!(ambiguous > 300 && limited < 300, "{ambiguous} {limited}");
+        assert!(
+            ambiguous > 300 && limited * 2 < ambiguous,
+            "{ambiguous} {limited}"
+        );
     }
 
     #[test]

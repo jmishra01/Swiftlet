@@ -108,3 +108,13 @@ test('the grammar reference lists every common terminal', () => {
 	const defined = [...read('crates/swiftlet/src/common.rs').matchAll(/terminal_def!\(\s*"([A-Z_]+)"/g)];
 	assert.deepEqual(listed.toSorted(), [...new Set(defined.map(([, name]) => name))].toSorted());
 });
+
+test('comments with # and marked rules are recognised', () => {
+	const grammar = 'start: "#" x # one "two"\n!x: /#/ // three\n!?y: "a"\n';
+	const comments = highlightGrammar(grammar).filter((segment) => segment.type === 'comment');
+	assert.deepEqual(
+		comments.map((segment) => segment.text),
+		['# one "two"', '// three']
+	);
+	assert.deepEqual(ruleNames(grammar), ['start', 'x', 'y']);
+});

@@ -70,6 +70,33 @@ Rules form the **hierarchical structure of the parse tree**.
 
 Example: [gr_rule.rs](crates/swiftlet/examples/gr_rule.rs)
 
+## Marks before the name
+
+These change what a rule leaves in the tree:
+
+| Definition | Effect |
+|---|---|
+| `_rule: ...` | The rule gets no node. Its children go to the parent. The `_` is part of the name |
+| `?rule: ...` | The same, but only if it has exactly one child |
+| `!rule: ...` | Strings in this rule stay in the tree, even if `keep_all_tokens` is false |
+
+`!` can be combined with the others, as in `!?rule` and `!_rule`. It is only written in the definition,
+not where the rule is used. It needs 0.12.0.
+
+With `keep_all_tokens` set to false, this tells the ranges apart and leaves out all other strings:
+
+    start: "[" value ("," value)* "]"
+    ?value: INT | range
+    !range: INT "-" INT | "-" INT | INT "-"
+    %import INT
+
+- `!` applies to groups and aliases in the rule, and to strings that it passes to a template. It does not
+  apply to other rules that the rule uses.
+- Terminals whose name starts with `_` are left out in any case.
+- By default, all strings are kept, and `!` changes nothing.
+
+Example: [gr_rule_marks.rs](crates/swiftlet/examples/gr_rule_marks.rs)
+
 ------------------------------------------------------------------------
 
 # 3. Terminals
@@ -116,7 +143,8 @@ supported. Add `i` after the closing quote to ignore case: `"select"i`.
 A range such as `"a".."z"` matches one character between the two endpoints.
 
 Strings in a rule are part of the tree. To leave them out, set `keep_all_tokens` to false in the
-parser configuration. Named terminals and regexes stay. So does `"if"` if the grammar defines
+parser configuration. Only [rules marked with `!`](#marks-before-the-name) then keep theirs. Named
+terminals and regexes stay. So does `"if"` if the grammar defines
 `IF: "if"`, because both are the same terminal.
 
 Example: [gr_string_literals.rs](crates/swiftlet/examples/gr_string_literals.rs)
@@ -150,6 +178,16 @@ Example:
         | term
 
 This means that `expr` can match any of the listed alternatives.
+
+An alternative can be empty, which matches no text. These three rules are the same, and the last one shows
+the intent best:
+
+    sign: | "-"
+    sign: "-" |
+    sign: "-"?
+
+An empty alternative can have a name, as in `value: INT | -> missing`. Note that a `|` before the first
+alternative makes the rule optional, also if it is on a line of its own. This needs 0.12.0.
 
 
 Example: [gr_alternatives.rs](crates/swiftlet/examples/gr_alternatives.rs)
@@ -476,11 +514,15 @@ Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
 
 ## Comments
 
-Text from `//` to the end of the line is a comment. A `\` at the end of a line continues
+Text from `//` or `#` to the end of the line is a comment; `#` needs 0.12.0. A `\` at the end of a line continues
 the definition on the next one.
 
     // Greeting grammar
     start: "hello" NAME  // the name is required
+    NAME: /[a-z]+/       # lowercase only
+
+In Rust, `"#` ends a string that starts with `r#"`. If your grammar has a `#` right after a quote, write
+`r##"..."##`.
 
 ------------------------------------------------------------------------
 

@@ -1,6 +1,6 @@
 use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{GrammarError, SwiftletError};
-use crate::grammar::{Associativity, Precedence, Rule, RuleMeta};
+use crate::grammar::{Associativity, KeptStrings, Precedence, Rule, RuleMeta};
 use crate::lexer::{RegexFlag, Symbol, TerminalDef};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -26,6 +26,12 @@ type Alternative = Vec<Arc<Symbol>>;
 
 fn grammar_error<T>(message: impl Into<String>) -> Result<T> {
     Err(GrammarError::Parse(message.into()).into())
+}
+
+fn misplaced_modifier<T>(name: &str) -> Result<T> {
+    grammar_error(format!(
+        "'{name}' cannot be used here. '!' only belongs before the name of a rule's definition."
+    ))
 }
 
 /// Returns the text of the first token below `ast`.
@@ -195,6 +201,12 @@ fn parameters(node: &Ast) -> Option<&[Ast]> {
         .map(children)
 }
 
+/// Splits the name in a rule's definition from the `?` and `!` before it.
+fn split_modifiers(written: &str) -> (&str, &str) {
+    let name = written.trim_start_matches(['?', '!']);
+    (&written[..written.len() - name.len()], name)
+}
+
 /// Returns the name as the grammar writes it, without the number that makes it unique.
 fn written_name(name: &str) -> &str {
     name.split(ALIAS_SEPARATOR).next().unwrap_or(name)
@@ -274,9 +286,9 @@ impl<'a> TerminalCompiler<'a> {
     }
 
     /// Joins the patterns of `nodes` as alternatives.
-    fn alternation(&mut self, nodes: &[Ast]) -> Result<String> {
+    fn alternation<'n>(&mut self, nodes: impl IntoIterator<Item = &'n Ast>) -> Result<String> {
         let patterns = nodes
-            .iter()
+            .into_iter()
             .map(|node| self.pattern(node))
             .collect::<Result<Vec<_>>>()?;
         Ok(match patterns.as_slice() {
@@ -314,7 +326,17 @@ impl<'a> TerminalCompiler<'a> {
                 Ok(pattern)
             }
             "range" => range_pattern(ast),
-            "or_expansion" => self.alternation(nodes),
+            "or_expansion" => {
+                // An empty alternative comes last, so that the others are tried first, as in `"a"?`.
+                let (empty, others): (Vec<&Ast>, Vec<&Ast>) = nodes
+                    .iter()
+                    .partition(|node| node.tree_name() == Some("empty"));
+                match (empty.as_slice(), others.as_slice()) {
+                    (_, []) => Ok(String::new()),
+                    ([], _) => self.alternation(others),
+                    _ => Ok(format!("(?:{})?", self.alternation(others)?)),
+                }
+            }
             "expansion" => nodes
                 .iter()
                 .map(|node| Ok(isolate(self.pattern(node)?)))
@@ -348,6 +370,7 @@ fn is_literal(definition: &Ast) -> bool {
         "maybe",
         "op_expansion",
         "repeat",
+        "empty",
     ]
     .iter()
     .all(|kind| definition.iter_trees(kind).next().is_none())
@@ -390,20 +413,22 @@ struct Template {
     parameters: Vec<String>,
     body: Ast,
     expand: bool,
+    keeps_strings: bool,
     priority: usize,
 }
 
 /// What each parameter of a template stands for. `None` is the empty literal `""`.
 type Arguments = HashMap<String, Option<Arc<Symbol>>>;
 
-/// A template's name and arguments.
-type TemplateUse = (String, Vec<Option<Arc<Symbol>>>);
+/// A template's name and arguments, and which of them stay in the tree as strings of a `!rule`.
+type TemplateUse = (String, Vec<Option<Arc<Symbol>>>, KeptStrings);
 
 /// A rule to be made from a template.
 struct Instance {
     symbol: Arc<Symbol>,
     template: String,
     arguments: Vec<Option<Arc<Symbol>>>,
+    kept_strings: KeptStrings,
 }
 
 /// Converts grammar-parser AST nodes into parser rules and anonymous terminal definitions.
@@ -432,6 +457,8 @@ pub struct RuleCompiler {
     pending: VecDeque<Instance>,
     /// Arguments of the template being compiled; empty outside templates.
     arguments: Arguments,
+    /// The strings that the rule being compiled keeps in the tree.
+    kept_strings: KeptStrings,
 }
 
 impl RuleCompiler {
@@ -455,6 +482,7 @@ impl RuleCompiler {
             instances: HashMap::new(),
             pending: VecDeque::new(),
             arguments: HashMap::new(),
+            kept_strings: KeptStrings::None,
         }
     }
 
@@ -549,7 +577,7 @@ impl RuleCompiler {
         self.declared.extend(
             rules
                 .iter()
-                .map(|rule| leaf_text(rule).trim_start_matches('?').to_string()),
+                .map(|rule| split_modifiers(leaf_text(rule)).1.to_string()),
         );
         self.rule_names.extend(self.declared.iter().cloned());
 
@@ -560,7 +588,7 @@ impl RuleCompiler {
             .into_iter()
             .try_for_each(|rule| self.template(rule))?;
         for rule in &plain {
-            let name = leaf_text(rule).trim_start_matches('?');
+            let (_, name) = split_modifiers(leaf_text(rule));
             if self.templates.contains_key(name) {
                 return grammar_error(format!("'{name}' is defined as a rule and as a template."));
             }
@@ -576,13 +604,14 @@ impl RuleCompiler {
 
     /// Records a template. It becomes rules when it is used.
     fn template(&mut self, node: &Ast) -> Result<()> {
-        let written = leaf_text(node);
-        let name = written.trim_start_matches('?');
+        let (modifiers, name) = split_modifiers(leaf_text(node));
         let mut names = Vec::new();
         for parameter in parameters(node).unwrap_or_default() {
             let parameter = leaf_text(parameter);
-            if parameter.starts_with('?') {
-                return grammar_error(format!("Parameter '{parameter}' cannot start with '?'."));
+            if let Some(modifier) = split_modifiers(parameter).0.chars().next() {
+                return grammar_error(format!(
+                    "Parameter '{parameter}' cannot start with '{modifier}'."
+                ));
             }
             if names.iter().any(|other| other == parameter) {
                 return grammar_error(format!(
@@ -594,7 +623,8 @@ impl RuleCompiler {
         let template = Template {
             parameters: names,
             body: children(node).last().unwrap_or(node).clone(),
-            expand: name != written,
+            expand: modifiers.contains('?'),
+            keeps_strings: modifiers.contains('!'),
             priority: rule_priority(node)?,
         };
         if self
@@ -630,7 +660,19 @@ impl RuleCompiler {
             arguments.push(alternatives.into_iter().flatten().next());
         }
 
-        let key = (name.to_string(), arguments);
+        let strings: Vec<_> = arguments
+            .iter()
+            .flatten()
+            .filter(|symbol| self.keeps(symbol))
+            .cloned()
+            .collect();
+        let kept_strings = if strings.is_empty() || template.keeps_strings {
+            KeptStrings::None
+        } else {
+            KeptStrings::Only(strings)
+        };
+
+        let key = (name.to_string(), arguments, kept_strings);
         if let Some(symbol) = self.instances.get(&key) {
             return Ok(vec![vec![symbol.clone()]]);
         }
@@ -648,8 +690,18 @@ Check that '{name}' does not use itself with ever larger arguments."
             symbol: symbol.clone(),
             template: key.0,
             arguments: key.1,
+            kept_strings: key.2,
         });
         Ok(vec![vec![symbol]])
+    }
+
+    /// Returns whether `symbol` is a string that the rule being compiled keeps in the tree.
+    fn keeps(&self, symbol: &Symbol) -> bool {
+        self.kept_strings.keeps(symbol)
+            && self
+                .terminals
+                .iter()
+                .any(|terminal| terminal.is_in_rule && *terminal.name == *symbol)
     }
 
     /// Compiles one template with its arguments.
@@ -661,10 +713,16 @@ Check that '{name}' does not use itself with ever larger arguments."
             .cloned()
             .zip(instance.arguments)
             .collect();
+        self.kept_strings = if template.keeps_strings {
+            KeptStrings::All
+        } else {
+            instance.kept_strings
+        };
         let alternatives = self.alternatives(&template.body)?;
         self.arguments.clear();
         let aliases = std::mem::take(&mut self.aliases);
-        let meta = RuleMeta::new(template.expand, template.priority, Some(aliases));
+        let meta = RuleMeta::new(template.expand, template.priority, Some(aliases))
+            .keep(std::mem::take(&mut self.kept_strings));
         self.insert_rules(instance.symbol.as_str(), alternatives, meta);
         Ok(())
     }
@@ -682,15 +740,18 @@ Check that '{name}' does not use itself with ever larger arguments."
 
     /// Compiles one rule declaration. Repeated declarations add alternatives.
     fn rule(&mut self, node: &Ast) -> Result<()> {
-        let name = leaf_text(node);
+        let (modifiers, name) = split_modifiers(leaf_text(node));
         let body = children(node).last().unwrap_or(node);
         let priority = rule_priority(node)?;
 
+        if modifiers.contains('!') {
+            self.kept_strings = KeptStrings::All;
+        }
         let alternatives = self.alternatives(body)?;
         let aliases = std::mem::take(&mut self.aliases);
-        let clean_name = name.trim_start_matches('?');
-        let meta = RuleMeta::new(clean_name != name, priority, Some(aliases));
-        self.insert_rules(clean_name, alternatives, meta);
+        let meta = RuleMeta::new(modifiers.contains('?'), priority, Some(aliases))
+            .keep(std::mem::take(&mut self.kept_strings));
+        self.insert_rules(name, alternatives, meta);
         Ok(())
     }
 
@@ -749,6 +810,9 @@ Check that '{name}' does not use itself with ever larger arguments."
             ))]]),
             "non_terminal" => {
                 let name = leaf_text(ast);
+                if name.contains('!') {
+                    return misplaced_modifier(name);
+                }
                 if let Some(argument) = self.arguments.get(name) {
                     return Ok(vec![argument.iter().cloned().collect()]);
                 }
@@ -764,6 +828,7 @@ Check that '{name}' does not use itself with ever larger arguments."
                 Ok(vec![self.anonymous_terminal(ast)?.into_iter().collect()])
             }
             "expansion" => self.sequence(nodes),
+            "empty" => Ok(vec![vec![]]),
             "or_expansion" => self.choice(nodes),
             "maybe" => {
                 let mut alternatives = self.union(nodes)?;
@@ -910,6 +975,9 @@ Check that '{name}' does not use itself with ever larger arguments."
             return grammar_error("an alias needs an expression and a name");
         };
         let alias = leaf_text(alias);
+        if alias.contains('!') {
+            return misplaced_modifier(alias);
+        }
         let alternatives = self.sequence(body)?;
 
         // The same alias may be used many times, or match a rule's name, so the rule behind
@@ -923,7 +991,7 @@ Check that '{name}' does not use itself with ever larger arguments."
         Ok(vec![vec![self.insert_rules(
             &name,
             alternatives,
-            RuleMeta::alias(),
+            RuleMeta::alias().keep(self.kept_strings.clone()),
         )]])
     }
 

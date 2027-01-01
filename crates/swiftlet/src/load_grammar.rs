@@ -26,7 +26,8 @@ const WORD_END: &str = "(?![_a-zA-Z0-9])";
 
 /// Returns terminal definitions used by the grammar-language parser.
 pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
-    let rule = format!(r"(_|\?)?[a-z][_a-z0-9]*{WORD_END}");
+    // `?` and `!` come before the name in a definition. `?_rule` would have no meaning.
+    let rule = format!(r"(\?!?|!\?|!?_?)[a-z][_a-z0-9]*{WORD_END}");
     let terminal = format!("_?[A-Z][_A-Z0-9]*{WORD_END}");
     // An `i` that starts a longer word is not the flag, so `"a"if` is `"a" if`.
     let string = format!(r#""(\\\\|\\"|\\|[^"\n])*?"(i{WORD_END})?"#);
@@ -43,11 +44,16 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
         // Line breaks absorb the comments and blank lines around them.
         terminal_def!(
             "_NL_OR",
-            r"((//[^\n]*)?\r?\n\s*)+\|",
+            r"(((//|#)[^\n]*)?\r?\n\s*)+\|",
             RegexFlag::default(),
             19
         ),
-        terminal_def!("_NL", r"((//[^\n]*)?\r?\n\s*)+", RegexFlag::default(), 18),
+        terminal_def!(
+            "_NL",
+            r"(((//|#)[^\n]*)?\r?\n\s*)+",
+            RegexFlag::default(),
+            18
+        ),
         terminal_def!("WS", r"[ \t]+", RegexFlag::default(), 17),
         terminal_def!("BACKSLASH", r"\\[ \t]*\r?\n", RegexFlag::default(), 16),
         terminal_def!("_TO", "->", 15),
@@ -117,12 +123,26 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             "_or_expansion",
             vec![
                 "expansion",
-                "_or_expansion _OR expansion",
-                "_or_expansion _NL_OR expansion",
+                "_alternatives _OR alternative",
+                "_alternatives _NL_OR alternative",
             ],
         ),
+        // Only next to a `|` can an alternative be empty, so `x:` is still an error.
+        (
+            "_alternatives",
+            vec![
+                "alternative",
+                "_alternatives _OR alternative",
+                "_alternatives _NL_OR alternative",
+            ],
+        ),
+        ("?alternative", vec!["expansion", "empty"]),
+        ("empty", vec![""]),
         ("?expansion", vec!["alias", "_expansion"]),
-        ("alias", vec!["_expansion _TO non_terminal"]),
+        (
+            "alias",
+            vec!["_expansion _TO non_terminal", "_TO non_terminal"],
+        ),
         ("_expansion", vec!["_expansion _expr", "_expr"]),
         ("_expr", vec!["atom", "op_expansion", "repeat"]),
         ("op_expansion", vec!["atom OP"]),
@@ -567,11 +587,11 @@ mod tests {
 
     #[test]
     fn syntax_errors_name_what_was_expected() {
-        let error = load_grammar("start:\n  | \"a\"").err().unwrap();
+        let error = load_grammar("start:\n  \"a\"").err().unwrap();
         assert_eq!(
             error.to_string(),
             "Failed to parse grammar: Syntax error at line 1, column 7. \
-Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\nstart:\n      ^"
+Expected a rule name, a terminal name, a string, a regex, \"|\", \"->\", \"(\" or \"[\".\nstart:\n      ^"
         );
     }
 
@@ -583,7 +603,7 @@ Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\nstart
                 load_grammar(grammar).err().unwrap().to_string(),
                 format!(
                     "Failed to parse grammar: Syntax error at line 1, column 8. \
-Expected a rule name, a terminal name, a string, a regex, \"(\" or \"[\".\n{grammar}\n       ^"
+Expected a rule name, a terminal name, a string, a regex, \"|\", \"->\", \"(\" or \"[\".\n{grammar}\n       ^"
                 )
             );
         }

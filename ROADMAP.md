@@ -8,7 +8,7 @@ All items planned here are done. The next ones will come from the lists below.
 
 ## Medium term
 
-- **Lark feature gaps.** Add the small Lark features that many projects use: more built-in terminals such as `NUMBER`, Python errors with the line and column, `v_args` and `Discard` for transformers, and `#` comments. [Issue 130](https://github.com/jmishra01/Swiftlet/issues/130) has the full list.
+- **Lark feature gaps.** The small Lark features that many projects use are done: more built-in terminals such as `NUMBER`, Python errors with the line and column, `v_args` and `Discard` for transformers, `#` comments, empty alternatives and `!rule`. Larger ones, such as positions of trees, are not decided. [Issue 130](https://github.com/jmishra01/Swiftlet/issues/130) has the full list.
 - **Compile-time checks beyond CLR and LALR.** Extend the `grammar!` macro's checks and generated code to more cases where this is possible.
 
 ## Longer term
