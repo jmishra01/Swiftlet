@@ -5,6 +5,9 @@
 ### Changed
 - Threads that share a parser no longer slow each other down. On a SQL grammar, six threads with one LALR parser parse about twice as many texts per second. With Earley, this helps most for ambiguous grammars: with `Ambiguity::Explicit`, four threads that shared a parser were slower than one. Each thread now has its own regexes and names, which takes a little more memory.
 
+### Performance
+- Python: parsing a text takes about 2% to 6% less time than in 0.8.0. In 0.9.0, it took longer than in 0.8.0. This was measured with arithmetic, JSON and SQL grammars. ([#118](https://github.com/jmishra01/Swiftlet/pull/118), [#119](https://github.com/jmishra01/Swiftlet/pull/119))
+
 ### Fixed
 - Python: calling a `Transformer` on a tree no longer changes the tree. Before, a tree whose rule had no method got the transformed values as its children, and transforming it again silently dropped those that were not a `Tree` or `Token`, such as a list returned by a method. Such a rule now gives a new `Tree`, and a child that is neither a `Tree` nor a `Token` is kept. If you read the results from the tree you passed in, use the returned value instead.
 
