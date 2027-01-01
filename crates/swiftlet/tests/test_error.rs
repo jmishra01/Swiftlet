@@ -377,6 +377,11 @@ fn hints_settle_conflicts_between_several_rules() {
             "start: x | y\nx.2: \"a\"\ny.2: \"a\"",
             "give the rule to prefer a priority, such as `x.3: …`. Earley",
         ),
+        // An alias has the priority of its rule.
+        (
+            "start: x | y\nx: \"a\" -> p | \"b\"\ny: \"a\" -> q",
+            "give the rule to prefer a priority, such as `x.2: …`. Earley",
+        ),
     ] {
         for algorithm in [Algorithm::CLR, Algorithm::LALR] {
             let error = parser(grammar, algorithm.clone()).check().unwrap_err();
@@ -399,6 +404,11 @@ fn hints_warn_if_a_later_token_decides() {
         ),
         (
             "start: x \"b\" | y \"b\" \"d\"?\nx: \"a\"\ny: \"a\"",
+            "give `y` a priority, as in `y.2: …`. Preferring `x` would reject valid texts that \
+             start with `\"a\" \"b\" \"d\"`. Earley",
+        ),
+        (
+            "start: x \"b\" | y \"b\" \"d\"?\nx: \"a\" -> p\ny: \"a\" -> q",
             "give `y` a priority, as in `y.2: …`. Preferring `x` would reject valid texts that \
              start with `\"a\" \"b\" \"d\"`. Earley",
         ),

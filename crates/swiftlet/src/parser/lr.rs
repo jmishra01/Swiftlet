@@ -613,11 +613,12 @@ grammar. Later lines bind tighter. {EARLEY}"
             }
         }
         let is_lalr = matches!(self.parser_conf.algorithm, Algorithm::LALR);
-        // A priority belongs to a rule with a name, not to one of its alternatives.
+        // A priority belongs to a rule with a name, not to one of its alternatives. So two
+        // alternatives of a rule leave fewer names than actions.
         let mut names: Vec<String> = reduced
             .iter()
-            .filter(|rule| !rule.rule_option.is_helper() && !rule.rule_option.is_alias())
-            .map(|rule| self.symbol_text(&rule.origin))
+            .filter(|rule| !rule.rule_option.is_helper())
+            .map(|rule| self.symbol_text(self.priority_owner(rule)))
             .collect();
         names.sort();
         names.dedup();
@@ -633,6 +634,19 @@ grammar. Later lines bind tighter. {EARLEY}"
             ""
         };
         format!("{clr}change the rules so that the next token decides. {EARLEY}")
+    }
+
+    /// Returns the name of the rule whose priority counts for `rule`. For an alias, it is the rule
+    /// that contains the alias.
+    fn priority_owner<'r>(&'r self, rule: &'r Rule) -> &'r Arc<Symbol> {
+        if !rule.rule_option.is_alias() {
+            return &rule.origin;
+        }
+        let owner = self.rules.iter().find(|owner| {
+            let aliases = owner.rule_option.alias_rule().unwrap_or_default();
+            aliases.iter().any(|alias| alias == rule.origin.as_str())
+        });
+        owner.map_or(&rule.origin, |owner| &owner.origin)
     }
 
     /// Suggests how to settle a conflict between the `reduced` rules, which could all get a
@@ -670,7 +684,7 @@ too, {} there.",
         }
         let can_prefer = |name: &&String| {
             split.can_prefer(&self.table, |rule| {
-                self.rules[rule].origin.as_str() == name.as_str()
+                self.priority_owner(&self.rules[rule]).as_str() == name.as_str()
             })
         };
         let in_lalr: Vec<String> = names.iter().filter(can_prefer).cloned().collect();
@@ -694,7 +708,8 @@ too, {} there.",
         for name in names {
             let mut is_safe = true;
             for (index, (path, terminal, actions)) in conflicts.iter().enumerate() {
-                let is_named = |rule: usize| self.rules[rule].origin.as_str() == name.as_str();
+                let is_named =
+                    |rule: usize| self.priority_owner(&self.rules[rule]).as_str() == name.as_str();
                 let rule = actions.iter().find_map(|action| match action {
                     ParseAction::Reduce(rule) if is_named(*rule) => Some(*rule),
                     _ => None,
