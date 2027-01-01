@@ -90,6 +90,31 @@ fn each_rule_calls_its_method() {
     assert!(Calc::parse_with("1 +", &mut Describe).is_err());
 }
 
+grammar! {
+    Marked, algorithm = LALR, keep_all_tokens = false, actions = MarkedActions, r##"
+        # Only calls keep their strings.
+        start: "(" call ")" | "(" _list{INT, ","} ")"
+        !call: NAME "(" _list{INT, ","} ")" | -> nothing
+        _list{item, mark}: item (mark item)*
+        NAME: /[a-z]+/
+        %import INT
+    "##
+}
+describe!(MarkedActions: call nothing start);
+
+#[test]
+fn marked_rules_get_their_strings() {
+    for (text, expected) in [
+        ("(f(1,2))", "start(call(f ( 1 , 2 )))"),
+        ("(1,2)", "start(1 2)"),
+        ("()", "start(nothing())"),
+    ] {
+        assert_eq!(Marked::parse_with(text, &mut Describe).unwrap(), expected);
+        let parser = Marked::parser();
+        assert_eq!(parser.parse_with(text, &mut Describe).unwrap(), expected);
+    }
+}
+
 #[test]
 fn methods_see_the_same_as_untyped_actions() {
     for text in ["a", "aa", "(aa)", "((a))"] {

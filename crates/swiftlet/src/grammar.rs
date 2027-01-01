@@ -1,5 +1,7 @@
+use crate::ast::is_hidden_name;
 use crate::compiled::{Reader, Symbols, Writer, read_symbol};
 use crate::lexer::{Symbol, get_symbol};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::fmt::{Debug, Display};
@@ -25,6 +27,66 @@ impl Display for Algorithm {
     }
 }
 
+/// Which strings a rule keeps in the tree although the parser leaves strings out.
+#[derive(Debug, Clone, Hash, Eq, PartialEq, Default)]
+pub(crate) enum KeptStrings {
+    #[default]
+    None,
+    /// Those of a `!rule`.
+    All,
+    /// Those that a `!rule` passes to a template.
+    Only(Vec<Arc<Symbol>>),
+}
+
+impl KeptStrings {
+    /// Returns whether a token of `terminal` is kept. Those named `_TERMINAL` never are.
+    pub(crate) fn keeps(&self, terminal: &Symbol) -> bool {
+        let is_listed = match self {
+            Self::None => false,
+            Self::All => true,
+            Self::Only(strings) => strings.iter().any(|string| **string == *terminal),
+        };
+        is_listed && !is_hidden_name(terminal.as_str())
+    }
+}
+
+/// Returns the terminals that some rule keeps, by itself or in the helper rules it uses.
+pub(crate) fn kept_terminals<'r>(
+    rules: impl Iterator<Item = &'r Arc<Rule>> + Clone,
+) -> FxHashSet<Arc<Symbol>> {
+    let mut kept = FxHashSet::default();
+    if rules
+        .clone()
+        .all(|rule| rule.rule_option.kept_strings == KeptStrings::None)
+    {
+        return kept;
+    }
+    let mut helpers: FxHashMap<&Symbol, Vec<&Rule>> = FxHashMap::default();
+    for rule in rules.clone().filter(|rule| rule.rule_option.is_helper) {
+        helpers.entry(&*rule.origin).or_default().push(rule);
+    }
+    for rule in rules {
+        let strings = &rule.rule_option.kept_strings;
+        if *strings == KeptStrings::None {
+            continue;
+        }
+        let mut seen: FxHashSet<&Symbol> = FxHashSet::default();
+        let mut pending: Vec<&Rule> = vec![rule];
+        while let Some(rule) = pending.pop() {
+            for symbol in &rule.expansion {
+                if symbol.is_terminal() {
+                    if strings.keeps(symbol) {
+                        kept.insert(symbol.clone());
+                    }
+                } else if seen.insert(symbol) {
+                    pending.extend(helpers.get(&**symbol).into_iter().flatten());
+                }
+            }
+        }
+    }
+    kept
+}
+
 #[derive(Debug, Clone, Hash, Eq, PartialEq, Default)]
 pub(crate) struct RuleMeta {
     expand: bool,
@@ -32,6 +94,8 @@ pub(crate) struct RuleMeta {
     alias_rule: Option<Vec<String>>,
     is_alias: bool,
     is_helper: bool,
+    /// Always `None` for a helper: the rule that uses it decides, so that rules can share it.
+    kept_strings: KeptStrings,
 }
 
 impl RuleMeta {
@@ -41,9 +105,18 @@ impl RuleMeta {
             expand,
             priority,
             alias_rule,
-            is_alias: false,
-            is_helper: false,
+            ..Default::default()
         }
+    }
+
+    /// Sets which strings the rule keeps.
+    pub(crate) fn keep(mut self, strings: KeptStrings) -> Self {
+        self.kept_strings = strings;
+        self
+    }
+
+    pub(crate) fn kept_strings(&self) -> &KeptStrings {
+        &self.kept_strings
     }
 
     /// Creates metadata for the rule behind an `expansion -> name` alias.
@@ -188,6 +261,7 @@ impl Rule {
             alias_rule,
             is_alias,
             is_helper,
+            kept_strings,
         } = self.rule_option.as_ref();
         symbols.write(writer, &self.origin);
         writer.list(self.expansion.iter(), |writer, symbol| {
@@ -201,6 +275,14 @@ impl Rule {
         });
         writer.flag(*is_alias);
         writer.flag(*is_helper);
+        writer.flag(*kept_strings == KeptStrings::All);
+        let listed = match kept_strings {
+            KeptStrings::Only(strings) => strings.as_slice(),
+            KeptStrings::None | KeptStrings::All => &[],
+        };
+        writer.list(listed.iter(), |writer, symbol| {
+            symbols.write(writer, symbol);
+        });
     }
 
     pub(crate) fn read(reader: &mut Reader, symbols: &[Arc<Symbol>]) -> Option<Self> {
@@ -214,6 +296,15 @@ impl Rule {
                 .option(|reader| reader.list(|reader| Some(reader.text()?.to_string())))?,
             is_alias: reader.flag()?,
             is_helper: reader.flag()?,
+            kept_strings: {
+                let keeps_all = reader.flag()?;
+                let listed = reader.list(|reader| read_symbol(reader, symbols))?;
+                match (keeps_all, listed.is_empty()) {
+                    (true, _) => KeptStrings::All,
+                    (false, true) => KeptStrings::None,
+                    (false, false) => KeptStrings::Only(listed),
+                }
+            },
         };
         Some(Self::new(origin, expansion, Arc::new(meta), order))
     }
@@ -237,7 +328,7 @@ impl Display for Rule {
 
 /// Builds a rule map from `(origin, expansions)` tuples.
 ///
-/// Rule names prefixed with `?` are marked as expandable.
+/// Rule names prefixed with `?` are marked as expandable. An empty expansion matches nothing.
 pub fn create_rules<S, T>(arr: T) -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>>
 where
     S: AsRef<str>,
@@ -262,7 +353,11 @@ where
                     .map(|(order, expansion)| {
                         Arc::new(Rule::new(
                             Arc::new(Symbol::NonTerminal(clean_name.as_str().into())),
-                            expansion.as_ref().split(" ").map(get_symbol).collect(),
+                            expansion
+                                .as_ref()
+                                .split_whitespace()
+                                .map(get_symbol)
+                                .collect(),
                             rule_option.clone(),
                             order,
                         ))

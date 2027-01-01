@@ -85,6 +85,34 @@
     ]
   },
   {
+    "name": "empty alternatives",
+    "grammar": [
+      "start: first \"1\" last \"2\" middle \"3\" lines \"4\" (\"a\" | ) [ | \"b\"]",
+      "first: | \"a\"",
+      "last: \"a\" | \"b\" |",
+      "middle: \"a\" | | \"b\"",
+      "lines:",
+      "  | \"a\"",
+      "  | \"b\""
+    ],
+    "texts": [
+      {"text": "1234", "tree": ["start", ["first"], {"1": "1"}, ["last"], {"2": "2"}, ["middle"], {"3": "3"}, ["lines"], {"4": "4"}]},
+      {"text": "a1b2b3b4ab", "tree": ["start", ["first", {"A": "a"}], {"1": "1"}, ["last", {"B": "b"}], {"2": "2"}, ["middle", {"B": "b"}], {"3": "3"}, ["lines", {"B": "b"}], {"4": "4"}, {"A": "a"}, {"B": "b"}]}
+    ]
+  },
+  {
+    "name": "empty alternatives with a name",
+    "grammar": [
+      "start: x \"-\" y",
+      "x: \"a\" | -> none",
+      "y: -> nothing"
+    ],
+    "texts": [
+      {"text": "-", "tree": ["start", ["none"], {"-": "-"}, ["nothing"]]},
+      {"text": "a-", "tree": ["start", ["x", {"A": "a"}], {"-": "-"}, ["nothing"]]}
+    ]
+  },
+  {
     "name": "left and right recursion",
     "grammar": [
       "start: l \";\" r",
@@ -156,6 +184,58 @@
     ]
   },
   {
+    "name": "a rule can keep its strings if others leave them out",
+    "grammar": [
+      "start: \"(\" call \")\" \";\" list",
+      "!call: WORD \"(\" (INT \",\"?)* \")\" | \"-\" INT -> minus",
+      "list: \"(\" (INT \",\"?)* \")\"",
+      "%import (INT, WORD)"
+    ],
+    "keep_all_tokens": false,
+    "texts": [
+      {"text": "(f(1,2));(3,4)", "tree": ["start", ["call", {"WORD": "f"}, {"(": "("}, {"INT": "1"}, {",": ","}, {"INT": "2"}, {")": ")"}], ["list", {"INT": "3"}, {"INT": "4"}]]},
+      {"text": "(-1);()", "tree": ["start", ["minus", {"-": "-"}, {"INT": "1"}], ["list"]]},
+      {"text": "(1);()", "error": {"line": 1, "column": 2, "unexpected": "\"1\"", "expected": "\"-\" or WORD"}}
+    ]
+  },
+  {
+    "name": "keeping strings together with the other marks",
+    "grammar": [
+      "start: \"-\" _sign \"-\" value",
+      "!_sign: \"+\" \"-\"",
+      "!?value: \"a\" | \"b\" \"c\""
+    ],
+    "keep_all_tokens": false,
+    "texts": [
+      {"text": "-+--a", "tree": ["start", {"+": "+"}, {"-": "-"}, {"A": "a"}]},
+      {"text": "-+--bc", "tree": ["start", {"+": "+"}, {"-": "-"}, ["value", {"B": "b"}, {"C": "c"}]]}
+    ]
+  },
+  {
+    "name": "strings of a rule that keeps them can be passed to a template",
+    "grammar": [
+      "start: kept \";\" plain",
+      "!kept: _sep{INT, \",\"}",
+      "plain: _sep{INT, \",\"}",
+      "_sep{x, s}: x (s x)*",
+      "%import INT"
+    ],
+    "keep_all_tokens": false,
+    "texts": [
+      {"text": "1,2;3,4", "tree": ["start", ["kept", {"INT": "1"}, {",": ","}, {"INT": "2"}], ["plain", {"INT": "3"}, {"INT": "4"}]]}
+    ]
+  },
+  {
+    "name": "a mark changes nothing if all strings are kept",
+    "grammar": [
+      "start: \"a\" x",
+      "!x: \"b\""
+    ],
+    "texts": [
+      {"text": "ab", "tree": ["start", {"A": "a"}, ["x", {"B": "b"}]]}
+    ]
+  },
+  {
     "name": "templates",
     "grammar": [
       "start: _sep{INT, \",\"} \";\" pair{WORD}",
@@ -190,6 +270,23 @@
     ],
     "texts": [
       {"text": "ab", "tree": ["start", {"A": "a"}, {"B": "b"}]}
+    ]
+  },
+  {
+    "name": "comments that start with #",
+    "grammar": [
+      "# a comment with \"quotes\" and a | b",
+      "start: \"#\" x # another one",
+      "  # between the alternatives // of a rule",
+      "  | \"b\" // both # kinds",
+      "",
+      "#",
+      "x: /#+/ \\",
+      "  \"c\"# the last one"
+    ],
+    "texts": [
+      {"text": "###c", "tree": ["start", {"#": "#"}, ["x", {"__PATTERN__#+__1": "##"}, {"C": "c"}]]},
+      {"text": "b", "tree": ["start", {"B": "b"}]}
     ]
   }
 ]

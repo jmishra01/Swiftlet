@@ -141,7 +141,8 @@ fn random_grammars_work() {
                 })
                 .collect();
             alternatives.push(["\"a\"", "\"b\"", "C"][random(3) as usize].to_string());
-            grammar += &format!("{name}: {}\n", alternatives.join(" | "));
+            let mark = ["", "!"][random(2) as usize];
+            grammar += &format!("{mark}{name}: {}\n", alternatives.join(" | "));
         }
         for config in configs(&[Algorithm::LALR, Algorithm::CLR]) {
             checked += usize::from(check(&grammar, &config, &texts));

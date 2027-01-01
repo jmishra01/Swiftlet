@@ -1,5 +1,12 @@
 # Changelog
 
+### Unreleased
+
+### Added
+- Grammars can have comments that start with `#`, as in Lark. `//` still works. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
+- An alternative can be empty: `x: | "a"` and `x: "a" |` are the same as `x: "a"?`. With a name, such as `x: INT | -> missing`, it gets a node of its own. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
+- `!rule` keeps the strings of one rule in the tree if `keep_all_tokens` is false. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
+
 ### Rust: v0.11.0 & Python: v0.11.0 & npm: v0.11.0 - 2027-01-01
 
 Changes in `v0.10.2..v0.11.0`

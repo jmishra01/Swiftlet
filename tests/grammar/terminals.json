@@ -53,6 +53,17 @@
     ]
   },
   {
+    "name": "terminals with an empty alternative",
+    "grammar": [
+      "start: (A | B)+",
+      "A: \"a\" ( | \"x\" | \"y\")",
+      "B: \"b\" (\"x\" | ) \"z\""
+    ],
+    "texts": [
+      {"text": "aaxaybzbxz", "tree": ["start", {"A": "a"}, {"A": "ax"}, {"A": "ay"}, {"B": "bz"}, {"B": "bxz"}]}
+    ]
+  },
+  {
     "name": "the longest match wins",
     "grammar": [
       "start: (EQ | EQEQ | NAME | \"if\")+",

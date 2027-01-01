@@ -4,7 +4,7 @@
 //! rule whose only child is the node of one of its aliases.
 
 use crate::ast::{ALIAS_SEPARATOR, is_hidden_name};
-use crate::grammar::{Algorithm, Rule};
+use crate::grammar::{Algorithm, KeptStrings, Rule};
 use crate::lexer::Symbol;
 use crate::parser_frontends::GrammarRuntime;
 use crate::{Ambiguity, ParserConfig};
@@ -104,24 +104,50 @@ fn reduce(rule: &Rule, children: Outcomes) -> Outcomes {
     result
 }
 
-/// Returns the rules that a text can use.
-fn reachable_rules(grammar: &GrammarRuntime, start: Arc<Symbol>) -> Vec<Arc<Rule>> {
+/// The symbol of a rule. For a helper, also the strings that the rule using it keeps: they decide
+/// what the helper leaves behind.
+type Place = (Arc<Symbol>, KeptStrings);
+
+/// Returns the place of `symbol` in a rule that keeps the strings `kept`.
+fn place(grammar: &GrammarRuntime, symbol: &Arc<Symbol>, kept: &KeptStrings) -> Place {
+    let is_helper = grammar
+        .get_parser()
+        .get_expansion(symbol)
+        .and_then(|rules| rules.first())
+        .is_some_and(|rule| rule.rule_option.is_helper());
+    let kept = if is_helper { kept } else { &KeptStrings::None };
+    (symbol.clone(), kept.clone())
+}
+
+/// Returns the strings that `rule` keeps in this place.
+fn kept_strings<'r>(rule: &'r Rule, place: &'r Place) -> &'r KeptStrings {
+    if rule.rule_option.is_helper() {
+        &place.1
+    } else {
+        rule.rule_option.kept_strings()
+    }
+}
+
+/// Returns the rules that a text can use, with the places where it can use them.
+fn reachable_rules(grammar: &GrammarRuntime, start: Place) -> Vec<(Place, Arc<Rule>)> {
     let mut seen = FxHashSet::from_iter([start.clone()]);
     let mut pending = vec![start];
     let mut found = Vec::new();
-    while let Some(symbol) = pending.pop() {
+    while let Some(origin) = pending.pop() {
         for rule in grammar
             .get_parser()
-            .get_expansion(&symbol)
+            .get_expansion(&origin.0)
             .into_iter()
             .flatten()
         {
+            let kept = kept_strings(rule, &origin);
             for symbol in rule.expansion.iter().filter(|sym| !sym.is_terminal()) {
-                if seen.insert(symbol.clone()) {
-                    pending.push(symbol.clone());
+                let place = place(grammar, symbol, kept);
+                if seen.insert(place.clone()) {
+                    pending.push(place);
                 }
             }
-            found.push(rule.clone());
+            found.push((origin.clone(), rule.clone()));
         }
     }
     found
@@ -130,33 +156,39 @@ fn reachable_rules(grammar: &GrammarRuntime, start: Arc<Symbol>) -> Vec<Arc<Rule
 /// Returns the names that nodes can have in the trees of a parser with this configuration.
 pub(crate) fn node_names(grammar: &GrammarRuntime, config: &ParserConfig) -> BTreeSet<String> {
     let start = Arc::new(Symbol::NonTerminal(config.start.as_str().into()));
+    let start = place(grammar, &start, &KeptStrings::None);
     let rules = reachable_rules(grammar, start.clone());
-    let leaves_token = |terminal: &Arc<Symbol>| {
+    let leaves_token = |terminal: &Arc<Symbol>, kept: &KeptStrings| {
         !is_hidden_name(terminal.as_str())
-            && !grammar
-                .get_lexer()
-                .get_terminal_def(terminal)
-                .is_some_and(|def| config.drops(def))
+            && (kept.keeps(terminal)
+                || !grammar
+                    .get_lexer()
+                    .get_terminal_def(terminal)
+                    .is_some_and(|def| config.drops(def)))
     };
 
     // The outcomes of a rule depend on those of others, so repeat until nothing is added.
-    let mut outcomes: FxHashMap<Arc<Symbol>, Outcomes> = FxHashMap::default();
+    let mut outcomes: FxHashMap<Place, Outcomes> = FxHashMap::default();
     let mut changed = true;
     while changed {
         changed = false;
-        for rule in &rules {
+        for (origin, rule) in &rules {
+            let kept = kept_strings(rule, origin);
             let mut children = Outcomes::none();
             for symbol in &rule.expansion {
                 let next = if !symbol.is_terminal() {
-                    outcomes.get(symbol).cloned().unwrap_or_default()
-                } else if leaves_token(symbol) {
+                    outcomes
+                        .get(&place(grammar, symbol, kept))
+                        .cloned()
+                        .unwrap_or_default()
+                } else if leaves_token(symbol, kept) {
                     Outcomes::one(Node::Token)
                 } else {
                     Outcomes::none()
                 };
                 children = children.then(&next);
             }
-            let known = outcomes.entry(rule.origin.clone()).or_default();
+            let known = outcomes.entry(origin.clone()).or_default();
             let before = known.clone();
             known.add(reduce(rule, children));
             changed |= *known != before;
@@ -165,10 +197,10 @@ pub(crate) fn node_names(grammar: &GrammarRuntime, config: &ParserConfig) -> BTr
 
     let mut names: BTreeSet<String> = outcomes
         .iter()
-        .filter(|(symbol, found)| {
+        .filter(|((symbol, _), found)| {
             !is_hidden_name(symbol.as_str()) && found.one.contains(&Node::Rule(Arc::clone(symbol)))
         })
-        .map(|(symbol, _)| {
+        .map(|((symbol, _), _)| {
             let name = symbol.as_str();
             name.split(ALIAS_SEPARATOR)
                 .next()

@@ -105,12 +105,13 @@ fn trees_have_no_other_names() {
         let mut grammar = String::from("B: \"b\"\n");
         for name in ["start", "x", "y", "_z"] {
             let expand = if name == "x" { "?" } else { "" };
+            let mark = ["", "", "!"][random(3) as usize];
             let mut alternatives: Vec<String> = (0..1 + random(3))
                 .map(|_| {
                     let symbols: Vec<String> = (0..1 + random(3))
                         .map(|_| {
                             let symbol =
-                                ["x", "y", "_z", "\"a\"", "B", "\"a\""][random(6) as usize];
+                                ["x", "y", "_z", "\"a\"", "B", "(\"a\" | B)"][random(6) as usize];
                             let operator = ["", "", "", "?", "+"][random(5) as usize];
                             format!("{symbol}{operator}")
                         })
@@ -120,7 +121,7 @@ fn trees_have_no_other_names() {
                 })
                 .collect();
             alternatives.push(["\"a\"", "B"][random(2) as usize].to_string());
-            grammar += &format!("{expand}{name}: {}\n", alternatives.join(" | "));
+            grammar += &format!("{mark}{expand}{name}: {}\n", alternatives.join(" | "));
         }
         let swiftlet = Swiftlet::from_str(&grammar).unwrap();
         for (config, ambiguity) in configs() {
