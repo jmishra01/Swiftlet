@@ -1,5 +1,5 @@
-use crate::actions::{Actions, BuildError};
-use crate::ast::{Ast, drop_all};
+use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged, run_on_tree};
+use crate::ast::{Ast, drop_all, without_alias_suffix};
 use crate::error::{LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
@@ -123,6 +123,150 @@ enum Goal {
     Check,
 }
 
+/// What `EarleyParser::accept` found for a text that parses.
+enum Accepted {
+    /// The text was only checked.
+    Checked,
+    /// This item has a single derivation, or only one that counts.
+    Derivation(u32),
+    /// The text is ambiguous, and this has all its trees.
+    Trees(Ast),
+}
+
+/// A finished parse. Nothing is built from a single derivation yet.
+struct Parsed<'g> {
+    chart: Chart<'g>,
+    accepted: Accepted,
+}
+
+/// Builds what `EarleyParser::build` returns, from left to right and children first.
+trait Output {
+    type Node;
+    type Error: From<SwiftletError>;
+
+    /// About how many bytes a token and a rule take up.
+    const TOKEN_BYTES: usize;
+    const RULE_BYTES: usize;
+
+    fn token(&mut self, token: &Token) -> Result<Self::Node, Self::Error>;
+
+    /// Builds the node for the rule of the completed item `completer`.
+    fn rule(
+        &mut self,
+        chart: &Chart,
+        completer: u32,
+        nodes: &mut Vec<Self::Node>,
+        first: usize,
+    ) -> Result<Self::Node, Self::Error>;
+
+    /// Builds the root for a start rule that did not become a single node.
+    fn root(&mut self, name: &str, nodes: Vec<Self::Node>) -> Result<Self::Node, Self::Error>;
+
+    /// Returns whether `children` is just the node of an alias of `rule`.
+    fn is_alias(&self, chart: &Chart, rule: &Rule, children: &[Self::Node]) -> bool;
+
+    /// Drops the nodes of a failed parse.
+    fn discard(nodes: Vec<Self::Node>) {
+        drop(nodes);
+    }
+}
+
+/// Builds the tree.
+struct TreeOutput;
+
+impl Output for TreeOutput {
+    type Node = Ast;
+    type Error = SwiftletError;
+
+    const TOKEN_BYTES: usize = memory::LEAF;
+    const RULE_BYTES: usize = memory::TREE;
+
+    fn token(&mut self, token: &Token) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Token(token.clone()))
+    }
+
+    fn rule(
+        &mut self,
+        chart: &Chart,
+        completer: u32,
+        nodes: &mut Vec<Ast>,
+        first: usize,
+    ) -> Result<Ast, SwiftletError> {
+        let children = nodes.drain(first..).collect();
+        Ok(Ast::Tree(chart.name(completer).clone(), children))
+    }
+
+    fn root(&mut self, name: &str, nodes: Vec<Ast>) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Tree(name.into(), nodes))
+    }
+
+    fn is_alias(&self, _: &Chart, rule: &Rule, children: &[Ast]) -> bool {
+        seq_in_rule_alias(rule, children)
+    }
+
+    fn discard(nodes: Vec<Ast>) {
+        // They may be deeply nested.
+        drop_all(nodes);
+    }
+}
+
+/// Runs the user's actions instead of building a tree.
+struct ActionOutput<'t, 'a, A> {
+    /// The text that is parsed. Tokens have a copy of their own.
+    text: &'t str,
+    actions: &'a mut A,
+}
+
+impl<'t, A: Actions<'t>> Output for ActionOutput<'t, '_, A> {
+    /// Tagged with the completed item instead of the number of its rule.
+    type Node = Tagged<A::Value>;
+    type Error = A::Error;
+
+    const TOKEN_BYTES: usize = size_of::<Tagged<A::Value>>();
+    const RULE_BYTES: usize = size_of::<Tagged<A::Value>>();
+
+    fn token(&mut self, token: &Token) -> Result<Self::Node, A::Error> {
+        let lexeme = Lexeme::new(self.text, token.start(), token.end(), token.line());
+        let value = self.actions.token(token.terminal(), lexeme)?;
+        Ok(Tagged { value, rule: None })
+    }
+
+    fn rule(
+        &mut self,
+        chart: &Chart,
+        completer: u32,
+        nodes: &mut Vec<Self::Node>,
+        first: usize,
+    ) -> Result<Self::Node, A::Error> {
+        let name = without_alias_suffix(chart.name(completer));
+        let children = Children::new(nodes.drain(first..));
+        Ok(Tagged {
+            value: self.actions.rule(name, children)?,
+            rule: Some(completer),
+        })
+    }
+
+    fn root(&mut self, name: &str, mut nodes: Vec<Self::Node>) -> Result<Self::Node, A::Error> {
+        let children = Children::new(nodes.drain(..));
+        let value = self.actions.rule(without_alias_suffix(name), children)?;
+        Ok(Tagged { value, rule: None })
+    }
+
+    fn is_alias(&self, chart: &Chart, rule: &Rule, children: &[Self::Node]) -> bool {
+        let [
+            Tagged {
+                rule: Some(item), ..
+            },
+        ] = children
+        else {
+            return false;
+        };
+        let is_name = |alias: &String| *chart.name(*item) == alias.as_str();
+        let aliases = rule.rule_option.alias_rule();
+        aliases.is_some_and(|aliases| aliases.iter().any(is_name))
+    }
+}
+
 /// Earley parser implementation used for general context-free grammars.
 pub struct EarleyParser {
     parser_frontend: Arc<GrammarRuntime>,
@@ -238,78 +382,100 @@ impl EarleyParser {
 
     // -- Tree reconstruction --------------------------------------------------------
 
-    /// Returns the sequence of AST nodes for `rule.expansion[0..dot]` of an item,
-    /// following the only backpointer that each item has (used in resolve mode).
+    /// Builds the result for the completed start item, following the only backpointer that each
+    /// item has (used in resolve mode).
     ///
     /// Works through an explicit task stack, so deeply nested input cannot overflow the
     /// call stack. All nodes share one list, so rules that get no node of their own neither
     /// allocate nor move anything.
-    fn build_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Ast>, SwiftletError> {
+    fn build<O: Output>(
+        &self,
+        chart: &Chart,
+        item: u32,
+        output: &mut O,
+    ) -> Result<O::Node, O::Error> {
         let memory = self.memory();
         memory.add(chart.bytes())?;
         let mut tasks = vec![BuildTask::Item(item)];
-        let mut nodes: Vec<Ast> = Vec::new();
+        let mut nodes: Vec<O::Node> = Vec::new();
         // Where the children of the open rules start in `nodes`.
         let mut open: Vec<usize> = Vec::new();
 
         while let Some(task) = tasks.pop() {
-            let mut counted = Ok(());
-            match task {
-                BuildTask::Item(item) => match chart.items[item].backpointer {
-                    // `prefer_derivations` leaves only one derivation.
-                    Backpointer::Init | Backpointer::Several(_) => {}
-                    Backpointer::Scan { parent, token } => {
-                        tasks.push(BuildTask::Token(token));
-                        tasks.push(BuildTask::Item(parent));
-                    }
-                    Backpointer::Complete { parent, completer } => {
-                        tasks.push(BuildTask::Close(completer));
-                        tasks.push(BuildTask::Item(completer));
-                        tasks.push(BuildTask::Open);
-                        tasks.push(BuildTask::Item(parent));
-                    }
-                    Backpointer::Leo { entry, completer } => {
-                        // Rebuild the skipped completions: each level of the chain has the one
-                        // below as its last child. The topmost one belongs to `item` itself.
-                        let start = tasks.len();
-                        let mut below = completer;
-                        for item in chart.leo_chain(entry) {
-                            tasks.push(BuildTask::Close(below));
-                            below = item;
+            // A token or a rule that gets a node, and how much memory that takes.
+            let (node, bytes) = match task {
+                BuildTask::Item(item) => {
+                    match chart.items[item].backpointer {
+                        // `prefer_derivations` leaves only one derivation.
+                        Backpointer::Init | Backpointer::Several(_) => {}
+                        Backpointer::Scan { parent, token } => {
+                            tasks.push(BuildTask::Token(token));
+                            tasks.push(BuildTask::Item(parent));
                         }
-                        tasks[start..].reverse();
-                        tasks.push(BuildTask::Item(completer));
-                        for item in chart.leo_chain(entry) {
+                        Backpointer::Complete { parent, completer } => {
+                            tasks.push(BuildTask::Close(completer));
+                            tasks.push(BuildTask::Item(completer));
                             tasks.push(BuildTask::Open);
-                            tasks.push(BuildTask::Item(item));
+                            tasks.push(BuildTask::Item(parent));
+                        }
+                        Backpointer::Leo { entry, completer } => {
+                            // Rebuild the skipped completions: each level of the chain has the one
+                            // below as its last child. The topmost one belongs to `item` itself.
+                            let start = tasks.len();
+                            let mut below = completer;
+                            for item in chart.leo_chain(entry) {
+                                tasks.push(BuildTask::Close(below));
+                                below = item;
+                            }
+                            tasks[start..].reverse();
+                            tasks.push(BuildTask::Item(completer));
+                            for item in chart.leo_chain(entry) {
+                                tasks.push(BuildTask::Open);
+                                tasks.push(BuildTask::Item(item));
+                            }
                         }
                     }
-                },
+                    continue;
+                }
                 BuildTask::Token(token) => {
                     let token = &chart.tokens[token];
-                    if !token.terminal_is_hidden {
-                        nodes.push(Ast::Token(token.clone()));
-                        counted = memory.add(memory::LEAF);
+                    if token.terminal_is_hidden {
+                        continue;
                     }
+                    (output.token(token), O::TOKEN_BYTES)
                 }
-                BuildTask::Open => open.push(nodes.len()),
+                BuildTask::Open => {
+                    open.push(nodes.len());
+                    continue;
+                }
                 BuildTask::Close(completer) => {
                     let first = open.pop().unwrap_or_default();
                     let rule = chart.rule(completer);
-                    if !Self::is_inlined(rule, &nodes[first..]) {
-                        let children = nodes.drain(first..).collect();
-                        nodes.push(Ast::Tree(chart.name(completer).clone(), children));
-                        counted = memory.add(memory::TREE);
+                    let children = &nodes[first..];
+                    if Self::is_plain(rule, children.len())
+                        || output.is_alias(chart, rule, children)
+                    {
+                        continue;
                     }
+                    let node = output.rule(chart, completer, &mut nodes, first);
+                    (node, O::RULE_BYTES)
                 }
-            }
+            };
+            let counted = node.and_then(|node| {
+                nodes.push(node);
+                Ok(memory.add(bytes)?)
+            });
             if let Err(error) = counted {
-                // The nodes built so far may be deeply nested.
-                drop_all(nodes);
+                O::discard(nodes);
                 return Err(error);
             }
         }
-        Ok(nodes)
+        if nodes.len() == 1
+            && let Some(root) = nodes.pop()
+        {
+            return Ok(root);
+        }
+        output.root(&self.parser_config.start, nodes)
     }
 
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
@@ -338,7 +504,12 @@ impl EarleyParser {
     /// Returns whether a completed `rule` contributes just its `children` instead of a node,
     /// because it is hidden, expanded or aliased.
     fn is_inlined(rule: &Rule, children: &[Ast]) -> bool {
-        rule.is_hidden || (rule.expand && children.len() == 1) || seq_in_rule_alias(rule, children)
+        Self::is_plain(rule, children.len()) || seq_in_rule_alias(rule, children)
+    }
+
+    /// Returns whether a completed `rule` gets no node, no matter what its children are.
+    fn is_plain(rule: &Rule, children: usize) -> bool {
+        rule.is_hidden || (rule.expand && children == 1)
     }
 
     /// Counts how often each item below `root` is used by the derivations of other items.
@@ -454,7 +625,7 @@ impl EarleyParser {
         }
     }
 
-    /// Like `build_sequence` but returns **every** derivation (for `Ambiguity::Explicit`).
+    /// Like `build` but returns the nodes of **every** derivation (for `Ambiguity::Explicit`).
     ///
     /// A cyclic grammar such as `start: start | "x"` has infinitely many derivations. A
     /// derivation that contains itself is left out, which keeps the result finite.
@@ -683,16 +854,17 @@ impl ParserBackend for EarleyParser {
                     let mut tokenizer = self.parser_frontend.tokenizer(token_iter.get_text());
                     match tables.find_failure(&mut tokenizer) {
                         Some(failure) if failure.has_alternatives => {
-                            return self.parse_all_tokens(token_iter, Goal::Tree);
+                            let parsed = self.parse_all_tokens(token_iter, Goal::Tree)?;
+                            return self.tree(parsed);
                         }
-                        Some(failure) => return self.explain(&failure, &mut tokenizer),
+                        Some(failure) => return Err(self.explain(&failure, &mut tokenizer)),
                         None => {}
                     }
                 }
                 Err(_) => {}
             }
         }
-        self.parse_items(token_iter)
+        self.tree(self.parse_for(Goal::Tree, token_iter)?)
     }
 }
 
@@ -700,8 +872,8 @@ impl EarleyParser {
     /// Parses with the LR tables and runs `actions` instead of building a tree.
     ///
     /// Returns `None` if there are no tables that lead to the right tree, or if the text does not
-    /// parse with them. Then it takes `parse_items` to tell what the result is.
-    pub(crate) fn parse_with_tables<'t, A: Actions<'t>>(
+    /// parse with them. Then it takes `parse_items_with` to tell what the result is.
+    fn parse_with_tables<'t, A: Actions<'t>>(
         &self,
         text: &'t str,
         actions: &mut A,
@@ -725,12 +897,54 @@ impl EarleyParser {
         }
     }
 
-    /// Parses without LR tables.
-    pub(crate) fn parse_items(&self, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
-        self.parse_for(Goal::Tree, token_iter)
+    /// Parses without LR tables, and then runs `actions` on the derivation that was chosen.
+    fn parse_items_with<'t, A: Actions<'t>>(
+        &self,
+        text: &'t str,
+        actions: &mut A,
+    ) -> Result<A::Value, A::Error> {
+        let mut tokenizer = self.parser_frontend.tokenizer(text);
+        let Parsed { chart, accepted } = self.parse_for(Goal::Tree, &mut tokenizer)?;
+        match accepted {
+            Accepted::Derivation(item) => {
+                let mut output = ActionOutput { text, actions };
+                let root = self.build(&chart, item, &mut output)?;
+                Ok(root.value)
+            }
+            accepted => {
+                let mut ast = self.tree(Parsed { chart, accepted })?;
+                ast.strip_alias_suffixes();
+                run_on_tree(ast, text, actions)
+            }
+        }
     }
 
-    fn parse_for(&self, goal: Goal, token_iter: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+    /// Parses `text` into the value that `actions` builds.
+    pub(crate) fn parse_with<'t, A: Actions<'t>>(
+        &self,
+        text: &'t str,
+        actions: &mut A,
+    ) -> Result<A::Value, A::Error> {
+        match self.parse_with_tables(text, actions) {
+            Some(result) => result,
+            None => self.parse_items_with(text, actions),
+        }
+    }
+
+    /// Returns the tree of a finished parse.
+    fn tree(&self, parsed: Parsed) -> Result<Ast, SwiftletError> {
+        match parsed.accepted {
+            Accepted::Checked => Ok(self.root(Vec::new())),
+            Accepted::Derivation(item) => self.build(&parsed.chart, item, &mut TreeOutput),
+            Accepted::Trees(ast) => Ok(ast),
+        }
+    }
+
+    fn parse_for(
+        &self,
+        goal: Goal,
+        token_iter: &mut Tokenizer,
+    ) -> Result<Parsed<'_>, SwiftletError> {
         let mut has_alternatives = false;
         let result = self.parse_preferred(token_iter, &mut has_alternatives, goal);
         // Following all tokens takes more memory still.
@@ -830,7 +1044,16 @@ impl EarleyParser {
     ///
     /// What can follow only depends on the symbols that the text so far was reduced to, so this
     /// needs a column for each of them instead of one for each token.
-    fn explain(&self, failure: &Failure, tokenizer: &mut Tokenizer) -> Result<Ast, SwiftletError> {
+    fn explain(&self, failure: &Failure, tokenizer: &mut Tokenizer) -> SwiftletError {
+        self.find_explanation(failure, tokenizer)
+            .unwrap_or_else(|error| error)
+    }
+
+    fn find_explanation(
+        &self,
+        failure: &Failure,
+        tokenizer: &mut Tokenizer,
+    ) -> Result<SwiftletError, SwiftletError> {
         let mut chart = self.new_chart(Goal::Tree);
         let mut candidates = Vec::new();
         tokenizer.commit_position(0, 0);
@@ -848,7 +1071,7 @@ impl EarleyParser {
             let from = chart.column_start();
             self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
         }
-        self.unexpected(&chart, tokenizer)
+        Ok(self.unexpected(&chart, tokenizer))
     }
 
     /// Runs the Earley algorithm, committing to the best token at each position.
@@ -860,7 +1083,7 @@ impl EarleyParser {
         tokenizer: &mut Tokenizer,
         has_alternatives: &mut bool,
         goal: Goal,
-    ) -> Result<Ast, SwiftletError> {
+    ) -> Result<Parsed<'_>, SwiftletError> {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
         let mut chart = self.new_chart(goal);
         // The debug output is about a single parse.
@@ -933,16 +1156,16 @@ impl EarleyParser {
         }
 
         if tokenizer.at_end()
-            && let Some(ast) = self.accept(&mut chart, goal)?
+            && let Some(accepted) = self.accept(&mut chart, goal)?
         {
-            return Ok(ast);
+            return Ok(Parsed { chart, accepted });
         }
         if chart.skips_dead() {
             chart.restart_column_with_all_items();
             let from = chart.column_start();
             self.process_column(&mut chart, from, true, tokenizer, &mut candidates)?;
         }
-        self.unexpected(&chart, tokenizer)
+        Err(self.unexpected(&chart, tokenizer))
     }
 
     /// Runs the Earley algorithm following every token that matches at each position.
@@ -952,7 +1175,7 @@ impl EarleyParser {
         &self,
         tokenizer: &mut Tokenizer,
         goal: Goal,
-    ) -> Result<Ast, SwiftletError> {
+    ) -> Result<Parsed<'_>, SwiftletError> {
         let mut chart = self.new_chart(goal);
         let mut is_checked = goal == Goal::Check || self.parser_config.debug;
         let mut candidates = Vec::new();
@@ -986,9 +1209,9 @@ impl EarleyParser {
             self.check_if_crowded(&chart, &mut is_checked, tokenizer)?;
 
             if tokenizer.at_end()
-                && let Some(ast) = self.accept(&mut chart, goal)?
+                && let Some(accepted) = self.accept(&mut chart, goal)?
             {
-                return Ok(ast);
+                return Ok(Parsed { chart, accepted });
             }
 
             let Some((next, (line, items))) = pending.pop_first() else {
@@ -996,7 +1219,7 @@ impl EarleyParser {
                     chart.restart_column_with_all_items();
                     continue;
                 }
-                return self.unexpected(&chart, tokenizer);
+                return Err(self.unexpected(&chart, tokenizer));
             };
             position = next;
             tokenizer.commit_position(position, line);
@@ -1030,25 +1253,23 @@ impl EarleyParser {
         chart.column().find(|&item| chart.items[item].place == 1)
     }
 
-    /// Builds the tree if the start rule is complete in the last column.
-    fn accept(&self, chart: &mut Chart, goal: Goal) -> Result<Option<Ast>, SwiftletError> {
+    /// Finds out how the text parses if the start rule is complete in the last column.
+    fn accept(&self, chart: &mut Chart, goal: Goal) -> Result<Option<Accepted>, SwiftletError> {
         let Some(item) = self.accepted_item(chart) else {
             return Ok(None);
         };
         if goal == Goal::Check {
-            return Ok(Some(self.root(Vec::new())));
+            return Ok(Some(Accepted::Checked));
         }
         Ok(match self.parser_config.ambiguity {
             Ambiguity::Resolve => {
                 if self.has_preferences && chart.has_choices() {
                     self.prefer_derivations(chart, item)?;
                 }
-                Some(self.root(self.build_sequence(chart, item)?))
+                Some(Accepted::Derivation(item))
             }
-            // There is only one tree, and this builds it without copying nodes.
-            Ambiguity::Explicit if !chart.has_choices() => {
-                Some(self.root(self.build_sequence(chart, item)?))
-            }
+            // There is only one tree, which takes no copying of nodes.
+            Ambiguity::Explicit if !chart.has_choices() => Some(Accepted::Derivation(item)),
             Ambiguity::Explicit => {
                 let mut trees: Vec<Ast> = self
                     .build_all_sequence(chart, item)?
@@ -1057,14 +1278,14 @@ impl EarleyParser {
                     .collect();
                 match trees.len() {
                     0 => None,
-                    1 => trees.pop(),
-                    _ => Some(Ast::Tree("_ambiguity".into(), trees)),
+                    1 => trees.pop().map(Accepted::Trees),
+                    _ => Some(Accepted::Trees(Ast::Tree("_ambiguity".into(), trees))),
                 }
             }
         })
     }
 
-    /// Reduces every item below `root` to its best derivation, which `build_sequence` then uses.
+    /// Reduces every item below `root` to its best derivation, which `build` then uses.
     ///
     /// `%left` and `%right` decide first. An LR parser would build either tree with a series of
     /// shifts and reductions. At the first step where the two differ it is in the same state for
@@ -1196,7 +1417,7 @@ impl EarleyParser {
     }
 
     /// Reports that no terminal expected in the last column matches at the current position.
-    fn unexpected(&self, chart: &Chart, tokenizer: &Tokenizer) -> Result<Ast, SwiftletError> {
+    fn unexpected(&self, chart: &Chart, tokenizer: &Tokenizer) -> SwiftletError {
         let mut expected: Vec<u32> = Vec::new();
         for item in chart.column() {
             if let Step::Terminal(id) = self.rules.step(chart.items[item].place)
@@ -1206,7 +1427,7 @@ impl EarleyParser {
             }
         }
         let (line, column) = tokenizer.get_line_column();
-        Err(LexerError::Tokenization {
+        LexerError::Tokenization {
             location: tokenizer.get_start(),
             line,
             column,
@@ -1218,7 +1439,7 @@ impl EarleyParser {
             text: tokenizer.get_text().to_string(),
             caret: tokenizer.caret(),
         }
-        .into())
+        .into()
     }
 }
 

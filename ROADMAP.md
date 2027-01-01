@@ -5,7 +5,6 @@ This roadmap lists what we plan to work on next. It has no fixed dates. Each rel
 ## Near term (next 1–2 minor releases)
 
 - **Make the ambiguity example reliable.** `crates/swiftlet/examples/ambiguity_grammar.rs` has a TODO saying it has failed intermittently. Make it deterministic and run it in CI.
-- **Skip the tree in `parse_with` for Earley.** Earley still builds a tree first for grammars with conflicts, so `parse_with` gives no speed-up there.
 
 ## Medium term
 
