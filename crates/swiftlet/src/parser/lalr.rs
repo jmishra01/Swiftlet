@@ -109,17 +109,37 @@ impl Automaton {
         let mut states = Vec::new();
         // The last state that each non-terminal was expanded in.
         let mut expanded_in = vec![usize::MAX; grammar.non_terminals.len()];
+        // The last state that each symbol was found in, and its place in `moved` there.
+        let symbols = grammar.terminals.len() + grammar.non_terminals.len();
+        let mut found_in = vec![(usize::MAX, 0); symbols];
+        // The first `used` entries belong to the current state. The others keep their buffers.
+        let mut moved: Vec<(SymbolId, Vec<Item>)> = Vec::new();
+        let mut pending = Vec::new();
 
         while let Some(kernel) = kernels.get_index(states.len()) {
             let mut complete = Vec::new();
-            let mut moved: IndexMap<SymbolId, Vec<Item>, FxBuildHasher> = IndexMap::default();
-            let mut pending = kernel.clone();
+            let mut used = 0;
+            pending.clone_from(kernel);
             while let Some((rule, dot)) = pending.pop() {
                 let Some(&symbol) = grammar.expansions[rule].get(dot) else {
                     complete.push(rule);
                     continue;
                 };
-                moved.entry(symbol).or_default().push((rule, dot + 1));
+                let number = match symbol {
+                    SymbolId::Terminal(id) => id,
+                    SymbolId::NonTerminal(id) => grammar.terminals.len() + id,
+                };
+                let (state, place) = &mut found_in[number];
+                if *state != states.len() {
+                    (*state, *place) = (states.len(), used);
+                    if used == moved.len() {
+                        moved.push((symbol, Vec::new()));
+                    }
+                    moved[used].0 = symbol;
+                    moved[used].1.clear();
+                    used += 1;
+                }
+                moved[*place].1.push((rule, dot + 1));
                 if let SymbolId::NonTerminal(id) = symbol
                     && expanded_in[id] != states.len()
                 {
@@ -128,11 +148,14 @@ impl Automaton {
                 }
             }
 
-            let next = moved
-                .into_iter()
-                .map(|(symbol, mut kernel)| {
+            let next = moved[..used]
+                .iter_mut()
+                .map(|(symbol, kernel)| {
                     kernel.sort_unstable();
-                    (symbol, kernels.insert_full(kernel).0)
+                    // Most kernels are known already.
+                    let known = kernels.get_index_of(kernel.as_slice());
+                    let target = known.unwrap_or_else(|| kernels.insert_full(kernel.clone()).0);
+                    (*symbol, target)
                 })
                 .collect();
             states.push(State { complete, next });
@@ -261,28 +284,63 @@ impl Automaton {
     }
 }
 
-/// Grows every set of terminals until it contains the sets it depends on, `depends_on[i]` for set
+/// Adds to every set of terminals the sets it depends on, directly or not: `depends_on[i]` for set
 /// `i`. Each set takes up `words` words of `sets`.
+///
+/// This visits each set once, with the algorithm of DeRemer and Pennello. Sets that depend on each
+/// other are the same in the end.
 fn propagate(sets: &mut [u64], words: usize, depends_on: &[Vec<usize>]) {
-    let mut dependents: Vec<Vec<usize>> = vec![Vec::new(); depends_on.len()];
-    for (index, sources) in depends_on.iter().enumerate() {
-        for &source in sources {
-            if source != index {
-                dependents[source].push(index);
-            }
+    const DONE: usize = usize::MAX;
+
+    /// Adds set `from` to set `to`, which belongs together with whatever `from` belongs to.
+    fn add(sets: &mut [u64], words: usize, lowest: &mut [usize], to: usize, from: usize) {
+        for word in 0..words {
+            sets[to * words + word] |= sets[from * words + word];
         }
+        lowest[to] = lowest[to].min(lowest[from]);
     }
-    let mut pending: Vec<usize> = (0..depends_on.len()).collect();
-    let mut is_pending = vec![true; depends_on.len()];
-    let mut terminals = vec![0; words];
-    while let Some(source) = pending.pop() {
-        is_pending[source] = false;
-        terminals.copy_from_slice(&sets[source * words..][..words]);
-        for &index in &dependents[source] {
-            let has_grown = add_terminals(&mut sets[index * words..][..words], &terminals);
-            if has_grown && !is_pending[index] {
-                is_pending[index] = true;
-                pending.push(index);
+
+    // The sets on the way that are not done, and the lowest place in there that each set reaches,
+    // counted from 1. It is 0 for sets that were not visited.
+    let mut open: Vec<usize> = Vec::new();
+    let mut lowest = vec![0; depends_on.len()];
+    // The set to visit, its place in `open`, and how many of its sources were visited.
+    let mut visits: Vec<(usize, usize, usize)> = Vec::new();
+    for first in 0..depends_on.len() {
+        if lowest[first] != 0 {
+            continue;
+        }
+        let mut next = Some(first);
+        loop {
+            if let Some(set) = next.take() {
+                open.push(set);
+                lowest[set] = open.len();
+                visits.push((set, open.len(), 0));
+            }
+            let Some((set, place, visited)) = visits.last_mut() else {
+                break;
+            };
+            let (set, place) = (*set, *place);
+            if let Some(&source) = depends_on[set].get(*visited) {
+                *visited += 1;
+                if lowest[source] == 0 {
+                    next = Some(source);
+                } else {
+                    add(sets, words, &mut lowest, set, source);
+                }
+                continue;
+            }
+            visits.pop();
+            if lowest[set] == place {
+                // The sets above depend on this one, and it depends on them.
+                for other in open.drain(place - 1..) {
+                    lowest[other] = DONE;
+                    let from = set * words;
+                    sets.copy_within(from..from + words, other * words);
+                }
+            }
+            if let Some(&(dependent, ..)) = visits.last() {
+                add(sets, words, &mut lowest, dependent, set);
             }
         }
     }

@@ -6,6 +6,7 @@
 - Threads that share a parser no longer slow each other down. On a SQL grammar, six threads with one LALR parser parse about twice as many texts per second. With Earley, this helps most for ambiguous grammars: with `Ambiguity::Explicit`, four threads that shared a parser were slower than one. Each thread now has its own regexes and names, which takes a little more memory.
 
 ### Performance
+- The tables of LALR parsers take about 30% to 65% less time to build. Earley uses the same tables once a program has parsed enough text, so a program that stops soon after that now loses at most about 16% of its time, not 34%, in our tests with 13 grammars.
 - Python: parsing a text takes about 2% to 6% less time than in 0.8.0. In 0.9.0, it took longer than in 0.8.0. This was measured with arithmetic, JSON and SQL grammars. ([#118](https://github.com/jmishra01/Swiftlet/pull/118), [#119](https://github.com/jmishra01/Swiftlet/pull/119))
 
 ### Fixed

@@ -589,6 +589,12 @@ impl TerminalDef {
         }
     }
 
+    /// Returns the bytes that a match may start with, as a set of 256 bits. `None` if a match may be
+    /// empty, or if that is unknown. Then it may start with any byte and at the end of the text.
+    pub(crate) fn first_bytes(&self) -> Option<&[u64; 4]> {
+        self.first_bytes.as_ref().map(|bytes| &bytes.0)
+    }
+
     /// Returns whether the terminal is a single byte other than a line break.
     pub(crate) fn is_plain_byte(&self) -> bool {
         matches!(&self.pattern, Pattern::PatternStr(text) if text.len() == 1 && text != "\n")
