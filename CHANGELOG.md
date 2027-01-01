@@ -7,6 +7,9 @@
 - An alternative can be empty: `x: | "a"` and `x: "a" |` are the same as `x: "a"?`. With a name, such as `x: INT | -> missing`, it gets a node of its own. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
 - `!rule` keeps the strings of one rule in the tree if `keep_all_tokens` is false. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
 
+### Fixed
+- Python: `get_start()` and `get_end()` of a `Tree` no longer fail if its first or last child has no tokens, such as the node of a rule that matched nothing. They use the first and last token that is there. A tree without any token still raises a `RuntimeError`. ([#145](https://github.com/jmishra01/Swiftlet/issues/145))
+
 ### Rust: v0.11.0 & Python: v0.11.0 & npm: v0.11.0 - 2027-01-01
 
 Changes in `v0.10.2..v0.11.0`

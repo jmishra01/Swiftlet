@@ -125,6 +125,30 @@ class RegressionTests(unittest.TestCase):
                     self.assertEqual(len(token), len(found))
                 self.assertEqual((tree.get_start(), tree.get_end()), (0, len(text)))
 
+    def test_empty_children_do_not_hide_the_position_of_a_tree(self) -> None:
+        grammar = """
+        start: none nested "a" "b" nested none
+        nested: none none
+        none: |
+        """
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                tree = Swiftlet(grammar, algorithm=algorithm).parse("ab")
+                self.assertEqual((tree.get_start(), tree.get_end()), (0, 2))
+                # It only has empty trees.
+                nested = tree.get_children()[1]
+                for position in (nested.get_start, nested.get_end):
+                    with self.assertRaisesRegex(RuntimeError, "has no tokens"):
+                        position()
+
+    def test_position_ignores_strings_that_were_left_out(self) -> None:
+        parser = Swiftlet(
+            'start: "(" x ")" y\nx: "-" INT\ny: "!"\n%import INT',
+            keep_all_tokens=False,
+        )
+        tree = parser.parse("(-12)!")
+        self.assertEqual((tree.get_start(), tree.get_end()), (2, 4))
+
     def test_bad_grammars_raise_instead_of_ending_the_process(self) -> None:
         for grammar in (
             "start: T\nT: /(/",
@@ -148,6 +172,15 @@ def run(algorithm):
     parser = Swiftlet('start: "(" start ")" | X\\nX: "x"', algorithm=algorithm)
     tree = parser.parse("(" * depth + "x" + ")" * depth)
     assert (tree.get_start(), tree.get_end()) == (0, 2 * depth + 1)
+    empty = Swiftlet('start: y "a" y\\ny: "(" y ")" |', algorithm=algorithm, keep_all_tokens=False)
+    tree_with_empty = empty.parse("(" * depth + ")" * depth + "a")
+    try:
+        tree_with_empty.get_end()
+    except RuntimeError:
+        pass
+    else:
+        raise AssertionError("there is no token")
+    del tree_with_empty
     assert not tree.contains_tree("missing")
     assert len(str(tree)) > depth and len(repr(tree)) > depth
     assert [token.get_start() for token in tree.find_token("X")] == [depth]

@@ -240,7 +240,7 @@ compare the results for ambiguous grammars.
 - **There is no column.** Calculate it from the text, starting at 1 as in Lark:
   `token.get_start() - text.rfind("\n", 0, token.get_start())`
 - **The position of a tree comes from the tokens in it.** Strings that were left out do not count, and there is a
-  `RuntimeError` if the tree, or its first or last child, has no tokens.
+  `RuntimeError` if the tree has no tokens. Up to 0.11.0, this also happens if only its first or last child has none.
 - **Trees are only equal to themselves.** To compare two, for example in a test, compare `str(tree)`.
 - **Trees and parsers cannot be pickled.** Create the parser again in each process.
 
