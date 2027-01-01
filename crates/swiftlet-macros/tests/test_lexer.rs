@@ -149,3 +149,28 @@ fn other_tokens_are_tried() {
         8,
     );
 }
+
+grammar! { Names, algorithm = LALR, r#"
+    start: "DELETE"i "FROM" NAME alias? where?
+    alias: NAME | "für"i NAME
+    where: "WHERE"i NAME
+    NAME: /\w+/i
+    %ignore " "
+    %reserve NAME except "FROM"
+"# }
+
+#[test]
+fn reserved_words_work() {
+    let pieces = [
+        "DELETE FROM ",
+        "t ",
+        "where ",
+        "WHERE",
+        "FROM ",
+        "From ",
+        "FÜR ",
+        "é",
+        "d",
+    ];
+    check(Names::parser(), Names::GRAMMAR, Algorithm::LALR, &pieces, 5);
+}

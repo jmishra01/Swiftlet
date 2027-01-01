@@ -78,6 +78,7 @@ measured and how to run them yourself.
 * LALR(1) parser builds much smaller tables than CLR, so it is quicker to create. It rejects a few grammars that CLR accepts.
 * EBNF base grammar
 * Operator precedence and associativity with `%left` and `%right`.
+* Reserved words with `%reserve`, so that keywords are never read as names.
 * Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 * Builds a parse-tree (AST) based on the grammar.
 * Display each step of parser, when debug set true.

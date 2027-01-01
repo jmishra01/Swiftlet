@@ -1,0 +1,431 @@
+[
+  {
+    "name": "names can be keywords without %reserve",
+    "grammar": [
+      "start: \"DELETE\"i \"FROM\"i NAME alias? where?",
+      "alias: NAME",
+      "where: \"WHERE\"i NAME",
+      "NAME: /[a-z_]+/i",
+      "%ignore \" \""
+    ],
+    "texts": [
+      {
+        "text": "DELETE FROM t WHERE",
+        "tree": [
+          "start",
+          {
+            "DELETE": "DELETE"
+          },
+          {
+            "FROM": "FROM"
+          },
+          {
+            "NAME": "t"
+          },
+          [
+            "alias",
+            {
+              "NAME": "WHERE"
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "reserved words are not names",
+    "grammar": [
+      "start: \"DELETE\"i \"FROM\"i NAME alias? where?",
+      "alias: NAME",
+      "where: \"WHERE\"i NAME",
+      "NAME: /[a-z_]+/i",
+      "%ignore \" \"",
+      "%reserve NAME"
+    ],
+    "texts": [
+      {
+        "text": "DELETE FROM t WHERE x",
+        "tree": [
+          "start",
+          {
+            "DELETE": "DELETE"
+          },
+          {
+            "FROM": "FROM"
+          },
+          {
+            "NAME": "t"
+          },
+          [
+            "where",
+            {
+              "WHERE": "WHERE"
+            },
+            {
+              "NAME": "x"
+            }
+          ]
+        ]
+      },
+      {
+        "text": "DELETE FROM wherever her",
+        "tree": [
+          "start",
+          {
+            "DELETE": "DELETE"
+          },
+          {
+            "FROM": "FROM"
+          },
+          {
+            "NAME": "wherever"
+          },
+          [
+            "alias",
+            {
+              "NAME": "her"
+            }
+          ]
+        ]
+      },
+      {
+        "text": "DELETE FROM t WHERE",
+        "error": {
+          "line": 1,
+          "column": 20,
+          "unexpected": "end of the text",
+          "expected": "NAME"
+        }
+      },
+      {
+        "text": "DELETE FROM wHere",
+        "error": {
+          "line": 1,
+          "column": 13,
+          "unexpected": "\"wHere\"",
+          "expected": "NAME",
+          "hint": "\"wHere\" is a reserved word, so it is not a NAME."
+        }
+      },
+      {
+        "text": "DELETE FROM t x from",
+        "error": {
+          "line": 1,
+          "column": 17,
+          "unexpected": "\"from\"",
+          "expected": "WHERE"
+        }
+      }
+    ]
+  },
+  {
+    "name": "exceptions from reserved words",
+    "grammar": [
+      "start: \"DELETE\"i \"FROM\"i NAME alias? where?",
+      "alias: NAME",
+      "where: \"WHERE\"i NAME",
+      "NAME: /[a-z_]+/i",
+      "%ignore \" \"",
+      "%reserve NAME except (\"WHERE\"i, \"FROM\"i)"
+    ],
+    "texts": [
+      {
+        "text": "DELETE FROM from WHERE",
+        "tree": [
+          "start",
+          {
+            "DELETE": "DELETE"
+          },
+          {
+            "FROM": "FROM"
+          },
+          {
+            "NAME": "from"
+          },
+          [
+            "alias",
+            {
+              "NAME": "WHERE"
+            }
+          ]
+        ]
+      },
+      {
+        "text": "DELETE FROM delete",
+        "error": {
+          "line": 1,
+          "column": 13,
+          "unexpected": "\"delete\"",
+          "expected": "NAME",
+          "hint": "\"delete\" is a reserved word, so it is not a NAME."
+        }
+      }
+    ]
+  },
+  {
+    "name": "a reserved word that one rule allows",
+    "grammar": [
+      "start: \"a\" NAME | \"b\" (NAME | \"a\")",
+      "NAME: /[a-z]+/",
+      "%ignore \" \"",
+      "%reserve NAME"
+    ],
+    "texts": [
+      {
+        "text": "b a",
+        "tree": [
+          "start",
+          {
+            "B": "b"
+          },
+          {
+            "A": "a"
+          }
+        ]
+      },
+      {
+        "text": "a a",
+        "error": {
+          "line": 1,
+          "column": 3,
+          "unexpected": "\"a\"",
+          "expected": "NAME",
+          "hint": "\"a\" is a reserved word, so it is not a NAME."
+        }
+      }
+    ]
+  },
+  {
+    "name": "reserved words follow the case of the keyword",
+    "grammar": [
+      "start: (\"if\" | \"or\"i) NAME",
+      "NAME: /[a-z]+/i",
+      "%ignore \" \"",
+      "%reserve NAME"
+    ],
+    "texts": [
+      {
+        "text": "if IF",
+        "tree": [
+          "start",
+          {
+            "IF": "if"
+          },
+          {
+            "NAME": "IF"
+          }
+        ]
+      },
+      {
+        "text": "if if",
+        "error": {
+          "line": 1,
+          "column": 4,
+          "unexpected": "\"if\"",
+          "expected": "NAME",
+          "hint": "\"if\" is a reserved word, so it is not a NAME."
+        }
+      },
+      {
+        "text": "if Or",
+        "error": {
+          "line": 1,
+          "column": 4,
+          "unexpected": "\"Or\"",
+          "expected": "NAME",
+          "hint": "\"Or\" is a reserved word, so it is not a NAME."
+        }
+      }
+    ]
+  },
+  {
+    "name": "terminals made of strings are reserved",
+    "grammar": [
+      "start: NAME (WAY | BOTH | DIGIT)?",
+      "WAY: \"asc\"i | \"desc\"",
+      "BOTH: WAY \"x\"",
+      "DIGIT: \"0\"..\"9\"",
+      "UNUSED: \"free\"",
+      "NAME: /[a-z0-9]+/i",
+      "%ignore \" \"",
+      "%reserve NAME"
+    ],
+    "texts": [
+      {
+        "text": "free ASC",
+        "tree": [
+          "start",
+          {
+            "NAME": "free"
+          },
+          {
+            "WAY": "ASC"
+          }
+        ]
+      },
+      {
+        "text": "7",
+        "tree": [
+          "start",
+          {
+            "NAME": "7"
+          }
+        ]
+      },
+      {
+        "text": "DESC",
+        "tree": [
+          "start",
+          {
+            "NAME": "DESC"
+          }
+        ]
+      },
+      {
+        "text": "ASCx",
+        "error": {
+          "line": 1,
+          "column": 1,
+          "unexpected": "\"ASCx\"",
+          "expected": "NAME",
+          "hint": "\"ASCx\" is a reserved word, so it is not a NAME."
+        }
+      },
+      {
+        "text": "ASCX",
+        "tree": [
+          "start",
+          {
+            "NAME": "ASCX"
+          }
+        ]
+      },
+      {
+        "text": "desc",
+        "error": {
+          "line": 1,
+          "column": 1,
+          "unexpected": "\"desc\"",
+          "expected": "NAME",
+          "hint": "\"desc\" is a reserved word, so it is not a NAME."
+        }
+      }
+    ]
+  },
+  {
+    "name": "an exception can be a terminal, and except a rule",
+    "grammar": [
+      "start: except WAY",
+      "except: NAME",
+      "WAY: \"asc\" | \"desc\"",
+      "NAME: /[a-z]+/",
+      "%ignore \" \"",
+      "%reserve NAME except WAY"
+    ],
+    "texts": [
+      {
+        "text": "asc desc",
+        "tree": [
+          "start",
+          [
+            "except",
+            {
+              "NAME": "asc"
+            }
+          ],
+          {
+            "WAY": "desc"
+          }
+        ]
+      }
+    ]
+  },
+  {
+    "name": "reserved words outside ASCII",
+    "grammar": [
+      "start: \"für\"i NAME",
+      "NAME: /\\w+/",
+      "%ignore \" \"",
+      "%reserve NAME"
+    ],
+    "texts": [
+      {
+        "text": "für é",
+        "tree": [
+          "start",
+          {
+            "FÜR": "für"
+          },
+          {
+            "NAME": "é"
+          }
+        ]
+      },
+      {
+        "text": "für FÜR",
+        "error": {
+          "line": 1,
+          "column": 5,
+          "unexpected": "\"FÜR\"",
+          "expected": "NAME",
+          "hint": "\"FÜR\" is a reserved word, so it is not a NAME."
+        }
+      }
+    ]
+  },
+  {
+    "name": "reserving for a terminal that no rule uses",
+    "grammar": [
+      "start: \"a\"",
+      "NAME: /b/",
+      "%reserve NAME"
+    ],
+    "grammar_error": "`%reserve NAME` has no effect, because no rule uses 'NAME'."
+  },
+  {
+    "name": "reserving for a terminal that is not defined",
+    "grammar": [
+      "start: \"a\"",
+      "%reserve NAME"
+    ],
+    "grammar_error": "'NAME' is used, but it is not defined"
+  },
+  {
+    "name": "reserving twice",
+    "grammar": [
+      "start: \"a\" NAME",
+      "NAME: /b/",
+      "%reserve NAME",
+      "%reserve NAME"
+    ],
+    "grammar_error": "'NAME' has more than one `%reserve` line."
+  },
+  {
+    "name": "an exception that is not a keyword",
+    "grammar": [
+      "start: \"a\" NAME",
+      "NAME: /b/",
+      "%reserve NAME except \"c\""
+    ],
+    "grammar_error": "has the exception \"c\", which is not a keyword. No rule uses it."
+  },
+  {
+    "name": "an exception with the wrong case",
+    "grammar": [
+      "start: \"a\"i NAME",
+      "NAME: /b/",
+      "%reserve NAME except \"a\""
+    ],
+    "grammar_error": "Write it as the grammar does: \"a\"i."
+  },
+  {
+    "name": "an exception that is not made of strings",
+    "grammar": [
+      "start: \"a\" NAME B",
+      "NAME: /b/",
+      "B: /c/",
+      "%reserve NAME except B"
+    ],
+    "grammar_error": "has the exception B, which is not a keyword."
+  }
+]

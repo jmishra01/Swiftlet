@@ -110,6 +110,8 @@ pub struct Details {
     pub(crate) expected_names: Vec<String>,
     /// Whether the text ended too early, apart from text that the grammar ignores.
     pub(crate) is_at_end: bool,
+    /// The word that does not fit and the terminal that `%reserve` keeps it out of, if that is why.
+    pub(crate) reserved: Option<(String, String)>,
 }
 
 impl Details {
@@ -120,7 +122,13 @@ impl Details {
     }
 
     fn hint(&self, text: &str, location: usize) -> Option<String> {
-        text_hint(self.unexpected(text, location)?, &self.expected_names)
+        let word = self.unexpected(text, location)?;
+        if let Some((word, terminal)) = &self.reserved {
+            return Some(format!(
+                "{word:?} is a reserved word, so it is not a {terminal}."
+            ));
+        }
+        text_hint(word, &self.expected_names)
     }
 }
 

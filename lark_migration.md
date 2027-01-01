@@ -194,6 +194,10 @@ NAME: /[a-z]+/
 %ignore " "
 ```
 
+If a text does not parse with the keyword, Swiftlet tries it as a name. So in the grammar above, `if if` is the
+keyword and a name. Since 0.13.0, the line `%reserve NAME` keeps all keywords of the grammar out of `NAME`. Lark does not know
+this line.
+
 ## Creating a parser
 
 | Lark | Swiftlet |

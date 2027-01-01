@@ -24,9 +24,16 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Writes values one after another. Small numbers take one byte.
 #[derive(Default)]
+#[cfg_attr(test, derive(PartialEq))]
 pub(crate) struct Writer(Vec<u8>);
 
 impl Writer {
+    /// Reads what was written so far.
+    #[cfg(test)]
+    pub(crate) fn with_reader<T>(&self, read: impl FnOnce(&mut Reader) -> T) -> T {
+        read(&mut Reader(&self.0))
+    }
+
     pub(crate) fn number(&mut self, mut number: u64) {
         while number >= 0x80 {
             self.0.push(number as u8 | 0x80);
@@ -237,6 +244,8 @@ pub struct Terminal<'a> {
     pub number: usize,
     pub priority: isize,
     pub pattern: Pattern<'a>,
+    /// Words in lower case that may be reserved. If the terminal matches one, the tables decide.
+    pub reserved: Vec<&'a str>,
 }
 
 /// What the generated code for a parser depends on.
@@ -250,7 +259,8 @@ pub struct Description<'a> {
     pub rules: Vec<&'a str>,
 }
 
-/// Describes a CLR or LALR parser, and returns `None` for others.
+/// Describes a CLR or LALR parser. Returns `None` for others, and if ignored text depends on reserved
+/// words.
 pub fn describe(parser: &Parser) -> Option<Description<'_>> {
     let engine = &parser.parser_engine;
     let tables = engine.tables()?;
@@ -259,13 +269,20 @@ pub fn describe(parser: &Parser) -> Option<Description<'_>> {
             number: *number,
             priority: def.priority,
             pattern: def.describe(),
+            reserved: def
+                .reserved
+                .as_ref()
+                .map_or_else(Vec::new, |reserved| reserved.in_lower_case()),
         });
         terminals.collect()
     });
-    let ignored = engine.frontend().ignored_terminals().iter();
+    let ignored = engine.frontend().ignored_terminals();
+    if ignored.iter().any(|def| def.reserved.is_some()) {
+        return None;
+    }
     Some(Description {
         expected: expected.collect(),
-        ignored: ignored.map(|def| def.describe()).collect(),
+        ignored: ignored.iter().map(|def| def.describe()).collect(),
         rules: tables.names().iter().map(|name| name.as_str()).collect(),
     })
 }

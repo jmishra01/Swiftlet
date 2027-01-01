@@ -2,6 +2,7 @@ use crate::ast::NodeName;
 use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
 use crate::lookahead::{Lookahead, Split};
+use crate::reserved::Reserved;
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Match, Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -402,6 +403,8 @@ pub struct TerminalDef {
     /// The lookaheads at the start and the end of the regex. The fields above are about the part in
     /// between then.
     lookaheads: Lookaheads,
+    /// Words that are keywords instead, because of `%reserve`.
+    pub(crate) reserved: Option<Arc<Reserved>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -473,6 +476,7 @@ impl TerminalDef {
             has_newlines: value.contains('\n'),
             scanner: None,
             lookaheads: Lookaheads::default(),
+            reserved: None,
         }
     }
 
@@ -542,6 +546,7 @@ impl TerminalDef {
             has_newlines: hir.as_ref().is_none_or(may_contain_newline),
             scanner: hir.as_ref().and_then(Scanner::new),
             lookaheads,
+            reserved: None,
         })
     }
 
@@ -598,6 +603,9 @@ impl TerminalDef {
                 lookahead.write(writer);
             });
         }
+        writer.option(self.reserved.as_ref(), |writer, reserved| {
+            reserved.write(writer);
+        });
     }
 
     pub(crate) fn read(reader: &mut Reader, name: Arc<Symbol>) -> Option<Self> {
@@ -638,6 +646,7 @@ impl TerminalDef {
                 before: reader.option(Lookahead::read)?,
                 after: reader.option(Lookahead::read)?,
             },
+            reserved: reader.option(Reserved::read)?.map(Arc::new),
         })
     }
 
@@ -694,6 +703,39 @@ impl TerminalDef {
     /// Like `capture`, for a text whose first byte `can_start_with` has accepted.
     #[inline]
     fn capture_rest(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
+        let found = self.capture_any(text, thread)?;
+        match &self.reserved {
+            Some(reserved) if reserved.contains(&text[..found.0]) => None,
+            _ => Some(found),
+        }
+    }
+
+    /// Returns whether a match may start like `word`, which is in lower case, or like the same word
+    /// in upper case.
+    pub(crate) fn may_start(&self, word: &str) -> bool {
+        let Some(first) = word.bytes().next() else {
+            return false;
+        };
+        !first.is_ascii()
+            || self.can_start_with(Some(first))
+            || self.can_start_with(Some(first.to_ascii_uppercase()))
+    }
+
+    /// Returns the word at the start of `text` that the terminal only does not match because it is
+    /// reserved.
+    fn reserved_word<'t>(&self, text: &'t str, thread: ThreadKey) -> Option<&'t str> {
+        let reserved = self.reserved.as_ref()?;
+        if !self.can_start_with(text.as_bytes().first().copied()) {
+            return None;
+        }
+        let (length, _) = self.capture_any(text, thread)?;
+        let word = &text[..length];
+        reserved.contains(word).then_some(word)
+    }
+
+    /// Like `capture_rest`, but also matches reserved words.
+    #[inline]
+    fn capture_any(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
         if let Pattern::PatternStr(literal) = &self.pattern
             && literal.len() == 1
         {
@@ -1033,6 +1075,19 @@ impl Tokenizer {
     /// Returns the `(line, column)` pair that errors are reported at.
     pub(crate) fn get_line_column(&self) -> (usize, usize) {
         self.line_column(self.error_start())
+    }
+
+    /// Returns the next word and the first of the `expected` terminals that would match it if it
+    /// were not reserved.
+    pub(crate) fn reserved_word<'d>(
+        &self,
+        expected: impl IntoIterator<Item = &'d Arc<TerminalDef>>,
+    ) -> Option<(String, String)> {
+        let text = &self.text[self.error_start()..];
+        expected.into_iter().find_map(|def| {
+            let word = def.reserved_word(text, self.thread)?;
+            Some((word.to_string(), def.display_name()))
+        })
     }
 
     /// Returns the original tokenizer input text.

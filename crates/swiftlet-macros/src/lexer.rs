@@ -3,6 +3,7 @@
 use crate::automaton::{ASCII, Machine, Other, State};
 use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
+use std::collections::BTreeMap;
 use swiftlet::compiled::{Description, Terminal};
 
 /// Limits the size of the code. The sets with the fewest states come first.
@@ -54,6 +55,7 @@ pub(crate) fn expand(description: &Description) -> Option<TokenStream> {
             number: 0,
             priority: 0,
             pattern: pattern.clone(),
+            reserved: Vec::new(),
         })
         .collect();
     let ignored = Machine::new(&ignored)?;
@@ -98,6 +100,7 @@ pub(crate) fn expand(description: &Description) -> Option<TokenStream> {
         .map(|((_, machine), name)| expand_machine(name, machine, &mut loops))
         .collect();
     let tables = loops.expand();
+    let is_reserved = expand_reserved(description);
     Some(quote! {
         #[allow(clippy::all, clippy::pedantic, unused)]
         fn next_token(
@@ -121,9 +124,12 @@ pub(crate) fn expand(description: &Description) -> Option<TokenStream> {
                 _ => return ::std::option::Option::None,
             };
             let bytes = text.as_bytes();
+            #is_reserved
             #skip_ignored
             match find(bytes, start) {
-                ::std::option::Option::Some((terminal, end)) if terminal != UNCLEAR => {
+                ::std::option::Option::Some((terminal, end))
+                    if terminal != UNCLEAR && !is_reserved(terminal, &text[start..end]) =>
+                {
                     ::std::option::Option::Some(::swiftlet::compiled::Found {
                         terminal,
                         start,
@@ -134,6 +140,58 @@ pub(crate) fn expand(description: &Description) -> Option<TokenStream> {
             }
         }
     })
+}
+
+/// Returns the function `is_reserved`, which finds the matches that may be reserved words.
+fn expand_reserved(description: &Description) -> TokenStream {
+    let terminals: BTreeMap<usize, &[&str]> = description
+        .expected
+        .iter()
+        .flatten()
+        .filter(|terminal| !terminal.reserved.is_empty())
+        .map(|terminal| (terminal.number, terminal.reserved.as_slice()))
+        .collect();
+    if terminals.is_empty() {
+        return quote! {
+            #[inline(always)]
+            fn is_reserved(_: usize, _: &str) -> bool {
+                false
+            }
+        };
+    }
+    let lengths = terminals.values().flat_map(|words| words.iter());
+    let longest = lengths.map(|word| word.len()).max().unwrap_or(0);
+    let numbers: Vec<usize> = terminals.keys().copied().collect();
+    let arms = terminals.iter().map(|(number, words)| {
+        let words = words
+            .iter()
+            .map(|word| Literal::byte_string(word.as_bytes()));
+        quote!(#number => ::std::matches!(lower, #(#words)|*),)
+    });
+    quote! {
+        fn is_reserved(terminal: usize, word: &str) -> bool {
+            if !::std::matches!(terminal, #(#numbers)|*) {
+                return false;
+            }
+            let mut buffer = [0u8; #longest];
+            let other: ::std::string::String;
+            let lower: &[u8] = if !word.is_ascii() {
+                other = word.chars().flat_map(char::to_lowercase).collect();
+                other.as_bytes()
+            } else if word.len() > #longest {
+                return false;
+            } else {
+                let lower = &mut buffer[..word.len()];
+                lower.copy_from_slice(word.as_bytes());
+                lower.make_ascii_lowercase();
+                lower
+            };
+            match terminal {
+                #(#arms)*
+                _ => false,
+            }
+        }
+    }
 }
 
 /// Returns a function that runs `machine` from an offset on. It returns the terminal and the end of
