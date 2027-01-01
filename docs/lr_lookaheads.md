@@ -6,8 +6,8 @@ parsing loop and only differ in how they find out which lookaheads are right.
 
 | Algorithm | What it uses | Where |
 |---|---|---|
-| CLR | FIRST, with lookaheads kept in each item | [clr.rs](crates/swiftlet/src/parser/clr.rs) |
-| LALR | FOLLOW for each state, not for the whole grammar | [lalr.rs](crates/swiftlet/src/parser/lalr.rs) |
+| CLR | FIRST, with lookaheads kept in each item | [clr.rs](../crates/swiftlet/src/parser/clr.rs) |
+| LALR | FOLLOW for each state, not for the whole grammar | [lalr.rs](../crates/swiftlet/src/parser/lalr.rs) |
 
 Contents:
 
@@ -296,7 +296,7 @@ merging, it already did in one of the CLR states.
 
 The hint in the error message knows the difference. It looks at the CLR states that LALR merged, and
 only suggests a priority where no valid text is lost. See
-[lalr_conflicts.rs](crates/swiftlet/src/parser/lalr_conflicts.rs).
+[lalr_conflicts.rs](../crates/swiftlet/src/parser/lalr_conflicts.rs).
 
 ------------------------------------------------------------------------
 
@@ -309,5 +309,5 @@ The output has more rules and states than the examples here, because Swiftlet pu
 rule into helper rules such as `_or_expr_1`. For the grammar in [section 2](#2-how-clr-builds-its-states),
 it prints 24 states for CLR and 16 for LALR, instead of 19 and 13.
 
-The test `lookaheads_match_merged_canonical_states` in [lalr.rs](crates/swiftlet/src/parser/lalr.rs)
+The test `lookaheads_match_merged_canonical_states` in [lalr.rs](../crates/swiftlet/src/parser/lalr.rs)
 checks that the lookaheads of LALR are the same as those of CLR after merging its states.
