@@ -166,6 +166,7 @@ impl Expected {
 
 /// An entry of the action table that neither precedence nor priority decides.
 pub(crate) struct Conflict {
+    /// What is left after `%left` and `%right`.
     pub(crate) actions: Vec<ParseAction>,
     /// The description and the hint for the error, once it was needed.
     pub(crate) text: OnceLock<(String, String)>,
@@ -262,13 +263,7 @@ impl LrTable {
                 add_terminals(&mut known, terminals);
             }
             for id in numbers_in(&clashing) {
-                let mut choices = state.actions(id);
-                apply_precedence(
-                    frontend.get_parser(),
-                    rules,
-                    &grammar.terminals[id],
-                    &mut choices,
-                );
+                let choices = state.choices(frontend, grammar, id);
                 row[id] = decide(rules, &choices, use_priorities);
                 if row[id] == Cell::Conflict {
                     let conflict = Conflict {
@@ -434,6 +429,11 @@ impl LrTable {
         &self.terminals[terminal]
     }
 
+    /// Returns everything that is behind a `Cell::Conflict`, by state and terminal.
+    pub(crate) fn conflicts(&self) -> &FxHashMap<(usize, usize), Conflict> {
+        &self.conflicts
+    }
+
     /// Returns what is behind a `Cell::Conflict`.
     pub(crate) fn conflict(&self, state: usize, terminal: usize) -> &Conflict {
         &self.conflicts[&(state, terminal)]
@@ -520,6 +520,19 @@ impl LrState {
             .into_iter()
             .chain(finished.map(|(action, _)| *action))
             .collect()
+    }
+
+    /// Like `actions`, but leaves out those that `%left` and `%right` rule out.
+    pub(crate) fn choices(
+        &self,
+        frontend: &GrammarRuntime,
+        grammar: &LrGrammar,
+        terminal: usize,
+    ) -> Vec<ParseAction> {
+        let mut choices = self.actions(terminal);
+        let symbol = &grammar.terminals[terminal];
+        apply_precedence(frontend.get_parser(), &grammar.rules, symbol, &mut choices);
+        choices
     }
 }
 

@@ -15,6 +15,7 @@ use crate::{
     lexer::{Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
+    parser::lalr_conflicts::SplitConflicts,
     parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
@@ -23,7 +24,7 @@ use crate::{
 use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::iter::Iterator;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thread_local::ThreadLocal;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
@@ -297,6 +298,9 @@ pub(crate) struct LrParser {
     is_generated: bool,
     lexer: Option<Lexer>,
     labels: ThreadLocal<Labels>,
+    /// What CLR does where these LALR tables have conflicts, once a hint needed it. It is `None`
+    /// inside if that would take too long.
+    split_conflicts: OnceLock<Option<SplitConflicts>>,
 }
 
 /// What reducing by a rule does, without having to look at the rule itself.
@@ -409,6 +413,7 @@ impl LrParser {
             is_generated: false,
             lexer: None,
             labels: ThreadLocal::new(),
+            split_conflicts: OnceLock::new(),
         }
     }
 
@@ -500,7 +505,7 @@ impl LrParser {
             let symbol = self.table.symbol(terminal);
             (
                 self.describe_conflict(state, symbol, &conflict.actions),
-                self.conflict_hint(symbol, &conflict.actions),
+                self.conflict_hint(state, terminal, &conflict.actions),
             )
         });
         ParseError::Conflict {
@@ -550,9 +555,11 @@ impl LrParser {
     }
 
     /// Suggests how to settle the conflict between `actions` when `terminal` comes next.
-    fn conflict_hint(&self, terminal: &Arc<Symbol>, actions: &[ParseAction]) -> String {
+    fn conflict_hint(&self, state: usize, terminal: usize, actions: &[ParseAction]) -> String {
         const EARLEY: &str = "Earley accepts this grammar as it is.";
 
+        let conflict = (state, terminal);
+        let terminal = self.table.symbol(terminal);
         let reduced: Vec<&Arc<Rule>> = actions
             .iter()
             .filter_map(|action| match action {
@@ -596,11 +603,7 @@ grammar. Later lines bind tighter. {EARLEY}"
                 };
             }
         }
-        let clr = if !can_shift && matches!(self.parser_conf.algorithm, Algorithm::LALR) {
-            "try CLR, which accepts a few more grammars than LALR. Or "
-        } else {
-            ""
-        };
+        let is_lalr = matches!(self.parser_conf.algorithm, Algorithm::LALR);
         // A priority belongs to a rule with a name, not to one of its alternatives.
         let mut names: Vec<String> = reduced
             .iter()
@@ -610,12 +613,65 @@ grammar. Later lines bind tighter. {EARLEY}"
         names.sort();
         names.dedup();
         if !can_shift && names.len() == actions.len() {
-            return format!(
-                "{clr}give the rule to prefer a priority, such as `{}.2: …`. {EARLEY}",
-                names[0]
-            );
+            let hint = if is_lalr {
+                self.lalr_priority_hint(conflict, &names)
+            } else {
+                format!(
+                    "give the rule to prefer a priority, such as `{}.2: …`.",
+                    names[0]
+                )
+            };
+            return format!("{hint} {EARLEY}");
         }
+        let clr = if !can_shift && is_lalr {
+            "try CLR, which accepts a few more grammars than LALR. Or "
+        } else {
+            ""
+        };
         format!("{clr}change the rules so that the next token decides. {EARLEY}")
+    }
+
+    /// Suggests how to settle a conflict of LALR between the rules in `names`, which could all
+    /// get a priority.
+    ///
+    /// LALR can have the conflict only because it merges states. A priority then makes it reject
+    /// valid texts.
+    fn lalr_priority_hint(&self, (state, terminal): (usize, usize), names: &[String]) -> String {
+        let split = self.split_conflicts.get_or_init(|| {
+            let start = non_terms!(self.parser_conf.start);
+            SplitConflicts::new(&self.parser_frontend, start, &self.table)
+        });
+        let any = &names[0];
+        let Some(split) = split else {
+            return format!(
+                "try CLR, which accepts a few more grammars than LALR. If CLR has this conflict \
+too, give the rule to prefer a priority there, such as `{any}.2: …`."
+            );
+        };
+        if !split.is_in_clr(state, terminal) {
+            return "try CLR, which does not have this conflict.".to_string();
+        }
+        let safe: Vec<&String> = names
+            .iter()
+            .filter(|name| {
+                split.can_prefer(&self.table, |rule| {
+                    self.rules[rule].origin.as_str() == name.as_str()
+                })
+            })
+            .collect();
+        match safe.as_slice() {
+            [] => format!(
+                "use CLR and give the rule to prefer a priority, such as `{any}.2: …`. With LALR, \
+a priority would reject valid texts."
+            ),
+            [name, ..] if safe.len() == names.len() => {
+                format!("give the rule to prefer a priority, such as `{name}.2: …`.")
+            }
+            [name, ..] => format!(
+                "give `{name}` a priority, as in `{name}.2: …`. With LALR, preferring another rule \
+here would reject valid texts."
+            ),
+        }
     }
 
     /// Returns whether `rule` ends with an operand that the operator `next` can also follow, as in
@@ -1522,5 +1578,26 @@ impl LrParser {
             caret,
         })
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_grammar::load_grammar;
+    use crate::parser::lalr::LalrParser;
+
+    /// The hint has to be right for both kinds of conflict if nobody knows which one it is.
+    #[test]
+    fn hints_for_very_large_grammars_start_with_clr() {
+        let frontend = load_grammar("start: x | y\nx: \"a\"\ny: \"a\"\n").unwrap();
+        let config = Arc::new(ParserConfig::default().algorithm(Algorithm::LALR));
+        let lalr = LalrParser::table_parser(frontend, config, true);
+        assert!(lalr.split_conflicts.set(None).is_ok());
+        let hint = lalr.check().unwrap_err().hint().unwrap();
+        assert!(
+            hint.starts_with("try CLR, which accepts a few more grammars than LALR. If CLR has"),
+            "{hint}"
+        );
     }
 }

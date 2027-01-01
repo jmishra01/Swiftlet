@@ -38,7 +38,7 @@ struct Rest {
 
 /// What the construction of the automaton needs to know about the grammar.
 pub(crate) struct ClrGrammar {
-    grammar: LrGrammar,
+    pub(crate) grammar: LrGrammar,
     /// What follows each symbol of each rule.
     rests: Vec<Vec<Rest>>,
 }
@@ -235,17 +235,38 @@ struct State {
     next: Vec<(SymbolId, usize)>,
 }
 
+impl State {
+    /// Turns the items into actions. `root` is the augmented start rule.
+    fn finish(self, root: usize) -> LrState {
+        let action = |rule| match rule {
+            _ if rule == root => ParseAction::Accepted,
+            _ => ParseAction::Reduce(rule),
+        };
+        let complete = self.complete.into_iter();
+        LrState {
+            next: self.next,
+            finished: complete
+                .map(|item| (action(item.rule), item.lookaheads))
+                .collect(),
+        }
+    }
+}
+
 /// The canonical LR(1) automaton.
 pub(crate) struct Automaton {
     /// The items that each state starts from, sorted. They determine all its other items, so a
     /// known state is recognized without computing those.
-    #[cfg_attr(not(feature = "debug"), allow(dead_code))]
     kernels: IndexSet<Vec<Item>, FxBuildHasher>,
     states: Vec<State>,
 }
 
 impl Automaton {
     pub(crate) fn new(grammar: &ClrGrammar) -> Self {
+        Self::with_limit(grammar, usize::MAX).expect("there is no limit")
+    }
+
+    /// Creates the automaton unless its states have more than `max_items` items in total.
+    pub(crate) fn with_limit(grammar: &ClrGrammar, max_items: usize) -> Option<Self> {
         let mut end = vec![0; grammar.grammar.words];
         add_terminal(&mut end, END);
         let start = Item {
@@ -255,11 +276,14 @@ impl Automaton {
         };
         let mut kernels: IndexSet<Vec<Item>, FxBuildHasher> = IndexSet::from_iter([vec![start]]);
         let mut states = Vec::new();
+        let mut items_left = max_items;
 
         while let Some(kernel) = kernels.get_index(states.len()) {
             let mut complete = Vec::new();
             let mut moved: IndexMap<SymbolId, Vec<Item>, FxBuildHasher> = IndexMap::default();
-            for mut item in grammar.closure(kernel) {
+            let items = grammar.closure(kernel);
+            items_left = items_left.checked_sub(items.len())?;
+            for mut item in items {
                 match grammar.grammar.expansions[item.rule].get(item.dot) {
                     Some(symbol) => {
                         item.dot += 1;
@@ -277,26 +301,24 @@ impl Automaton {
                 .collect();
             states.push(State { complete, next });
         }
-        Self { kernels, states }
+        Some(Self { kernels, states })
+    }
+
+    /// Returns the items that each state starts from, and what the tables need of the state.
+    pub(crate) fn into_kernels_and_states(
+        self,
+        grammar: &ClrGrammar,
+    ) -> impl Iterator<Item = (Vec<Item>, LrState)> {
+        let root = grammar.grammar.rules.len() - 1;
+        let states = self.states.into_iter().map(move |state| state.finish(root));
+        self.kernels.into_iter().zip(states)
     }
 
     /// Leaves out what the tables do not need.
     fn into_states(self, grammar: &ClrGrammar) -> Vec<LrState> {
         let root = grammar.grammar.rules.len() - 1;
-        let action = |rule| match rule {
-            _ if rule == root => ParseAction::Accepted,
-            _ => ParseAction::Reduce(rule),
-        };
         let states = self.states.into_iter();
-        states
-            .map(|State { complete, next }| LrState {
-                next,
-                finished: complete
-                    .into_iter()
-                    .map(|item| (action(item.rule), item.lookaheads))
-                    .collect(),
-            })
-            .collect()
+        states.map(|state| state.finish(root)).collect()
     }
 
     /// Returns all items of each state.
