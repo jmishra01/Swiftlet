@@ -86,29 +86,25 @@ impl Expected {
     fn new(terminals: Vec<(usize, Arc<TerminalDef>)>) -> Self {
         let words = terminals.len().div_ceil(64);
         let mut rows = vec![0_u64; Self::ROWS * words];
-        for (index, (_, def)) in terminals.iter().enumerate() {
-            for row in 0..Self::ROWS {
-                if def.can_start_with(u8::try_from(row).ok()) {
-                    rows[row * words + index / 64] |= 1 << (index % 64);
-                }
-            }
-        }
         let mut only = Box::new([Only::None; 256]);
-        for (row, only) in only.iter_mut().enumerate() {
-            let mut matching = rows[row * words..(row + 1) * words]
-                .iter()
-                .enumerate()
-                .filter(|(_, bits)| **bits != 0);
-            if let (Some((word, bits)), None) = (matching.next(), matching.next())
-                && bits.is_power_of_two()
-            {
-                let index = word as u32 * 64 + bits.trailing_zeros();
-                let (id, def) = &terminals[index as usize];
-                *only = if def.is_plain_byte() {
-                    Only::Byte(*id as u32)
-                } else {
-                    Only::Other(index)
-                };
+        let mut is_taken = [false; 256];
+        for (index, (id, def)) in terminals.iter().enumerate() {
+            let entry = if def.is_plain_byte() {
+                Only::Byte(*id as u32)
+            } else {
+                Only::Other(index as u32)
+            };
+            let mut add = |row: usize| {
+                rows[row * words + index / 64] |= 1 << (index % 64);
+                if let Some(is_taken) = is_taken.get_mut(row) {
+                    only[row] = if *is_taken { Only::None } else { entry };
+                    *is_taken = true;
+                }
+            };
+            // Most terminals start with one or two bytes, so this does not try all of them.
+            match def.first_bytes() {
+                Some(bytes) => numbers_in(bytes).for_each(&mut add),
+                None => (0..Self::ROWS).for_each(&mut add),
             }
         }
         Self {
@@ -563,6 +559,50 @@ impl LrTable {
                 let rule = self.origins.iter().position(|origin| *origin == id);
                 let name = rule.map_or("", |rule| rules[rule].origin.as_str());
                 println!("\t{state} | {name:pad_to$}-> {next}");
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_grammar::load_grammar;
+
+    #[test]
+    fn expected_terminals_are_found_by_the_next_byte() {
+        // Terminals that start with the same byte, with many bytes, or with any if they can be
+        // empty. The keywords fill more than one word of bits.
+        let keywords: Vec<String> = (0..70).map(|index| format!("\"k{index}\"")).collect();
+        let grammar = format!(
+            "start: \"+\" | \"+=\" | \"-\" | WORD | {}\nWORD: /[a-z]+/\n",
+            keywords.join(" | ")
+        );
+        for grammar in [&grammar, "start: \"a\" | EMPTY\nEMPTY: /b*/\n"] {
+            let frontend = load_grammar(grammar).unwrap();
+            let lexer = frontend.get_lexer();
+            let rules = frontend.get_parser().get_all_expansion();
+            let terminals: Vec<_> = rules
+                .iter()
+                .flat_map(|rule| &rule.expansion)
+                .filter_map(|symbol| lexer.get_terminal_def(symbol).cloned())
+                .enumerate()
+                .collect();
+            assert!(terminals.len() > 1);
+
+            let expected = Expected::new(terminals.clone());
+            for byte in (0..=u8::MAX).map(Some).chain([None]) {
+                let starting = terminals.iter().filter(|(_, def)| def.can_start_with(byte));
+                let starting: Vec<usize> = starting.map(|(id, _)| *id).collect();
+                assert_eq!(expected.has(byte), !starting.is_empty(), "{byte:?}");
+                let Some(byte) = byte else { continue };
+                let only = expected.only(byte).map(|only| match only {
+                    OnlyTerminal::Byte(id) => (id, true),
+                    OnlyTerminal::Other(id, _) => (id, false),
+                });
+                let single = (starting.len() == 1).then(|| starting[0]);
+                let single = single.map(|id| (id, terminals[id].1.is_plain_byte()));
+                assert_eq!(only, single, "{byte}");
             }
         }
     }

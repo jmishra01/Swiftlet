@@ -6,6 +6,7 @@ use crate::lexer::Symbol;
 use crate::parser::lr::{ParseAction, get_last_symbol, nullable_set, setup, unexpected_symbol};
 use crate::parser_frontends::GrammarRuntime;
 use indexmap::IndexSet;
+use rustc_hash::FxBuildHasher;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -52,9 +53,9 @@ impl LrGrammar {
     pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
         let (rules, mapped) = setup(parser_frontend, start);
 
-        let mut terminals: IndexSet<Arc<Symbol>> =
+        let mut terminals: IndexSet<Arc<Symbol>, FxBuildHasher> =
             IndexSet::from_iter([get_last_symbol(), unexpected_symbol()]);
-        let mut non_terminals: IndexSet<Arc<Symbol>> = IndexSet::new();
+        let mut non_terminals: IndexSet<Arc<Symbol>, FxBuildHasher> = IndexSet::default();
         let expansions = rules
             .iter()
             .map(|rule| {
