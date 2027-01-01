@@ -15,9 +15,10 @@ These items are part of the public API. Changing or removing them is a breaking 
 - `Algorithm` (Earley, CLR, LALR), `Ambiguity` (resolve, explicit). `Algorithm` and `Ambiguity` are `#[non_exhaustive]`: match them with a `_` arm.
 
 **Results**
-- `Ast`: the variants `Tree` and `Token`, and the methods `tree_name`, `as_tree`, `as_token`, `children`, `tree`, `trees_named`, `iter_trees`, `last_child`, `contains_tree`, `inline_text`, `tokens`, `find_tokens`, `find_pred`, `scan_values`, `iter_all`, `iter_subtree`, `pretty_print`, `print`, `drop_deep`, `is_anonymous`, `is_suppressed`
+- `Ast`: the variants `Tree` and `Token`, and the methods `tree_name`, `as_tree`, `as_token`, `children`, `tree`, `trees_named`, `iter_trees`, `last_child`, `contains_tree`, `inline_text`, `tokens`, `find_tokens`, `find_pred`, `scan_values`, `iter_all`, `iter_subtree`, `pretty_print`, `print`, `drop_deep`, `is_anonymous`, `is_suppressed`, `span`
 - `Token` (re-exported at `swiftlet::Token`): `word`, `terminal`, `start`, `end`, `line`, and its public fields
-- `NodeName`: `as_str`
+- `NodeName`: `as_str`, `span`
+- `line_column`
 
 **Typed actions** (`actions.rs`)
 - The `Actions` trait, `Lexeme`, and `Children`
@@ -39,7 +40,7 @@ These items are part of the public API. Changing or removing them is a breaking 
 
 These are not promises. Modules marked "private" are no longer reachable from outside the crate.
 
-- Private modules: `engine`, `parser`, `parser_frontends`, `lexer`, `transform`, `scanner`, `lookahead`, `reserved`, `node_names`, `macros`, `common`
+- Private modules: `engine`, `parser`, `parser_frontends`, `lexer`, `transform`, `scanner`, `lookahead`, `reserved`, `span`, `node_names`, `macros`, `common`
 - `#[doc(hidden)]` modules: `compiled` (the `grammar!` macro's generated code calls it) and `load_grammar` (a benchmark uses it)
 - Inside the public `grammar` module, only `Algorithm` is stable. `Rule` and `create_rules` are internal, and they will be made private in a future release.
 - `Token.terminal` holds a `Symbol`, which is internal. Its type is not nameable from outside, but its `str` methods on `Token` are stable.

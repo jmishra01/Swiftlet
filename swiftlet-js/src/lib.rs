@@ -12,13 +12,16 @@ use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, ParserConfig, Swiftlet};
 use wasm_bindgen::prelude::*;
 
-/// A node: its depth and name, and for a token also its place in the text.
+/// A node: its depth, name and place in the text.
 #[derive(Debug, Serialize, PartialEq)]
 #[serde(untagged)]
 enum Node<'a> {
-    Tree(usize, &'a str),
-    /// Depth, name, start, end, line, column.
+    /// A token: depth, name, start, end, line, column.
     Token(usize, &'a str, usize, usize, usize, usize),
+    /// A tree has its number of children after the same fields.
+    Tree(usize, &'a str, usize, usize, usize, usize, usize),
+    /// A tree that matched no text.
+    Empty(usize, &'a str),
 }
 
 #[derive(Debug, Serialize, PartialEq, Clone, Copy)]
@@ -202,22 +205,24 @@ fn flatten<'a>(ast: &'a Ast, positions: &Positions) -> Vec<Node<'a>> {
     let mut nodes = Vec::new();
     let mut pending = vec![(ast, 0)];
     while let Some((node, depth)) = pending.pop() {
+        let place = node.span().map(|span| {
+            let start = positions.offset(span.start);
+            let (line, column) = positions.line_column(start);
+            (start, positions.offset(span.end), line, column)
+        });
         match node {
             Ast::Token(token) => {
-                let start = positions.offset(token.start());
-                let end = positions.offset(token.end());
-                let (line, column) = positions.line_column(start);
-                nodes.push(Node::Token(
-                    depth,
-                    token.terminal(),
-                    start,
-                    end,
-                    line,
-                    column,
-                ));
+                let (start, end, line, column) = place.unwrap_or_default();
+                let name = token.terminal();
+                nodes.push(Node::Token(depth, name, start, end, line, column));
             }
             Ast::Tree(name, children) => {
-                nodes.push(Node::Tree(depth, name));
+                nodes.push(match place {
+                    Some((start, end, line, column)) => {
+                        Node::Tree(depth, name, start, end, line, column, children.len())
+                    }
+                    None => Node::Empty(depth, name),
+                });
                 pending.extend(children.iter().rev().map(|child| (child, depth + 1)));
             }
         }
@@ -305,7 +310,7 @@ mod tests {
         assert_eq!(
             nodes,
             [
-                Node::Tree(0, "start"),
+                Node::Tree(0, "start", 0, 8, 1, 1, 3),
                 Node::Token(1, "WORD", 0, 3, 1, 1),
                 Node::Token(1, "WORD", 4, 6, 2, 1),
                 Node::Token(1, "WORD", 7, 8, 2, 4),

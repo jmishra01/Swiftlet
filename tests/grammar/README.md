@@ -18,11 +18,14 @@ Each file is a list of cases:
 | `start`, `ambiguity`, `keep_all_tokens` | Options of the parser. Without them, the defaults are used |
 | `algorithms` | The algorithms to test. Default: all three |
 | `conflicts` | The algorithms that report a conflict. They do not parse the texts |
-| `texts` | Texts, each with its `tree` or `error` |
+| `texts` | Texts, each with its `tree` or `error`. A tree can come with `positions` |
 | `grammar_error` | A part of the message, for a grammar that cannot be used. Such a case has no texts |
 
 - A tree is a list with its name and then its children. A token is an object with the name of the terminal and the text:
   `["add", {"INT": "1"}, {"+": "+"}, {"INT": "2"}]`.
+- The positions are a list of all trees, each before its children: the name, the text that the rule matched, and the line and
+  column where it starts, both counted from 1. A tree that matched no token has `null` and no line or column:
+  `[["add", "1 + 2", 1, 1], ["end", null]]`.
 - An error has the `line` and the `column`, both counted from 1, what was `unexpected`, what was `expected`, and the `hint` if
   there is one. Columns are also counted in the unit of the language, so keep emoji out of the line before an error.
 

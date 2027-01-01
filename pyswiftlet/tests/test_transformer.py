@@ -296,6 +296,24 @@ class TransformerTests(unittest.TestCase):
         Names()(self.parse())
         self.assertEqual(seen, ["start", "item"])
 
+    def test_trees_for_methods_have_their_position(self) -> None:
+        class Places(Transformer):
+            @v_args(tree=True)
+            def pair(self, tree):
+                return tree.get_start(), tree.get_end(), tree.get_line(), tree.get_column()
+
+        grammar = 'start: pair+\npair: "(" WORD ")"\nWORD: /\\w+/\n%import WS\n%ignore WS'
+        parser = Swiftlet(grammar, keep_all_tokens=False)
+        text = "(é)\n ( b )"
+        expected = [(0, 3, 0, 0), (5, 10, 1, 1)]
+        for result in (
+            parser.parse(text, transformer=Places()),
+            Places()(parser.parse(text)),
+        ):
+            # There is no method for `start`, so it stays a tree.
+            self.assertEqual(result.get_children(), expected)
+            self.assertEqual((result.get_start(), result.get_end()), (0, 10))
+
 
 if __name__ == "__main__":
     unittest.main()

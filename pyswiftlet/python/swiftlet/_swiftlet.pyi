@@ -50,6 +50,12 @@ class Token:
     def get_line(self) -> int:
         """Return the zero-based source line."""
 
+    def get_column(self) -> int:
+        """Return the zero-based column, in characters.
+
+        Raises ``RuntimeError`` if no parser created the token.
+        """
+
     def __len__(self) -> int: ...
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
@@ -87,16 +93,21 @@ class Tree:
         """Return the last child node, or ``None`` if there is none."""
 
     def get_start(self) -> int:
-        """Return the start offset of the first descendant token.
+        """Return where the text that the rule matched starts, in characters.
 
-        Raises ``RuntimeError`` if there is no token.
+        This includes strings that were left out of the tree. Raises ``RuntimeError`` if the rule
+        matched no token. A tree that no parser built starts where the first tree or token in it
+        does.
         """
 
     def get_end(self) -> int:
-        """Return the end offset of the last descendant token.
+        """Return where the text that the rule matched ends. See ``get_start``."""
 
-        Raises ``RuntimeError`` if there is no token.
-        """
+    def get_line(self) -> int:
+        """Return the zero-based line where the tree starts. See ``get_start``."""
+
+    def get_column(self) -> int:
+        """Return the zero-based column where the tree starts. See ``get_start``."""
 
     def pretty_print(self, space: str = "") -> None:
         """Print the tree using indentation for child nodes."""

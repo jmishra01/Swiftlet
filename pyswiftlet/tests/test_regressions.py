@@ -141,13 +141,45 @@ class RegressionTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "has no tokens"):
                         position()
 
-    def test_position_ignores_strings_that_were_left_out(self) -> None:
+    def test_position_includes_strings_that_were_left_out(self) -> None:
         parser = Swiftlet(
             'start: "(" x ")" y\nx: "-" INT\ny: "!"\n%import INT',
             keep_all_tokens=False,
         )
         tree = parser.parse("(-12)!")
-        self.assertEqual((tree.get_start(), tree.get_end()), (2, 4))
+        self.assertEqual((tree.get_start(), tree.get_end()), (0, 6))
+        self.assertEqual([(t.get_start(), t.get_end()) for t in tree.find_data("x")], [(1, 4)])
+        self.assertEqual(tree.find_tree("y").get_start(), 5)
+
+    def test_a_tree_keeps_its_position_when_it_changes(self) -> None:
+        tree = Swiftlet("start: INT+\n%import (INT, WS)\n%ignore WS").parse("1 2")
+        tree.set_children([])
+        self.assertEqual((tree.get_start(), tree.get_end()), (0, 3))
+
+    def test_position_of_trees_made_by_hand(self) -> None:
+        parsed = Swiftlet('start: "(" INT ")"\n%import INT', keep_all_tokens=False).parse("(1)")
+        empty = Swiftlet('start: "a"?').parse("")
+        token = Token("x", 5, 6, 2, "X")
+        # They go by the first and last child that has a position.
+        tree = Tree("a", [empty, Tree("b", []), Tree("b", [parsed]), token, empty])
+        self.assertEqual((tree.get_start(), tree.get_end()), (0, 6))
+        self.assertEqual((tree.get_line(), tree.get_column()), (0, 0))
+
+        tree = Tree("a", [token])
+        self.assertEqual((tree.get_start(), tree.get_end(), tree.get_line()), (5, 6, 2))
+        for node in (tree, token):
+            with self.assertRaisesRegex(RuntimeError, "only tokens from a parser"):
+                node.get_column()
+        with self.assertRaisesRegex(RuntimeError, "has no tokens"):
+            Tree("a", [empty]).get_line()
+
+    def test_lines_and_columns_count_characters(self) -> None:
+        parser = Swiftlet("start: word+\nword: WORD\nWORD: /\\S+/\n%import WS\n%ignore WS")
+        tree = parser.parse("é😀 a\n\n 😀 b")
+        nodes = [node for word in tree for node in (word, word.get_children()[0])]
+        places = [(node.get_start(), node.get_line(), node.get_column()) for node in nodes]
+        expected = [(0, 0, 0), (3, 0, 3), (7, 2, 1), (9, 2, 3)]
+        self.assertEqual(places, [place for place in expected for _ in range(2)])
 
     def test_bad_grammars_raise_instead_of_ending_the_process(self) -> None:
         for grammar in (
@@ -165,7 +197,7 @@ class RegressionTests(unittest.TestCase):
         # In a process of its own, since a failure ends the process.
         code = """
 import threading
-from swiftlet import Swiftlet
+from swiftlet import Swiftlet, Tree
 
 def run(algorithm):
     depth = 100_000
@@ -174,13 +206,17 @@ def run(algorithm):
     assert (tree.get_start(), tree.get_end()) == (0, 2 * depth + 1)
     empty = Swiftlet('start: y "a" y\\ny: "(" y ")" |', algorithm=algorithm, keep_all_tokens=False)
     tree_with_empty = empty.parse("(" * depth + ")" * depth + "a")
+    assert (tree_with_empty.get_start(), tree_with_empty.get_end()) == (0, 2 * depth + 1)
+    by_hand = Tree("a", [])
+    for _ in range(depth):
+        by_hand = Tree("a", [by_hand])
     try:
-        tree_with_empty.get_end()
+        by_hand.get_end()
     except RuntimeError:
         pass
     else:
         raise AssertionError("there is no token")
-    del tree_with_empty
+    del tree_with_empty, by_hand
     assert not tree.contains_tree("missing")
     assert len(str(tree)) > depth and len(repr(tree)) > depth
     assert [token.get_start() for token in tree.find_token("X")] == [depth]

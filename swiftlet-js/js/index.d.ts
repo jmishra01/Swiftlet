@@ -31,6 +31,17 @@ export interface Tree {
 	/** The name of the rule, or its alias. */
 	name: string;
 	children: Node[];
+	/**
+	 * Where the text that the rule matched starts, so that `input.slice(start, end)` is this text. It
+	 * includes strings that were left out of the tree. All four are `null` if the rule matched no
+	 * token.
+	 */
+	start: number | null;
+	end: number | null;
+	/** Counted from 1. */
+	line: number | null;
+	/** Counted from 1, in UTF-16 code units like `start`. */
+	column: number | null;
 }
 
 /** A piece of the text. */

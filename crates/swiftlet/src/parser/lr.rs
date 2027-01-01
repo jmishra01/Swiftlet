@@ -20,6 +20,7 @@ use crate::{
     parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
+    span::Span,
     terms,
 };
 use indexmap::IndexSet;
@@ -114,10 +115,16 @@ pub(crate) trait Builder {
         rule: usize,
         nodes: &mut Vec<Self::Node>,
         first: usize,
+        span: Span,
     ) -> Result<Self::Node, Self::Error>;
 
     /// Builds the root for a hidden start rule, which gets no node otherwise.
-    fn root(&mut self, name: &str, children: Vec<Self::Node>) -> Result<Self::Node, Self::Error>;
+    fn root(
+        &mut self,
+        name: &str,
+        children: Vec<Self::Node>,
+        span: Span,
+    ) -> Result<Self::Node, Self::Error>;
 
     /// Returns whether `children` is just the node of an alias of `rule`.
     fn is_alias(&self, parser: &LrParser, rule: &Rule, children: &[Self::Node]) -> bool;
@@ -168,8 +175,9 @@ impl Builder for TreeBuilder<'_> {
         rule: usize,
         nodes: &mut Vec<Ast>,
         first: usize,
+        span: Span,
     ) -> Result<Ast, SwiftletError> {
-        let name = self.labels.rules[rule].clone();
+        let name = self.labels.rules[rule].at(span);
         // Copies the children as one block. `split_off(0)` would hand over the whole stack.
         let list = if first == 0 {
             let mut list = Vec::with_capacity(nodes.len());
@@ -181,8 +189,8 @@ impl Builder for TreeBuilder<'_> {
         Ok(Ast::Tree(name, list))
     }
 
-    fn root(&mut self, name: &str, children: Vec<Ast>) -> Result<Ast, SwiftletError> {
-        Ok(Ast::Tree(name.into(), children))
+    fn root(&mut self, name: &str, children: Vec<Ast>, span: Span) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Tree(NodeName::from(name).at(span), children))
     }
 
     fn is_alias(&self, _: &LrParser, rule: &Rule, children: &[Ast]) -> bool {
@@ -235,10 +243,11 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
         rule: usize,
         nodes: &mut Vec<Self::Node>,
         first: usize,
+        span: Span,
     ) -> Result<Self::Node, Self::Error> {
         let children = nodes.drain(first..);
         let name = parser.names[rule].as_str();
-        let children = Children::new(children);
+        let children = Children::new(children, span);
         let value = if parser.is_generated {
             self.actions.numbered_rule(rule, name, children)
         } else {
@@ -256,9 +265,10 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
         &mut self,
         name: &str,
         mut children: Vec<Self::Node>,
+        span: Span,
     ) -> Result<Self::Node, Self::Error> {
         self.actions
-            .rule(name, Children::new(children.drain(..)))
+            .rule(name, Children::new(children.drain(..), span))
             .map(|value| Tagged { value, rule: None })
             .map_err(BuildError::Action)
     }
@@ -1026,8 +1036,14 @@ valid texts."
             NodeKind::UnlessAlias => builder.is_alias(self, &self.rules[pos], children),
             NodeKind::Always => false,
         };
+        // A single symbol keeps its span, and most of these rules get no node that needs it.
+        let span = if shape.len == 1 && is_inlined {
+            Span::NONE
+        } else {
+            Self::span(&stack[below..])
+        };
         if !is_inlined {
-            let node = builder.rule(self, pos, nodes, first_node)?;
+            let node = builder.rule(self, pos, nodes, first_node, span)?;
             nodes.push(node);
             memory.add(B::RULE_BYTES)?;
         }
@@ -1042,9 +1058,29 @@ valid texts."
             stack[below].state = state;
         } else {
             stack.truncate(below);
-            stack.push(StackEntry { state, first_node });
+            stack.push(StackEntry {
+                state,
+                first_node,
+                span,
+            });
         }
         Ok(())
+    }
+
+    /// Returns what the symbols of a rule matched together.
+    #[inline]
+    fn span(symbols: &[StackEntry]) -> Span {
+        let [first, rest @ ..] = symbols else {
+            return Span::NONE;
+        };
+        let Some(last) = rest.last() else {
+            return first.span;
+        };
+        if !first.span.is_none() && !last.span.is_none() {
+            return first.span.until(last.span);
+        }
+        let spans = symbols.iter().map(|entry| entry.span);
+        spans.fold(Span::NONE, Span::join)
     }
 
     /// Settles which undecided tokens stay in the tree before rule `pos` is reduced, adds them to
@@ -1288,6 +1324,8 @@ struct StackEntry {
     state: usize,
     /// Index of the symbol's first node. Its nodes end where those of the next symbol start.
     first_node: usize,
+    /// Where the symbol is in the text.
+    span: Span,
 }
 
 /// A string that only some rules keep in the tree, before it is known which rule it belongs to.
@@ -1719,6 +1757,7 @@ impl LrParser {
         let mut stack = vec![StackEntry {
             state: 0,
             first_node: 0,
+            span: Span::NONE,
         }];
         let mut nodes = Vec::new();
         let mut undecided = Vec::new();
@@ -1748,6 +1787,7 @@ impl LrParser {
                     stack.push(StackEntry {
                         state: next,
                         first_node: nodes.len(),
+                        span: Span::new(lookahead.probe.start, lookahead.probe.next_start),
                     });
                     if !self.is_hidden[lookahead.terminal] {
                         let node = builder.token(self, tokenizer, &lookahead);
@@ -1802,7 +1842,8 @@ impl LrParser {
         }
         // A hidden start rule has no rule above it to take its nodes.
         if is_hidden_name(&self.parser_conf.start) {
-            return builder.root(&self.parser_conf.start, nodes);
+            let span = stack.last().map_or(Span::NONE, |entry| entry.span);
+            return builder.root(&self.parser_conf.start, nodes, span);
         }
         if let Some(node) = nodes.pop() {
             return Ok(node);

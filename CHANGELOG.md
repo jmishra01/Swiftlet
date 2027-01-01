@@ -4,6 +4,11 @@
 
 ### Added
 - `%reserve NAME` keeps the keywords of a grammar out of names, so `DELETE FROM t WHERE` no longer parses with `WHERE` as an alias. `except` lists keywords that can still be names, and the error for a reserved word says that it is one. This takes the place of a lookahead with all keywords, such as `/(?!(select|from)\b)[a-z]+/`, and is about as fast. ([#182](https://github.com/jmishra01/Swiftlet/issues/182))
+- Trees know their position in the text, including strings that are left out of them. Rust has `Ast::span()`, `Children::span()` for actions, and `line_column()` for the line and the column. In JavaScript, trees have `start`, `end`, `line` and `column`, which are `null` if the rule matched no token. ([#185](https://github.com/jmishra01/Swiftlet/issues/185))
+- Python: trees have `get_line()` and `get_column()`, and tokens have `get_column()`. All count from 0, like `get_line()` of a token. ([#185](https://github.com/jmishra01/Swiftlet/issues/185))
+
+### Changed
+- Python: `get_start()` and `get_end()` of a `Tree` return the position of everything that its rule matched. Before, strings that were left out of the tree did not count, so for `(1 + 2)` with `keep_all_tokens=False`, the tree started at the `1`. Trees that keep all strings have the same position as before, and so have trees that are created by hand, as long as the trees in them keep all strings. A parsed tree also keeps its position after `set_children()`. ([#185](https://github.com/jmishra01/Swiftlet/issues/185))
 
 ### Performance
 - Python: trees are faster to build and to search. In our tests with a SQL query and a JSON text, `iter_subtree()` and `find_token()` take 60 to 70% less time, and `parse` 5 to 10% less. `find_data()` and `scan_values()` no longer run in Python either. A `Transformer` is faster on short texts if many rules have no method: 25 to 35% less time for the SQL query. ([#176](https://github.com/jmishra01/Swiftlet/issues/176))
