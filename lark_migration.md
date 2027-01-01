@@ -76,9 +76,8 @@ _STAR: "*"
 _SLASH: "/"
 _LPAR: "("
 _RPAR: ")"
-NUMBER: /(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
 
-%import WS
+%import (NUMBER, WS)
 %ignore WS
 """
 
@@ -94,8 +93,8 @@ parser = Swiftlet(GRAMMAR, algorithm="lalr")
 result = Calculate()(parser.parse("2 * (3 + 4) - -1"))
 ```
 
-Three things changed: tokens to leave out have a name that starts with `_`, `NUMBER` is defined in the grammar, and the
-methods get a list. The next sections explain each of them.
+Three things changed: tokens to leave out have a name that starts with `_`, the imports have no `common.`, and the methods
+get a list. The next sections explain each of them. Importing `NUMBER` needs 0.11.0.
 
 ## Grammar
 
@@ -137,7 +136,7 @@ Built-in terminals have no `common.` in front, and cannot be renamed with `->`:
 | `%import common (INT, WS)` | `%import (INT, WS)` |
 | `%import common.INT -> NUM` | `%import INT` and `NUM: INT` |
 
-`INT`, `CNAME`, `WORD`, `LCASE_LETTER`, `UCASE_LETTER`, `DIGIT`, `WS`, `WS_INLINE`, `NEWLINE`, `CR`, `LF` and
+`CNAME`, `WORD`, `LCASE_LETTER`, `UCASE_LETTER`, `WS`, `WS_INLINE`, `NEWLINE`, `CR`, `LF` and
 `SH_COMMENT` have the same names. Be careful with these, which have the same name and a different meaning:
 
 | Terminal | Lark | Swiftlet |
@@ -145,19 +144,11 @@ Built-in terminals have no `common.` in front, and cannot be renamed with `->`:
 | `SIGNED_INT` | the sign is optional | the sign is required |
 | `DECIMAL` | also matches `1.` and `.5` | needs digits on both sides |
 | `HEXDIGIT` | one digit | one or more digits |
+| `INT`, `DIGIT` | only `0` to `9` | also digits of other scripts, such as `٣` |
 
-`ESCAPED_STRING` is called `STRING`. For the others, copy the definition into your grammar:
-
-```
-NUMBER: /(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
-SIGNED_NUMBER: /[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?/
-FLOAT: /(\d+\.\d*|\.\d+)([eE][+-]?\d+)?|\d+[eE][+-]?\d+/
-SIGNED_FLOAT: /[+-]?((\d+\.\d*|\.\d+)([eE][+-]?\d+)?|\d+[eE][+-]?\d+)/
-LETTER: /[a-zA-Z]/
-CPP_COMMENT: /\/\/[^\n]*/
-C_COMMENT: /\/\*(.|\n)*?\*\//
-SQL_COMMENT: /--[^\n]*/
-```
+Since 0.11.0, Swiftlet also has `NUMBER`, `SIGNED_NUMBER`, `FLOAT`, `SIGNED_FLOAT`, `LETTER`, `ESCAPED_STRING`,
+`CPP_COMMENT`, `C_COMMENT` and `SQL_COMMENT`, which match the same texts as in Lark. In older versions, `ESCAPED_STRING` is
+called `STRING`, and the others have to be defined in your grammar.
 
 ### Syntax that needs rewriting
 

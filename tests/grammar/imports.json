@@ -1,0 +1,37 @@
+[
+  {
+    "name": "numbers",
+    "grammar": ["start: NUMBER \",\" SIGNED_NUMBER \",\" FLOAT \",\" SIGNED_FLOAT", "%import (NUMBER, SIGNED_NUMBER, FLOAT, SIGNED_FLOAT)"],
+    "texts": [
+      {"text": "1,-2.5e3,1e-5,+.5", "tree": ["start", {"NUMBER": "1"}, {",": ","}, {"SIGNED_NUMBER": "-2.5e3"}, {",": ","}, {"FLOAT": "1e-5"}, {",": ","}, {"SIGNED_FLOAT": "+.5"}]},
+      {"text": "1.,2,3.,4.5", "tree": ["start", {"NUMBER": "1."}, {",": ","}, {"SIGNED_NUMBER": "2"}, {",": ","}, {"FLOAT": "3."}, {",": ","}, {"SIGNED_FLOAT": "4.5"}]},
+      {"text": "1,2,3,4.5", "error": {"line": 1, "column": 5, "unexpected": "\"3\"", "expected": "FLOAT"}}
+    ]
+  },
+  {
+    "name": "one letter",
+    "grammar": ["start: LETTER+", "%import LETTER"],
+    "texts": [
+      {"text": "aB", "tree": ["start", {"LETTER": "a"}, {"LETTER": "B"}]}
+    ]
+  },
+  {
+    "name": "strings and comments",
+    "grammar": ["start: ESCAPED_STRING+", "%import (ESCAPED_STRING, WS, CPP_COMMENT, C_COMMENT, SQL_COMMENT)", "%ignore WS", "%ignore CPP_COMMENT", "%ignore C_COMMENT", "%ignore SQL_COMMENT"],
+    "texts": [
+      {"text": "\"a\\\"b\" // one\n/* two\n * three **/ \"c\" /**/ -- four", "tree": ["start", {"ESCAPED_STRING": "\"a\\\"b\""}, {"ESCAPED_STRING": "\"c\""}]}
+    ]
+  },
+  {
+    "name": "a built-in terminal inside another",
+    "grammar": ["start: PRICE", "PRICE: \"$\" NUMBER", "%import NUMBER"],
+    "texts": [
+      {"text": "$1.5", "tree": ["start", {"PRICE": "$1.5"}]}
+    ]
+  },
+  {
+    "name": "an import that is not built in",
+    "grammar": ["start: A", "%import A"],
+    "grammar_error": "'A' is not a built-in terminal, so it cannot be imported."
+  }
+]

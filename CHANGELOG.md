@@ -3,6 +3,7 @@
 ### Unreleased
 
 ### Added
+- Grammars can import more built-in terminals, which match the same texts as in Lark: `NUMBER`, `SIGNED_NUMBER`, `FLOAT`, `SIGNED_FLOAT`, `LETTER`, `CPP_COMMENT`, `C_COMMENT`, `SQL_COMMENT`, and `ESCAPED_STRING`, which is the same as `STRING`. ([#149](https://github.com/jmishra01/Swiftlet/issues/149))
 - Rust: `SwiftletError::hint` returns the suggestion in a message, `SwiftletError::unexpected` the word that does not fit, and `SwiftletError::expected_names` and `SwiftletError::expectation` what could have come next, such as `"+", "-" or NUMBER`. They are for programs that write their own messages.
 - Python: a text that does not match raises the new `ParseError`, with the attributes `line`, `column`, `position`, `unexpected`, `expected` and `hint`. It is a `ValueError`, so existing code still works. ([#150](https://github.com/jmishra01/Swiftlet/issues/150))
 
