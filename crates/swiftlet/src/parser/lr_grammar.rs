@@ -50,8 +50,13 @@ pub(crate) struct LrGrammar {
 }
 
 impl LrGrammar {
-    pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
-        let (rules, mapped) = setup(parser_frontend, start);
+    /// Without `use_priorities`, the rules are those of the grammar and the augmented one.
+    pub(crate) fn new(
+        parser_frontend: Arc<GrammarRuntime>,
+        start: Arc<Symbol>,
+        use_priorities: bool,
+    ) -> Self {
+        let (rules, mapped) = setup(parser_frontend, start, use_priorities);
 
         let mut terminals: IndexSet<Arc<Symbol>, FxBuildHasher> =
             IndexSet::from_iter([get_last_symbol(), unexpected_symbol()]);

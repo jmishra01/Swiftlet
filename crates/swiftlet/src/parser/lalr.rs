@@ -45,7 +45,11 @@ impl LalrParser {
         parser_conf: Arc<ParserConfig>,
         use_priorities: bool,
     ) -> LrParser {
-        let grammar = LrGrammar::new(parser_frontend.clone(), non_terms!(parser_conf.start));
+        let grammar = LrGrammar::new(
+            parser_frontend.clone(),
+            non_terms!(parser_conf.start),
+            use_priorities,
+        );
         let automaton = Automaton::new(&grammar);
 
         #[cfg(feature = "debug")]
@@ -360,7 +364,7 @@ mod tests {
         let frontend = load_grammar(&format!("{grammar}\n"))
             .unwrap_or_else(|error| panic!("{error}\n{grammar}"));
         let start = non_terms!("start");
-        let lr_grammar = LrGrammar::new(frontend.clone(), start.clone());
+        let lr_grammar = LrGrammar::new(frontend.clone(), start.clone(), true);
         let rules = &lr_grammar.rules;
         let automaton = Automaton::new(&lr_grammar);
         let clr_grammar = ClrGrammar::new(frontend, start);

@@ -326,7 +326,6 @@ fn aliases_change_only_names() {
             }
             let priority = rng.pick(&["", "", ".1", ".2", ".3"]);
             has_priorities |= !priority.is_empty();
-            // One line for each, because CLR and LALR ignore the priority of a rule with `|`.
             for (index, alternative) in alternatives.iter().enumerate() {
                 let line = format!("{name}{priority}: {alternative}");
                 plain += &format!("{line}\n");
@@ -376,4 +375,137 @@ fn aliases_change_only_names() {
         conflicts > 100 && settled > 100 && parsed > 1000,
         "{conflicts} {settled} {parsed}"
     );
+}
+
+/// Returns every text of up to five of the letters `a`, `b` and `c`.
+fn short_texts() -> Vec<String> {
+    let mut texts = vec![String::new()];
+    for index in 0..121 {
+        texts.extend(["a", "b", "c"].map(|next| format!("{}{next}", texts[index])));
+    }
+    texts
+}
+
+/// `x.2: a | b` means the same as the lines `x.2: a` and `x.2: b`.
+#[test]
+fn alternatives_can_be_on_one_line_or_several() {
+    let mut rng = Rng(0x0fed_cba9_8765_4321);
+    let texts = short_texts();
+    let (mut conflicts, mut settled, mut parsed) = (0, 0, 0);
+    for _ in 0..600 {
+        let (mut lines, mut joined) = (String::new(), String::new());
+        let mut shared: Vec<String> = Vec::new();
+        for name in ["start", "x", "y", "z"] {
+            let symbols = if name == "start" {
+                &["x", "y", "z", "\"b\"", "\"c\""][..]
+            } else {
+                &["\"a\"", "\"a\"", "\"b\"", "z"][..]
+            };
+            let mut alternatives: Vec<String> = Vec::new();
+            for _ in 0..1 + rng.below(3) {
+                let parts: Vec<&str> = (0..1 + rng.below(2)).map(|_| rng.pick(symbols)).collect();
+                let alternative = parts.join(" ");
+                if !alternatives.contains(&alternative) {
+                    alternatives.push(alternative);
+                }
+            }
+            // Some rules have the same alternatives.
+            if name == "x" {
+                shared.clone_from(&alternatives);
+            } else if name == "y" && rng.below(3) == 0 {
+                alternatives.clone_from(&shared);
+            }
+            let name = format!("{name}{}", rng.pick(&["", "", ".1", ".2", ".3"]));
+            for alternative in &alternatives {
+                lines += &format!("{name}: {alternative}\n");
+            }
+            joined += &format!("{name}: {}\n", alternatives.join(" | "));
+        }
+        if Swiftlet::from_str(&lines).is_err() {
+            continue;
+        }
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let [lines_parser, joined_parser] = [&lines, &joined]
+                .map(|grammar| parser(grammar, algorithm.clone(), Ambiguity::Resolve));
+            let is_settled = lines_parser.check().is_ok();
+            let result = joined_parser.check();
+            assert_eq!(
+                result.is_ok(),
+                is_settled,
+                "{algorithm}: {result:?}\n{joined}"
+            );
+            if !is_settled {
+                conflicts += 1;
+                continue;
+            }
+            settled += 1;
+            for text in &texts {
+                let [expected, found] = [&lines_parser, &joined_parser]
+                    .map(|parser| parser.parse(text).ok().map(|tree| format!("{tree:?}")));
+                assert_eq!(found, expected, "{algorithm}: {text}\n{joined}");
+                parsed += usize::from(expected.is_some());
+            }
+        }
+    }
+    assert!(
+        conflicts > 100 && settled > 100 && parsed > 1000,
+        "{conflicts} {settled} {parsed}"
+    );
+}
+
+/// Priorities only settle conflicts. Without one, they change nothing, also if rules with
+/// different priorities share a group.
+#[test]
+fn priorities_change_nothing_without_a_conflict() {
+    let mut rng = Rng(0x7654_3210_fedc_ba98);
+    let texts = short_texts();
+    let (mut grammars, mut parsed) = (0, 0);
+    for _ in 0..3000 {
+        let (mut plain, mut with_priorities) = (String::new(), String::new());
+        for name in ["start", "x", "y", "z"] {
+            let symbols = if name == "start" {
+                &["x", "y", "z", "\"c\""][..]
+            } else {
+                &[
+                    "(\"a\" | \"b\")",
+                    "(\"a\" | \"b\")",
+                    "(\"a\" | \"b\")+",
+                    "\"a\"+",
+                    "\"b\"",
+                    "\"c\"",
+                    "z?",
+                ][..]
+            };
+            let alternatives: Vec<String> = (0..1 + rng.below(2))
+                .map(|_| {
+                    let parts = (0..1 + rng.below(3)).map(|_| rng.pick(symbols));
+                    parts.collect::<Vec<_>>().join(" ")
+                })
+                .collect();
+            let alternatives = alternatives.join(" | ");
+            plain += &format!("{name}: {alternatives}\n");
+            let priority = rng.below(4);
+            with_priorities += &format!("{name}.{priority}: {alternatives}\n");
+        }
+        if Swiftlet::from_str(&plain).is_err() {
+            continue;
+        }
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let [expected, found] = [&plain, &with_priorities]
+                .map(|grammar| parser(grammar, algorithm.clone(), Ambiguity::Resolve));
+            if expected.check().is_err() {
+                continue;
+            }
+            let result = found.check();
+            assert!(result.is_ok(), "{algorithm}: {result:?}\n{with_priorities}");
+            grammars += 1;
+            for text in &texts {
+                let [expected, found] = [&expected, &found]
+                    .map(|parser| parser.parse(text).ok().map(|tree| format!("{tree:?}")));
+                assert_eq!(found, expected, "{algorithm}: {text}\n{with_priorities}");
+                parsed += usize::from(expected.is_some());
+            }
+        }
+    }
+    assert!(grammars > 100 && parsed > 1000, "{grammars} {parsed}");
 }

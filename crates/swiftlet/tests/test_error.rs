@@ -382,6 +382,15 @@ fn hints_settle_conflicts_between_several_rules() {
             "start: x | y\nx: \"a\" -> p | \"b\"\ny: \"a\" -> q",
             "give the rule to prefer a priority, such as `x.2: …`. Earley",
         ),
+        // So has a group, if no other rule uses it.
+        (
+            "start: x | y\nx: \"a\" | \"b\"\ny: \"a\" | \"c\"",
+            "give the rule to prefer a priority, such as `x.2: …`. Earley",
+        ),
+        (
+            "start: x | y\nx.3: n \"c\"?\nn.3: \"a\"\ny.3: (\"a\" | \"b\") \"c\"?",
+            "give the rule to prefer a priority, such as `n.4: …`. Earley",
+        ),
     ] {
         for algorithm in [Algorithm::CLR, Algorithm::LALR] {
             let error = parser(grammar, algorithm.clone()).check().unwrap_err();

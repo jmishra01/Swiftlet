@@ -7,6 +7,7 @@ use crate::error::{Details, ParseError, SwiftletError};
 use crate::lexer::{TokenProbe, count_newlines};
 use crate::parser::labels::Labels;
 use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
+use crate::parser::lr_priorities;
 use crate::parser::lr_table::{Cell, Expected, LrTable};
 use crate::{
     ParserConfig,
@@ -54,8 +55,12 @@ pub(crate) fn unexpected_symbol() -> Arc<Symbol> {
 pub(crate) fn setup(
     parser_frontend: Arc<GrammarRuntime>,
     start: Arc<Symbol>,
+    use_priorities: bool,
 ) -> (Vec<Arc<Rule>>, SymbolMap) {
     let mut rules = parser_frontend.get_parser().get_all_expansion().to_vec();
+    if use_priorities {
+        lr_priorities::pass_on(&mut rules);
+    }
 
     let mut mapped: SymbolMap = FxHashMap::default();
 
@@ -318,6 +323,9 @@ pub(crate) struct LrParser {
     /// What CLR does where these LALR tables have conflicts, once a hint needed it. It is `None`
     /// inside if that would take too long.
     split_conflicts: OnceLock<Option<SplitConflicts>>,
+    /// The rule whose priority counts for each rule, once a hint needed it. It is `None` for a part
+    /// that several rules share.
+    priority_owners: OnceLock<Vec<Option<Arc<Symbol>>>>,
 }
 
 /// What reducing by a rule does, without having to look at the rule itself.
@@ -438,6 +446,7 @@ impl LrParser {
             lexer: None,
             labels: ThreadLocal::new(),
             split_conflicts: OnceLock::new(),
+            priority_owners: OnceLock::new(),
         }
     }
 
@@ -625,10 +634,13 @@ grammar. Later lines bind tighter. {EARLEY}"
         let is_lalr = matches!(self.parser_conf.algorithm, Algorithm::LALR);
         // A priority belongs to a rule with a name, not to one of its alternatives. So two
         // alternatives of a rule leave fewer names than actions.
-        let mut names: Vec<String> = reduced
+        let mut names: Vec<String> = actions
             .iter()
-            .filter(|rule| !rule.rule_option.is_helper())
-            .map(|rule| self.symbol_text(self.priority_owner(rule)))
+            .filter_map(|action| match action {
+                ParseAction::Reduce(rule) => self.priority_owner(*rule),
+                _ => None,
+            })
+            .map(|owner| self.symbol_text(owner))
             .collect();
         names.sort();
         names.dedup();
@@ -646,17 +658,53 @@ grammar. Later lines bind tighter. {EARLEY}"
         format!("{clr}change the rules so that the next token decides. {EARLEY}")
     }
 
-    /// Returns the name of the rule whose priority counts for `rule`. For an alias, it is the rule
-    /// that contains the alias.
-    fn priority_owner<'r>(&'r self, rule: &'r Rule) -> &'r Arc<Symbol> {
-        if !rule.rule_option.is_alias() {
-            return &rule.origin;
+    /// Returns the name of the rule whose priority counts for `rule`. For an alias or a part such as
+    /// `(a | b)`, it is the rule that contains it.
+    fn priority_owner(&self, rule: usize) -> Option<&Arc<Symbol>> {
+        let owners = self.priority_owners.get_or_init(|| self.find_owners());
+        owners[rule].as_ref()
+    }
+
+    fn find_owners(&self) -> Vec<Option<Arc<Symbol>>> {
+        let mut owner_of_alias: FxHashMap<&str, &Arc<Symbol>> = FxHashMap::default();
+        let mut users: FxHashMap<&Arc<Symbol>, Vec<&Rule>> = FxHashMap::default();
+        for rule in &self.rules {
+            for alias in rule.rule_option.alias_rule().unwrap_or_default() {
+                owner_of_alias.insert(alias, &rule.origin);
+            }
+            for symbol in rule.expansion.iter().filter(|symbol| !symbol.is_terminal()) {
+                users.entry(symbol).or_default().push(rule);
+            }
         }
-        let owner = self.rules.iter().find(|owner| {
-            let aliases = owner.rule_option.alias_rule().unwrap_or_default();
-            aliases.iter().any(|alias| alias == rule.origin.as_str())
-        });
-        owner.map_or(&rule.origin, |owner| &owner.origin)
+        let owner = |rule: &Arc<Rule>| {
+            let (mut found, mut seen) = (None, FxHashSet::default());
+            let mut pending: Vec<&Rule> = vec![rule];
+            while let Some(rule) = pending.pop() {
+                if rule.rule_option.is_helper() {
+                    if seen.insert(&rule.origin) {
+                        pending.extend(users.get(&rule.origin).into_iter().flatten());
+                    }
+                    continue;
+                }
+                let alias_owner = owner_of_alias.get(rule.origin.as_str());
+                let owner = match alias_owner {
+                    Some(owner) if rule.rule_option.is_alias() => *owner,
+                    _ => &rule.origin,
+                };
+                if found.is_some_and(|found| found != owner) {
+                    return None;
+                }
+                found = Some(owner);
+            }
+            found.cloned()
+        };
+        self.rules.iter().map(owner).collect()
+    }
+
+    /// Returns whether the priority of the rule `name` counts for `rule`.
+    fn is_owned_by(&self, rule: usize, name: &str) -> bool {
+        let owner = self.priority_owner(rule);
+        owner.is_some_and(|owner| owner.as_str() == name)
     }
 
     /// Suggests how to settle a conflict between the `reduced` rules, which could all get a
@@ -692,11 +740,8 @@ too, {} there.",
         if !split.is_in_clr(state, terminal) {
             return "try CLR, which does not have this conflict.".to_string();
         }
-        let can_prefer = |name: &&String| {
-            split.can_prefer(&self.table, |rule| {
-                self.priority_owner(&self.rules[rule]).as_str() == name.as_str()
-            })
-        };
+        let can_prefer =
+            |name: &&String| split.can_prefer(&self.table, |rule| self.is_owned_by(rule, name));
         let in_lalr: Vec<String> = names.iter().filter(can_prefer).cloned().collect();
         self.safe_priority_hint((state, terminal), names, reduced, &in_lalr)
     }
@@ -718,10 +763,8 @@ too, {} there.",
         for name in names {
             let mut is_safe = true;
             for (index, (path, terminal, actions)) in conflicts.iter().enumerate() {
-                let is_named =
-                    |rule: usize| self.priority_owner(&self.rules[rule]).as_str() == name.as_str();
                 let rule = actions.iter().find_map(|action| match action {
-                    ParseAction::Reduce(rule) if is_named(*rule) => Some(*rule),
+                    ParseAction::Reduce(rule) if self.is_owned_by(*rule, name) => Some(*rule),
                     _ => None,
                 });
                 let Some(rule) = rule else { continue };
@@ -821,7 +864,10 @@ valid texts."
         reduced: &[&Arc<Rule>],
     ) -> String {
         if names.len() == 2 {
-            let highest = reduced.iter().map(|rule| rule.priority()).max();
+            let highest = reduced
+                .iter()
+                .map(|rule| rule.rule_option.priorities().1)
+                .max();
             let priority = highest.map_or(2, |highest| (highest + 1).max(2));
             return if is_only {
                 format!("give `{best}` a priority, as in `{best}.{priority}: …`")
