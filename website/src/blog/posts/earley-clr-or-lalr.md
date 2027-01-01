@@ -4,7 +4,7 @@ description: Swiftlet has three parsing algorithms for the same grammars. What t
 date: 2026-12-24
 ---
 Swiftlet can parse the same grammar with three algorithms. Changing between them is one word in the configuration, and if
-all three accept a text, they build the same tree. So why have three?
+all three accept a text, they nearly always build the same tree. So why have three?
 
 The short answer: **start with Earley, and change to LALR when your grammar has settled down.** The rest of this post is
 about why, and about the grammars for which that does not work.

@@ -356,6 +356,30 @@ If the text does not parse with the preferred tokens, the other matching tokens 
 tried. Each terminal is only tried with its own longest match. CLR and LALR limit how
 long they search; Earley tries them all.
 
+### Earley can choose other tokens
+
+If the preferred tokens do not fit to the end, the text may still parse with others, and in more
+than one way. Then the algorithms can choose different tokens. CLR and LALR try to keep the preferred
+tokens at the start of the text. Earley does not, so a token with a lower priority can win:
+
+    start: (A | B)+
+    A.2: "a"
+    B: /a+b?/
+
+For `aab`, `A` is preferred twice, but then nothing matches the `b`:
+
+| Algorithm | Tokens |
+|-----------|--------|
+| CLR, LALR | `A("a") B("ab")` |
+| Earley    | `B("aab")` |
+
+Both are valid. If the preferred tokens fit to the end, as in `aa`, all three algorithms use them.
+Different tokens are most likely with terminal priorities, but also possible without them.
+
+So check your trees when you change the algorithm of such a grammar. To get the same tokens from
+all three, write the terminals so that only one way to split a text fits. In Earley,
+`Ambiguity::Explicit` shows all trees of a text whose preferred tokens do not fit.
+
 ## Rule priority
 
 A rule can have a priority too. When a text can be parsed in several ways, Earley picks
@@ -465,7 +489,8 @@ count.
 CLR and LALR decide as soon as they see the next token, and do not go back. If the preferred way
 turns out not to fit, they reject the text, while Earley still finds another way to parse it.
 
-When all three algorithms accept a text, they build the same tree. Two things are special about Earley:
+When all three algorithms accept a text, they build the same tree, unless
+[they choose other tokens](#earley-can-choose-other-tokens). Two things are special about Earley:
 
 -   With `Ambiguity::Explicit`, it still returns every tree.
 -   It is fast as long as precedence settles all ambiguities that a text runs into. If others
