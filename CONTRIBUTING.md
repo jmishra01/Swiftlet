@@ -18,7 +18,8 @@ its own for bug fixes, named after its first two numbers: 0.12.0, 0.12.1 and so 
 
 | Branch | Takes | Becomes |
 |---|---|---|
-| `main` | features, speedups, fixes, documentation | the next version, such as 0.13.0 |
+| `main` | features, speedups, fixes, documentation | the next version, such as 0.14.0 |
+| `release/0.13` | only fixes | 0.13.1 and later |
 | `release/0.12` | only fixes | 0.12.1 and later |
 
 - The branch starts at the line's first tag: `git push origin 'v0.12.0^{commit}:refs/heads/release/0.12'`.
