@@ -9,6 +9,7 @@ mod earley_steps;
 mod labels;
 pub mod lalr;
 mod lalr_conflicts;
+mod lost_texts;
 pub(crate) mod lr;
 mod lr_grammar;
 pub(crate) mod lr_table;
