@@ -42,7 +42,8 @@ for (const algorithm of ['earley', 'clr', 'lalr']) {
 
 	test(`${algorithm} handles deep trees`, async () => {
 		const parser = await Swiftlet.create('start: "(" start ")" | "x"', { algorithm });
-		const depth = 5000;
+		// Freeing a tree this deep level by level would overflow the stack.
+		const depth = 100_000;
 		let node = parser.parse('('.repeat(depth) + 'x' + ')'.repeat(depth));
 		let count = 0;
 		for (; node.children?.length === 3; node = node.children[1]) count++;
