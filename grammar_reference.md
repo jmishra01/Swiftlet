@@ -391,6 +391,8 @@ reduce-reduce conflicts:
     x: "a"
     y.5: "a"
 
+An alternative with an alias has the priority of its rule.
+
 LALR can also report such a conflict where only one rule fits, because it does not keep apart what
 came before. A priority would then make it reject valid texts, so use CLR instead.
 

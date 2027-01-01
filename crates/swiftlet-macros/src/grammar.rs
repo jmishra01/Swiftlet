@@ -400,6 +400,9 @@ mod tests {
         assert_error(quote!(A, algorithm = CLR, #text), "has a conflict");
         assert_error(quote!(A, algorithm = LALR, #text), "has a conflict");
         assert!(expand(quote!(A, algorithm = Earley, #text)).is_ok());
+        let text = "start: a | b\na: \"x\"\nb: \"x\" -> q";
+        assert_error(quote!(A, algorithm = CLR, #text), "has a conflict");
+        assert_error(quote!(A, algorithm = LALR, #text), "has a conflict");
         assert!(expand(quote!(A, #text)).is_ok());
     }
 

@@ -119,10 +119,11 @@ impl RuleMeta {
         &self.kept_strings
     }
 
-    /// Creates metadata for the rule behind an `expansion -> name` alias.
-    pub(crate) fn alias() -> Self {
+    /// Creates metadata for the rule behind an `expansion -> name` alias in a rule with this
+    /// priority.
+    pub(crate) fn alias(priority: usize) -> Self {
         Self {
-            priority: 1,
+            priority,
             is_alias: true,
             ..Default::default()
         }
@@ -146,7 +147,8 @@ impl RuleMeta {
         self.is_alias
     }
 
-    /// Returns the priority the grammar gives this rule; an alias has none of its own.
+    /// Returns what this rule adds to the priority of a tree. An alias adds nothing, because the
+    /// rule that it belongs to is in the tree too.
     pub(crate) fn declared_priority(&self) -> usize {
         if self.is_alias { 0 } else { self.priority }
     }
@@ -156,7 +158,7 @@ impl RuleMeta {
         self.expand
     }
 
-    /// Returns rule priority used for conflict resolution.
+    /// Returns rule priority used for conflict resolution. An alias has the one of its rule.
     pub(crate) fn priority(&self) -> usize {
         self.priority
     }

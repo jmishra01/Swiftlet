@@ -459,6 +459,8 @@ pub struct RuleCompiler {
     arguments: Arguments,
     /// The strings that the rule being compiled keeps in the tree.
     kept_strings: KeptStrings,
+    /// Priority of the rule being compiled.
+    priority: usize,
 }
 
 impl RuleCompiler {
@@ -483,6 +485,7 @@ impl RuleCompiler {
             pending: VecDeque::new(),
             arguments: HashMap::new(),
             kept_strings: KeptStrings::None,
+            priority: 0,
         }
     }
 
@@ -727,6 +730,7 @@ Check that '{name}' does not use itself with ever larger arguments."
         } else {
             instance.kept_strings
         };
+        self.priority = template.priority;
         let alternatives = self.alternatives(&template.body)?;
         self.arguments.clear();
         let aliases = std::mem::take(&mut self.aliases);
@@ -751,14 +755,14 @@ Check that '{name}' does not use itself with ever larger arguments."
     fn rule(&mut self, node: &Ast) -> Result<()> {
         let (modifiers, name) = split_modifiers(leaf_text(node));
         let body = children(node).last().unwrap_or(node);
-        let priority = rule_priority(node)?;
+        self.priority = rule_priority(node)?;
 
         if modifiers.contains('!') {
             self.kept_strings = KeptStrings::All;
         }
         let alternatives = self.alternatives(body)?;
         let aliases = std::mem::take(&mut self.aliases);
-        let meta = RuleMeta::new(modifiers.contains('?'), priority, Some(aliases))
+        let meta = RuleMeta::new(modifiers.contains('?'), self.priority, Some(aliases))
             .keep(std::mem::take(&mut self.kept_strings));
         self.insert_rules(name, alternatives, meta);
         Ok(())
@@ -1000,7 +1004,7 @@ Check that '{name}' does not use itself with ever larger arguments."
         Ok(vec![vec![self.insert_rules(
             &name,
             alternatives,
-            RuleMeta::alias().keep(self.kept_strings.clone()),
+            RuleMeta::alias(self.priority).keep(self.kept_strings.clone()),
         )]])
     }
 

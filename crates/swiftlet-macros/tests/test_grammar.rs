@@ -130,3 +130,32 @@ fn earley_keeps_the_precedence() {
         assert_eq!(describe(Operators::parser()), describe(&runtime));
     }
 }
+
+mod alias_priority {
+    swiftlet_macros::grammar! {
+        pub(crate) Clr, algorithm = CLR, r#"
+            start: a | b
+            a.5: "x" -> p
+            b.2: "x"
+        "#
+    }
+    swiftlet_macros::grammar! {
+        pub(crate) Lalr, algorithm = LALR, r#"
+            start: a | b
+            a.2: "x" -> p
+            b.5: "x"
+        "#
+    }
+}
+
+#[test]
+fn an_alias_has_the_priority_of_its_rule() {
+    let name = |tree: &Ast| {
+        let child = tree.children().unwrap().first();
+        child.and_then(Ast::tree_name).map(str::to_string)
+    };
+    let tree = alias_priority::Clr::parser().parse("x").unwrap();
+    assert_eq!(name(&tree).as_deref(), Some("p"));
+    let tree = alias_priority::Lalr::parser().parse("x").unwrap();
+    assert_eq!(name(&tree).as_deref(), Some("b"));
+}

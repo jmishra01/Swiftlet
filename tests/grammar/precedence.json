@@ -82,6 +82,42 @@
     ]
   },
   {
+    "name": "an alias has the priority of its rule",
+    "grammar": [
+      "start: a \"1\" | b \"1\"",
+      "a.5: \"x\" -> p",
+      "b.2: \"x\""
+    ],
+    "texts": [
+      {"text": "x1", "tree": ["start", ["p", {"X": "x"}], {"1": "1"}]}
+    ]
+  },
+  {
+    "name": "a rule can win against an alias",
+    "grammar": [
+      "start: a | b",
+      "a.5: \"x\"",
+      "b.2: (\"x\" -> q | \"y\")"
+    ],
+    "texts": [
+      {"text": "x", "tree": ["start", ["a", {"X": "x"}]]}
+    ]
+  },
+  {
+    "name": "an alias does not hide a conflict",
+    "grammar": [
+      "start: a \"1\" | b \"2\" | b \"1\" \"1\"",
+      "a: \"x\"",
+      "b: \"x\" -> q"
+    ],
+    "conflicts": ["clr", "lalr"],
+    "texts": [
+      {"text": "x1", "tree": ["start", ["a", {"X": "x"}], {"1": "1"}]},
+      {"text": "x2", "tree": ["start", ["q", {"X": "x"}], {"2": "2"}]},
+      {"text": "x11", "tree": ["start", ["q", {"X": "x"}], {"1": "1"}, {"1": "1"}]}
+    ]
+  },
+  {
     "name": "all trees of an ambiguous text",
     "grammar": [
       "start: e",

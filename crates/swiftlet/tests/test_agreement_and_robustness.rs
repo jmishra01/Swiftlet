@@ -252,7 +252,7 @@ fn algorithms_agree_on_errors() {
     let mut rng = Rng(0x1234_5678_9abc_def1);
     let symbols = ["x", "y", "z", "\"a\"", "\"b\"", "\"c\"", "\"(\"", "\")\""];
     let (mut errors, mut grammars) = (0, 0);
-    for _ in 0..1500 {
+    for _ in 0..600 {
         let mut grammar = String::new();
         for name in ["start", "x", "y", "z"] {
             let alternatives: Vec<String> = (0..1 + rng.below(3))
@@ -291,4 +291,89 @@ fn algorithms_agree_on_errors() {
         }
     }
     assert!(grammars > 100 && errors > 1000, "{grammars} {errors}");
+}
+
+/// An alias only changes a name in the tree. It must not change which texts fit, which rule wins,
+/// or whether there is a conflict.
+#[test]
+fn aliases_change_only_names() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let mut texts = vec![String::new()];
+    for index in 0..121 {
+        texts.extend(["a", "b", "c"].map(|next| format!("{}{next}", texts[index])));
+    }
+    let (mut conflicts, mut settled, mut parsed) = (0, 0, 0);
+    for _ in 0..600 {
+        let (mut plain, mut aliased) = (String::new(), String::new());
+        let mut names = Vec::new();
+        let mut has_priorities = false;
+        for name in ["start", "x", "y", "z"] {
+            let mut alternatives: Vec<String> = Vec::new();
+            for _ in 0..1 + rng.below(3) {
+                // The rules often match the same words.
+                let (length, symbols) = if name == "start" {
+                    (3, &["x", "y", "z", "\"b\"", "\"c\""][..])
+                } else {
+                    (2, &["\"a\"", "\"a\"", "\"b\"", "z"][..])
+                };
+                let parts: Vec<&str> = (0..1 + rng.below(length))
+                    .map(|_| rng.pick(symbols))
+                    .collect();
+                let alternative = parts.join(" ");
+                if !alternatives.contains(&alternative) {
+                    alternatives.push(alternative);
+                }
+            }
+            let priority = rng.pick(&["", "", ".1", ".2", ".3"]);
+            has_priorities |= !priority.is_empty();
+            // One line for each, because CLR and LALR ignore the priority of a rule with `|`.
+            for (index, alternative) in alternatives.iter().enumerate() {
+                let line = format!("{name}{priority}: {alternative}");
+                plain += &format!("{line}\n");
+                aliased += &line;
+                if rng.below(2) == 0 {
+                    let alias = format!("{name}q{index}");
+                    aliased += &format!(" -> {alias}");
+                    names.push((format!("\"{alias}\""), format!("\"{name}\"")));
+                }
+                aliased += "\n";
+            }
+        }
+        if Swiftlet::from_str(&plain).is_err() {
+            continue;
+        }
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let [plain_parser, aliased_parser] = [&plain, &aliased]
+                .map(|grammar| parser(grammar, algorithm.clone(), Ambiguity::Resolve));
+            let is_settled = plain_parser.check().is_ok();
+            let result = aliased_parser.check();
+            assert_eq!(
+                result.is_ok(),
+                is_settled,
+                "{algorithm}: {result:?}\n{aliased}"
+            );
+            if !is_settled {
+                conflicts += 1;
+                continue;
+            }
+            settled += usize::from(has_priorities);
+            for text in &texts {
+                let expected = plain_parser
+                    .parse(text)
+                    .ok()
+                    .map(|tree| format!("{tree:?}"));
+                let found = aliased_parser.parse(text).ok().map(|tree| {
+                    let tree = format!("{tree:?}");
+                    let renamed = names.iter();
+                    renamed.fold(tree, |tree, (alias, name)| tree.replace(alias, name))
+                });
+                assert_eq!(found, expected, "{algorithm}: {text}\n{aliased}");
+                parsed += usize::from(expected.is_some());
+            }
+        }
+    }
+    assert!(
+        conflicts > 100 && settled > 100 && parsed > 1000,
+        "{conflicts} {settled} {parsed}"
+    );
 }

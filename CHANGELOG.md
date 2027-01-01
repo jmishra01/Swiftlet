@@ -22,6 +22,7 @@ This release only fixes two bugs. If you use the npm package for texts that othe
 ### Fixed
 - npm: a text with about 14,000 or more nested levels, such as brackets, no longer crashes the package. After such a crash, no parser in the same page or process worked until it was restarted.
 - CLR and LALR report the conflict of a broken grammar with `%left` or `%right` again, where 0.12.0 could panic. In Python, this was a `PanicException`. ([#187](https://github.com/jmishra01/Swiftlet/issues/187))
+- CLR and LALR give an alternative with an alias (`-> name`) the priority of its rule. Before, an alias won against rules without a priority and lost against others, so a conflict could stay hidden and valid texts were rejected. Grammars that depend on this now report the conflict, for example `a: "x"` and `b: "x" -> q` where both fit. To choose one, give its rule a priority, such as `b.2: "x" -> q`. Earley is not affected. ([#186](https://github.com/jmishra01/Swiftlet/issues/186))
 
 ### Rust: v0.12.0 & Python: v0.12.0 & npm: v0.12.0 - 2027-01-01
 
