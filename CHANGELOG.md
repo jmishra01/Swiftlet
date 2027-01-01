@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.11.0 & Python: v0.11.0 & npm: v0.11.0 - 2027-01-01
+
+Changes in `v0.10.2..v0.11.0`
+
+This release makes errors easier to understand: they say what was found, name what was expected as your grammar does, and suggest a fix if the cause is likely. Grammars can import more of Lark's terminals, and Python gets a `ParseError` with details, `v_args`, `Discard` and methods for terminals. The text of error messages is different, and some Rust patterns need `..`. Read **Changed** before you upgrade, and in Python also **Fixed** and the last item of **Added** if you use a `Transformer`.
 
 ### Added
 - Grammars can import more built-in terminals, which match the same texts as in Lark: `NUMBER`, `SIGNED_NUMBER`, `FLOAT`, `SIGNED_FLOAT`, `LETTER`, `CPP_COMMENT`, `C_COMMENT`, `SQL_COMMENT`, and `ESCAPED_STRING`, which is the same as `STRING`. ([#149](https://github.com/jmishra01/Swiftlet/issues/149))
