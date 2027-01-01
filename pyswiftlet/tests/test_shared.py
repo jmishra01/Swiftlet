@@ -1,0 +1,78 @@
+"""Runs the cases in ``tests/grammar``, which the Rust crate and the npm package run as well."""
+
+import json
+import unittest
+import warnings
+from pathlib import Path
+from typing import Any
+
+from helpers import ALGORITHMS
+from swiftlet import Swiftlet, Token, Tree
+
+FOLDER = Path(__file__).parents[2] / "tests" / "grammar"
+OPTIONS = ("start", "ambiguity", "keep_all_tokens")
+
+
+class SharedTests(unittest.TestCase):
+    def test_shared_cases(self) -> None:
+        files = sorted(FOLDER.glob("*.json"))
+        self.assertTrue(files, "no cases found")
+        for file in files:
+            for case in json.loads(file.read_text(encoding="utf-8")):
+                for algorithm in case.get("algorithms", ALGORITHMS):
+                    with self.subTest(file=file.name, case=case["name"], algorithm=algorithm):
+                        self.run_case(case, algorithm)
+
+    def run_case(self, case: dict[str, Any], algorithm: str) -> None:
+        grammar = case["grammar"]
+        if isinstance(grammar, list):
+            grammar = "\n".join(grammar)
+        options = {key: case[key] for key in OPTIONS if key in case}
+
+        if "grammar_error" in case:
+            with self.assertRaises(ValueError) as caught:
+                Swiftlet(grammar, algorithm=algorithm, **options)
+            self.assertIn(case["grammar_error"], str(caught.exception))
+            return
+
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            parser = Swiftlet(grammar, algorithm=algorithm, **options)
+        conflicts = [str(warning.message) for warning in caught_warnings]
+        if algorithm in case.get("conflicts", ()):
+            self.assertEqual(len(conflicts), 1)
+            self.assertIn("conflict", conflicts[0])
+            return
+        self.assertEqual(conflicts, [])
+
+        for text in case["texts"]:
+            with self.subTest(text=text["text"]):
+                self.check_text(parser, text)
+
+    def check_text(self, parser: Swiftlet, case: dict[str, Any]) -> None:
+        text = case["text"]
+        if "tree" in case:
+            self.assertEqual(self.to_json(parser.parse(text), text), case["tree"])
+            return
+        with self.assertRaises(ValueError) as caught:
+            parser.parse(text)
+        message, _, hint = str(caught.exception).partition("\nHint: ")
+        error = case["error"]
+        self.assertIn(
+            f"(line {error['line']}, column {error['column']}): "
+            f"unexpected {error['unexpected']}. Expected {error['expected']}.\n",
+            message,
+        )
+        self.assertEqual(hint, error.get("hint", ""))
+
+    def to_json(self, node: Tree | Token, text: str) -> Any:
+        if isinstance(node, Tree):
+            return [node.get_name(), *(self.to_json(child, text) for child in node)]
+        start = node.get_start()
+        self.assertEqual(text[start : node.get_end()], node.get_word())
+        self.assertEqual(text.count("\n", 0, start), node.get_line())
+        return {node.get_terminal(): node.get_word()}
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -16,6 +16,7 @@ on:
     paths:
       - .github/workflows/npm-publish.yml
       - "swiftlet-js/**"
+      - "tests/grammar/**"
       - "crates/swiftlet/**"
       - "crates/re-parser/**"
       - Cargo.toml

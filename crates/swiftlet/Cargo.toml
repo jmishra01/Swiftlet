@@ -10,6 +10,8 @@ documentation = "https://docs.rs/swiftlet"
 keywords = ["parsing", "EARLEY", "CLR", "tokenizer", "AST"]
 categories = ["parser-implementations", "algorithms", "compilers", "parsing"]
 readme = "../../README.md"
+# Its cases are in `tests/grammar`, outside of the crate.
+exclude = ["tests/test_shared.rs"]
 
 [dependencies]
 fancy-regex = {workspace = true}
@@ -27,6 +29,7 @@ debug = []
 [dev-dependencies]
 criterion = { version = "0.8.2" }
 dhat = "0.3.3"
+serde_json = "1.0.149"
 
 [[bench]]
 name = "get_terminals"
