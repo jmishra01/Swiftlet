@@ -61,7 +61,7 @@ start
   =
   8080
   ;
-Failed to parse at position 7 (line 1, column 8). Expected one of: ["[a-z_]+", "\"[^\"]*\"", "\\d+"]
+Failed to parse at position 7 (line 1, column 8): unexpected ";". Expected NAME, NUMBER or STRING.
 port = ;
        ^
 ```
@@ -205,7 +205,7 @@ fn main() {
 1 + 2 * 3 = 7
 (1 + 2) * 3 = 9
 1 / 0: division by zero
-1 +: Failed to parse at position 3 (line 1, column 4). Expected one of: ["(", "\\d+(\\.\\d+)?"]
+1 +: Failed to parse at position 3 (line 1, column 4): unexpected end of the text. Expected "(" or NUMBER.
 1 +
    ^
 ```

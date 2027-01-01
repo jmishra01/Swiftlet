@@ -150,7 +150,7 @@ handles them.
 
 ## Errors come for free
 
-A text that does not match raises a `ValueError` that says where it went wrong:
+A text that does not match raises a `ParseError`, which is a `ValueError`. It says where it went wrong:
 
 ```python
 try:
@@ -160,10 +160,14 @@ except ValueError as error:
 ```
 
 ```output
-Failed to parse at position 16 (line 2, column 8). Expected one of: ["(?:true|false)", "\\[", "\"(?:[^\"\\\\\\n]|\\\\.)*\"", "\\d+\\.\\d+", "\\d+"]
+Failed to parse at position 16 (line 2, column 8): unexpected "\n". Expected BOOL, DECIMAL, INT, STRING or _OPEN.
 port = 
        ^
 ```
+
+To write your own message, or to mark the place in an editor, use `error.line`, `error.column`, `error.unexpected` and
+`error.expected`. These attributes and the wording above need version 0.11.0 or later. The
+[Python guide](/guides/python/#errors) lists them all.
 
 ## Where to go next
 

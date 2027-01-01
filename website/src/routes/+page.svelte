@@ -25,13 +25,46 @@ parser = Swiftlet(GRAMMAR)
 
 tree = parser.parse("10 - 2 + 5")
 tree.pretty_print()`;
+
+	const javascript = `import { Swiftlet } from 'swiftlet-wasm';
+
+const parser = await Swiftlet.create(GRAMMAR);
+
+const tree = parser.parse('10 - 2 + 5');
+console.log(tree.children);`;
+
+	const transformer = `from swiftlet import Swiftlet, Transformer, v_args
+
+@v_args(inline=True)
+class Calculate(Transformer):
+    def start(self, value): return value
+    def expr(self, value): return value
+    def add(self, left, right): return left + right
+    def sub(self, left, right): return left - right
+
+parser = Swiftlet(GRAMMAR, keep_all_tokens=False)
+parser.parse("10 - 2 + 5", transformer=Calculate())  # 13`;
+
+	const macro = `swiftlet_macros::grammar! {
+    pub Sum, algorithm = LALR, r#"
+        start: INT ("+" INT)*
+        %import (WS, INT)
+        %ignore WS
+    "#
+}
+
+let tree = Sum::parser().parse("1 + 2")?;`;
+
+	const message = `Failed to parse at position 9 (line 1, column 10): unexpected "x". Expected INT.
+10 - 2 + x
+         ^`;
 </script>
 
 <svelte:head>
-	<title>Swiftlet - text parsing for Rust and Python</title>
+	<title>Swiftlet - text parsing for Rust, Python and JavaScript</title>
 	<meta
 		name="description"
-		content="Swiftlet turns a grammar into a parser that builds syntax trees. For Rust and Python, with an online playground."
+		content="Swiftlet turns a grammar into a parser that builds syntax trees. For Rust, Python and JavaScript, with an online playground."
 	/>
 </svelte:head>
 
@@ -40,12 +73,13 @@ tree.pretty_print()`;
 		<div class="words">
 			<h1>Describe a language, get its syntax tree</h1>
 			<p>
-				Swiftlet is a text-parsing library for Rust and Python, inspired by Lark. Give it an EBNF grammar and it
-				parses any matching text.
+				Swiftlet is a text-parsing library for Rust, Python and JavaScript, inspired by Lark. Give it an EBNF grammar
+				and it parses any matching text.
 			</p>
 			<a class="button" href={resolve('/playground')}>Open the playground</a>
 			<pre class="scroll"><code>cargo add swiftlet
-pip install swiftlet</code></pre>
+pip install swiftlet
+npm install swiftlet-wasm</code></pre>
 		</div>
 		<Bird class="bird" />
 		<svg class="cloud" viewBox="0 0 1440 150" preserveAspectRatio="none" aria-hidden="true">
@@ -99,7 +133,7 @@ pip install swiftlet</code></pre>
 	</section>
 
 	<section class="band">
-		<h2>Use it from Rust or Python</h2>
+		<h2>Use it from Rust, Python or JavaScript</h2>
 		<div class="pair">
 			<div>
 				<h3>Rust</h3>
@@ -109,7 +143,86 @@ pip install swiftlet</code></pre>
 			<div>
 				<h3>Python</h3>
 				<pre class="scroll">{python}</pre>
-				<a href="https://pypi.org/project/swiftlet/">Package on PyPI</a>
+				<a href={resolve('/guides/[slug]', { slug: 'python' })}>Python guide</a>
+			</div>
+			<div>
+				<h3>JavaScript</h3>
+				<pre class="scroll">{javascript}</pre>
+				<a href={resolve('/guides/[slug]', { slug: 'javascript' })}>JavaScript guide</a>
+			</div>
+			<div>
+				<h3>Coming from Lark?</h3>
+				<p>
+					The grammar languages are close, and many rules work unchanged. The guide shows what to change in your grammar and your
+					Python code, and what Swiftlet does not have.
+				</p>
+				<a href={resolve('/guides/[slug]', { slug: 'lark' })}>Moving from Lark</a>
+			</div>
+		</div>
+	</section>
+
+	<section class="band tint">
+		<h2>From text to your own values</h2>
+		<div class="pair">
+			<div>
+				<h3>Transformers in Python</h3>
+				<p>
+					Write a method for each rule, and get your result without building a tree first. In Rust,
+					<code>parse_with</code> does the same.
+				</p>
+				<pre class="scroll">{transformer}</pre>
+				<a href="{resolve('/guides/[slug]', { slug: 'python' })}#more-about-transformers">More about transformers</a>
+			</div>
+			<div>
+				<h3>Grammars checked by the Rust compiler</h3>
+				<p>
+					With the <code>grammar!</code> macro, a mistake in a grammar is a compiler error. With CLR and LALR, the finished
+					tables are part of your program, and parsing is faster.
+				</p>
+				<pre class="scroll">{macro}</pre>
+				<a href={resolve('/blog/[slug]', { slug: 'grammars-checked-by-the-compiler' })}>How the macro works</a>
+			</div>
+		</div>
+	</section>
+
+	<section class="band">
+		<h2>Made for real texts</h2>
+		<div class="error">
+			<h3>Errors that help</h3>
+			<p>
+				An error shows the place, what was found and what could have come there. For common mistakes, such as a misspelled
+				keyword or a conflict in the grammar, it also suggests a fix.
+			</p>
+			<pre class="scroll">{message}</pre>
+		</div>
+		<div class="pair">
+			<div>
+				<h3>Operators in one line</h3>
+				<p>
+					<code>%left</code> and <code>%right</code> say which operators bind tighter, so you do not need a rule for every
+					level. <a href="{resolve('/grammar')}#precedence">See how precedence works</a>
+				</p>
+			</div>
+			<div>
+				<h3>Shorter grammars</h3>
+				<p>
+					Import common terminals such as numbers, strings and comments, repeat an item with <code>x~1..3</code>, and reuse
+					rules as <a href="{resolve('/grammar')}#templates">templates</a>.
+				</p>
+			</div>
+			<div>
+				<h3>Limits for texts you do not trust</h3>
+				<p>
+					A short text can have a huge number of trees. Set <code>max_memory</code>, or <code>maxMemory</code> in JavaScript,
+					and a parse that needs more stops with an error.
+				</p>
+			</div>
+			<div>
+				<h3>Faster than Lark</h3>
+				<p>
+					In Python, LALR parses 25 KB of arithmetic, JSON or SQL 9 to 10.5 times as fast as Lark, measured shortly before version
+					0.11.0. <a href="https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md">All benchmarks</a>
+				</p>
 			</div>
 		</div>
 	</section>
@@ -119,9 +232,12 @@ pip install swiftlet</code></pre>
 	<div>
 		<span>Swiftlet is open source under the MIT license.</span>
 		<a href={resolve('/grammar')}>Grammar reference</a>
+		<a href={resolve('/guides')}>Guides</a>
 		<a href={resolve('/blog')}>Blog</a>
 		<a href="https://github.com/jmishra01/Swiftlet">GitHub</a>
 		<a href="https://crates.io/crates/swiftlet">crates.io</a>
+		<a href="https://pypi.org/project/swiftlet/">PyPI</a>
+		<a href="https://www.npmjs.com/package/swiftlet-wasm">npm</a>
 	</div>
 </footer>
 
@@ -226,6 +342,20 @@ pip install swiftlet</code></pre>
 		max-width: 34em;
 		margin: 0;
 		font-size: 18px;
+	}
+	.tint {
+		background: var(--sky-low);
+	}
+	.tint pre {
+		background: var(--panel);
+	}
+	.pair p,
+	.error p {
+		max-width: 40em;
+		margin: 0 0 16px;
+	}
+	.error {
+		margin-bottom: 40px;
 	}
 	.string {
 		color: var(--code-literal);
