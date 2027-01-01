@@ -10,7 +10,7 @@ All items planned here are done. The next ones will come from the lists below.
 
 - **Better error messages.** Improve messages for grammar conflicts and parse errors, with suggestions for how to fix them.
 - **Same behaviour in every language.** Keep the Rust, Python and JavaScript (`swiftlet-js`) bindings on the same grammar behaviour, checked by one shared test suite.
-- **Lark feature gaps.** Add the small Lark features that many projects use: imports such as `%import common.INT`, Python errors with the line and column, `v_args` and `Discard` for transformers, and `#` comments. [Issue 130](https://github.com/jmishra01/Swiftlet/issues/130) has the full list.
+- **Lark feature gaps.** Add the small Lark features that many projects use: more built-in terminals such as `NUMBER`, Python errors with the line and column, `v_args` and `Discard` for transformers, and `#` comments. [Issue 130](https://github.com/jmishra01/Swiftlet/issues/130) has the full list.
 - **Compile-time checks beyond CLR and LALR.** Extend the `grammar!` macro's checks and generated code to more cases where this is possible.
 
 ## Longer term
