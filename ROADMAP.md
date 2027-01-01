@@ -5,7 +5,6 @@ This roadmap lists what we plan to work on next. It has no fixed dates. Each rel
 ## Near term (next 1–2 minor releases)
 
 - **Make the ambiguity example reliable.** `crates/swiftlet/examples/ambiguity_grammar.rs` has a TODO saying it has failed intermittently. Make it deterministic and run it in CI.
-- **Make Earley cheaper for short texts.** Since 0.9.0, Earley builds lookup tables sooner. A program that stops soon after can now take up to about 20% longer. Tune when the tables are built.
 
 ## Medium term
 
