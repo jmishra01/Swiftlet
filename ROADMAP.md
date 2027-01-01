@@ -4,7 +4,7 @@ This roadmap lists what we plan to work on next. It has no fixed dates. Each rel
 
 ## Near term (next 1–2 minor releases)
 
-- **Skip the tree in `parse_with` for Earley.** Earley still builds a tree first for grammars with conflicts, so `parse_with` gives no speed-up there.
+All items planned here are done. The next ones will come from the lists below.
 
 ## Medium term
 

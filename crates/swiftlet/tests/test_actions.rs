@@ -2,7 +2,7 @@
 
 use swiftlet::Ambiguity;
 use swiftlet::actions::{Actions, Children, Lexeme};
-use swiftlet::error::SwiftletError;
+use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::preclude::*;
 
 /// Writes a tree with everything that actions get to see.
@@ -113,6 +113,84 @@ fn ambiguous_grammars_work() {
         "start: e\ne: e \"-\" e | e \"*\" e | INT\n%left \"-\"\n%left \"*\"\n%import INT",
         &["1-2*3-4", "1-"],
     );
+}
+
+#[test]
+fn conflicts_and_long_lists_work() {
+    // The same conflict for every value, in right-recursive lists and with an alias that `?` rules
+    // and hidden rules pass on.
+    check(
+        r#"
+        start: list
+        list: item | item "," list
+        ?item: NAME -> name | NAME -> other | "(" list ")" | _pair
+        _pair: NAME ":" item | NAME ":" list
+        NAME: /[a-z]/
+        "#,
+        &["a", "a,b,c,d,e,f", "(a,(b)),c", "a:b,c:(d,e)", "a,", "(a"],
+    );
+    // Statements that look the same up to the end, and a dangling else.
+    check(
+        r#"
+        start: (one | two)*
+        one: NAME* ";"
+        two: NAME* "!" | "if" NAME two ["else" two]
+        NAME: /[a-z]+/
+        %ignore " "
+        "#,
+        &["", "a b c; d!", "if a if b c! else d!", "if a", "a b"],
+    );
+}
+
+#[test]
+fn priorities_and_hidden_start_rules_work() {
+    check(
+        "start: x\nx.1: A A? -> low\n  | y\ny.2: A A\nA: \"a\"",
+        &["a", "aa", "aaa"],
+    );
+    let grammar = "_start: INT | _start \"+\" _start\n%import INT";
+    let swiftlet = Swiftlet::from_str(grammar).unwrap();
+    let parser = swiftlet.parser(ParserConfig::default().start("_start".to_string()));
+    for text in ["1", "1+2", "1+2+3"] {
+        let expected = describe(&parser.parse(text).unwrap());
+        let found = parser.parse_with(text, &mut Describe).unwrap();
+        assert_eq!(expected, found);
+    }
+}
+
+/// Counts the nodes.
+struct Count;
+
+impl<'t> Actions<'t> for Count {
+    type Value = usize;
+    type Error = SwiftletError;
+
+    fn token(&mut self, _: &str, _: Lexeme<'t>) -> Result<usize, SwiftletError> {
+        Ok(1)
+    }
+
+    fn rule(&mut self, _: &str, children: Children<usize>) -> Result<usize, SwiftletError> {
+        Ok(children.sum::<usize>() + 1)
+    }
+}
+
+#[test]
+fn deep_nesting_and_memory_limits_work_with_conflicts() {
+    let grammar = "start: e\ne: \"(\" e \")\" | A | b\nb: A\nA: \"a\"";
+    let swiftlet = Swiftlet::from_str(grammar).unwrap();
+    let depth = 20_000;
+    let text = format!("{}a{}", "(".repeat(depth), ")".repeat(depth));
+    let parser = swiftlet.parser(ParserConfig::default());
+    // A start node, a node and two brackets for each level, and the innermost `e` and `a`.
+    let count = parser.parse_with(&text, &mut Count).unwrap();
+    assert_eq!(count, 3 * depth + 3);
+
+    let parser = swiftlet.parser(ParserConfig::default().max_memory(Some(100_000)));
+    let error = parser.parse_with(&text, &mut Count).unwrap_err();
+    assert!(matches!(
+        error,
+        SwiftletError::Parse(ParseError::MemoryLimit { .. })
+    ));
 }
 
 #[test]

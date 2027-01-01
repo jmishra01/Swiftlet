@@ -8,6 +8,7 @@
 ### Performance
 - The tables of LALR parsers take about 30% to 65% less time to build. Earley uses the same tables once a program has parsed enough text, so a program that stops soon after that now loses at most about 16% of its time, not 34%, in our tests with 13 grammars.
 - Python: parsing a text takes about 2% to 6% less time than in 0.8.0. In 0.9.0, it took longer than in 0.8.0. This was measured with arithmetic, JSON and SQL grammars. ([#118](https://github.com/jmishra01/Swiftlet/pull/118), [#119](https://github.com/jmishra01/Swiftlet/pull/119))
+- Rust: with Earley, `Parser::parse_with` no longer builds a tree first for grammars with conflicts. In our tests, this takes about 10% to 20% less time, and about 4% less for a very ambiguous grammar. Only an ambiguous text with `Ambiguity::Explicit` still needs the tree.
 
 ### Fixed
 - Python: calling a `Transformer` on a tree no longer changes the tree. Before, a tree whose rule had no method got the transformed values as its children, and transforming it again silently dropped those that were not a `Tree` or `Token`, such as a list returned by a method. Such a rule now gives a new `Tree`, and a child that is neither a `Tree` nor a `Token` is kept. If you read the results from the tree you passed in, use the returned value instead.

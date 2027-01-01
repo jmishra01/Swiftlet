@@ -1,5 +1,5 @@
 use crate::ParserConfig;
-use crate::actions::{Actions, BuildError, run_on_tree};
+use crate::actions::{Actions, BuildError};
 use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::Algorithm;
@@ -154,21 +154,14 @@ impl ParserEngine {
                 SwiftletError::from(ParseError::RuleNotFound(self.config.start.clone())).into(),
             );
         };
-        let mut tokens = self.tokenize(text);
         let tables = match parser {
             Backend::Clr(parser) => parser.tables(),
             Backend::Lalr(parser) => parser.tables(),
             Backend::Earley(parser) => {
-                if let Some(result) = parser.parse_with_tables(text, actions) {
-                    return result;
-                }
-                let mut ast = parser.parse_items(&mut tokens)?;
-                if self.has_alias_suffixes {
-                    ast.strip_alias_suffixes();
-                }
-                return run_on_tree(ast, text, actions);
+                return parser.parse_with(text, actions);
             }
         };
+        let mut tokens = self.tokenize(text);
         tables
             .parse_with(&mut tokens, &mut ActionBuilder { text, actions })
             .map(|root| root.value)
