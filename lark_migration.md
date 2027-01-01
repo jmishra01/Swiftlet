@@ -242,7 +242,7 @@ compare the results for ambiguous grammars.
 - **A token is not a string.** `token == "x"` is always false. Compare `token.get_word()`.
 - **Strings in a rule have other type names.** `"+"` has the type `+` in Swiftlet and `PLUS` in Lark. Keywords are the
   same in both: `"if"` has the type `IF`.
-- **`get_column()` is new after 0.12.** In older versions, calculate it from the text, starting at 1 as in Lark:
+- **`get_column()` is new in 0.13.0.** In older versions, calculate it from the text, starting at 1 as in Lark:
   `token.get_start() - text.rfind("\n", 0, token.get_start())`
 - **Trees always have a position,** without an option such as `propagate_positions`. It includes strings that were left out
   of the tree. If the rule matched nothing, there is a `RuntimeError`, where Lark has `tree.meta.empty`. Up to 0.12, strings

@@ -1,6 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.13.0 & Python: v0.13.0 & npm: v0.13.0 - 2027-01-01
+
+Changes in `v0.12.1..v0.13.0`
+
+This release can keep the keywords of a grammar out of names with `%reserve`, and trees know their position in the text. Trees in Python are faster. CLR and LALR no longer ignore some rule priorities. If you use one of these two and your grammar has priorities or aliases (`-> name`), check its results after the update: another rule can win now, or a conflict can be reported. In Python, `get_start()` and `get_end()` of a tree can differ if `keep_all_tokens` is false. Other grammars need no changes.
 
 ### Added
 - `%reserve NAME` keeps the keywords of a grammar out of names, so `DELETE FROM t WHERE` no longer parses with `WHERE` as an alias. `except` lists keywords that can still be names, and the error for a reserved word says that it is one. This takes the place of a lookahead with all keywords, such as `/(?!(select|from)\b)[a-z]+/`, and is about as fast. ([#182](https://github.com/jmishra01/Swiftlet/issues/182))
@@ -13,6 +17,10 @@
 ### Performance
 - Python: trees are faster to build and to search. In our tests with a SQL query and a JSON text, `iter_subtree()` and `find_token()` take 60 to 70% less time, and `parse` 5 to 10% less. `find_data()` and `scan_values()` no longer run in Python either. A `Transformer` is faster on short texts if many rules have no method: 25 to 35% less time for the SQL query. ([#176](https://github.com/jmishra01/Swiftlet/issues/176))
 
+### Fixed
+- CLR and LALR give an alternative with an alias (`-> name`) the priority of its rule. Before, an alias won against rules without a priority and lost against others, so a conflict could stay hidden and valid texts were rejected. Grammars that depend on this now report the conflict, for example `a: "x"` and `b: "x" -> q` where both fit. To choose one, give its rule a priority, such as `b.2: "x" -> q`. Earley is not affected. ([#186](https://github.com/jmishra01/Swiftlet/issues/186))
+- CLR and LALR use the priority of a rule also if it has several alternatives or groups, such as `x.2: "a" | "b"` or `x.2: ("a" | "b") "c"`. Before, they reported a conflict, or preferred a rule with a lower priority. In a grammar with priorities, another rule can win now, or a conflict can be reported between rules with the same priority. Hints for conflicts now suggest a priority for such rules too. Earley is not affected. ([#195](https://github.com/jmishra01/Swiftlet/issues/195))
+
 ### Rust: v0.12.1 & Python: v0.12.1 & npm: v0.12.1 - 2027-01-01
 
 Changes in `v0.12.0..v0.12.1`
@@ -22,8 +30,6 @@ This release only fixes two bugs. If you use the npm package for texts that othe
 ### Fixed
 - npm: a text with about 14,000 or more nested levels, such as brackets, no longer crashes the package. After such a crash, no parser in the same page or process worked until it was restarted.
 - CLR and LALR report the conflict of a broken grammar with `%left` or `%right` again, where 0.12.0 could panic. In Python, this was a `PanicException`. ([#187](https://github.com/jmishra01/Swiftlet/issues/187))
-- CLR and LALR give an alternative with an alias (`-> name`) the priority of its rule. Before, an alias won against rules without a priority and lost against others, so a conflict could stay hidden and valid texts were rejected. Grammars that depend on this now report the conflict, for example `a: "x"` and `b: "x" -> q` where both fit. To choose one, give its rule a priority, such as `b.2: "x" -> q`. Earley is not affected. ([#186](https://github.com/jmishra01/Swiftlet/issues/186))
-- CLR and LALR use the priority of a rule also if it has several alternatives or groups, such as `x.2: "a" | "b"` or `x.2: ("a" | "b") "c"`. Before, they reported a conflict, or preferred a rule with a lower priority. In a grammar with priorities, another rule can win now, or a conflict can be reported between rules with the same priority. Hints for conflicts now suggest a priority for such rules too. Earley is not affected. ([#195](https://github.com/jmishra01/Swiftlet/issues/195))
 
 ### Rust: v0.12.0 & Python: v0.12.0 & npm: v0.12.0 - 2027-01-01
 
