@@ -39,7 +39,7 @@ fn main() {
              */
         }
         Err(e) => {
-            println!("Error: {}", e);
+            eprintln!("Error: {}", e);
         }
     }
 }
