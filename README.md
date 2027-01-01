@@ -205,3 +205,6 @@ Click [here](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.m
 
 ## Coming from Lark?
 The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your Python code.
+
+## Contributing
+[`CONTRIBUTING.md`](https://github.com/jmishra01/Swiftlet/blob/main/CONTRIBUTING.md) says how bug fixes, releases and version numbers work.
