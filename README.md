@@ -55,6 +55,11 @@ Another library is a better fit if
 
 ## Performance
 
+![Bar charts of the time to parse about 25 KB in Python. Swiftlet takes 1.61 ms for JSON and 2.22 ms for arithmetic, the shortest times of the parsing libraries shown.](https://raw.githubusercontent.com/jmishra01/Swiftlet/main/images/medium/benchmark-chart.png)
+
+The graph shows version 0.10.0, used from Python. Each library turns JSON into Python values and calculates a long
+expression. [swiftlet-benchmarks](https://github.com/jmishra01/swiftlet-benchmarks) has the code and all results.
+
 How much faster than [Lark](https://github.com/lark-parser/lark) Swiftlet parses in Python, for arithmetic, JSON and SQL:
 
 | Algorithm | Text | Swiftlet |

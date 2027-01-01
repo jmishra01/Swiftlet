@@ -55,6 +55,10 @@
 		padding-bottom: 10px;
 		border-bottom: 1px solid var(--line);
 	}
+	article :global(img) {
+		max-width: 100%;
+		height: auto;
+	}
 	@media (max-width: 820px) {
 		.columns {
 			grid-template-columns: minmax(0, 1fr);

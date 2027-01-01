@@ -19,6 +19,14 @@ Try grammars in the [playground](https://jmishra01.github.io/Swiftlet/playground
 npm install swiftlet-wasm
 ```
 
+## Performance
+
+![Bar charts of the time to parse about 25 KB in Python. Swiftlet takes 1.61 ms for JSON and 2.22 ms for arithmetic, the shortest times of the parsing libraries shown.](https://raw.githubusercontent.com/jmishra01/Swiftlet/main/images/medium/benchmark-chart.png)
+
+The graph shows version 0.10.0 of the [Python package](https://pypi.org/project/swiftlet/), which uses the same Rust
+parser. It was not measured in JavaScript, where the times are different.
+[swiftlet-benchmarks](https://github.com/jmishra01/swiftlet-benchmarks) has the code and all results.
+
 ## Use
 
 ```js
