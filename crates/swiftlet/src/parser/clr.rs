@@ -45,7 +45,7 @@ pub(crate) struct ClrGrammar {
 
 impl ClrGrammar {
     pub(crate) fn new(parser_frontend: Arc<GrammarRuntime>, start: Arc<Symbol>) -> Self {
-        let grammar = LrGrammar::new(parser_frontend, start);
+        let grammar = LrGrammar::new(parser_frontend, start, true);
         let first = first_sets(&grammar);
         let rests = grammar
             .expansions
@@ -458,7 +458,7 @@ pub(crate) mod tests {
     pub(crate) fn assert_is_canonical(grammar_text: &str) {
         let frontend = load_grammar(&format!("{grammar_text}\n"))
             .unwrap_or_else(|error| panic!("{error}\n{grammar_text}"));
-        let (rules, mapped) = setup(frontend.clone(), non_terms!("start"));
+        let (rules, mapped) = setup(frontend.clone(), non_terms!("start"), true);
         let grammar = ClrGrammar::new(frontend, non_terms!("start"));
         let automaton = Automaton::new(&grammar);
 

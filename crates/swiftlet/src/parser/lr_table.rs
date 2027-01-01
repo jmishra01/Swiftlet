@@ -606,7 +606,8 @@ fn apply_precedence(
 }
 
 /// Picks the action to take. Priorities only settle a choice between reductions, and only if they
-/// all differ. `%left` and `%right` have been applied already.
+/// all differ. A helper that rules with different priorities share only wins or loses if that is
+/// right for all of them. `%left` and `%right` have been applied already.
 fn decide(rules: &[Arc<Rule>], actions: &[ParseAction], use_priorities: bool) -> Cell {
     if let [action] = actions {
         return Cell::new(*action);
@@ -621,10 +622,11 @@ fn decide(rules: &[Arc<Rule>], actions: &[ParseAction], use_priorities: bool) ->
             ParseAction::Accepted => 0,
             ParseAction::Shift(_) => return Cell::Conflict,
         };
-        choices.push((rules[rule].rule_option.priority(), Cell::new(action)));
+        choices.push((rules[rule].rule_option.priorities(), Cell::new(action)));
     }
-    choices.sort_by_key(|(priority, _)| *priority);
-    if choices.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+    choices.sort_by_key(|(priorities, _)| *priorities);
+    let mut pairs = choices.windows(2);
+    if pairs.any(|pair| matches!(pair, [((_, below), _), ((above, _), _)] if below >= above)) {
         return Cell::Conflict;
     }
     choices.pop().map_or(Cell::Error, |(_, cell)| cell)

@@ -91,6 +91,8 @@ pub(crate) fn kept_terminals<'r>(
 pub(crate) struct RuleMeta {
     expand: bool,
     priority: usize,
+    /// More than `priority` only for a helper that rules with different priorities use.
+    highest_priority: usize,
     alias_rule: Option<Vec<String>>,
     is_alias: bool,
     is_helper: bool,
@@ -104,6 +106,7 @@ impl RuleMeta {
         Self {
             expand,
             priority,
+            highest_priority: priority,
             alias_rule,
             ..Default::default()
         }
@@ -124,6 +127,7 @@ impl RuleMeta {
     pub(crate) fn alias(priority: usize) -> Self {
         Self {
             priority,
+            highest_priority: priority,
             is_alias: true,
             ..Default::default()
         }
@@ -134,6 +138,15 @@ impl RuleMeta {
         Self {
             is_helper: true,
             ..Default::default()
+        }
+    }
+
+    /// Creates metadata for a helper that rules with these priorities use.
+    pub(crate) fn helper_with_priorities(lowest: usize, highest: usize) -> Self {
+        Self {
+            priority: lowest,
+            highest_priority: highest,
+            ..Self::helper()
         }
     }
 
@@ -158,9 +171,15 @@ impl RuleMeta {
         self.expand
     }
 
-    /// Returns rule priority used for conflict resolution. An alias has the one of its rule.
+    /// Returns rule priority used for conflict resolution. An alias has the one of its rule, and a
+    /// helper the lowest of the rules that use it.
     pub(crate) fn priority(&self) -> usize {
         self.priority
+    }
+
+    /// Returns the lowest and the highest priority that this rule may stand for.
+    pub(crate) fn priorities(&self) -> (usize, usize) {
+        (self.priority, self.highest_priority)
     }
 
     // Returns the list of alias names attached to this rule, or `None` if no aliases were declared.
@@ -276,6 +295,7 @@ impl Rule {
         let RuleMeta {
             expand,
             priority,
+            highest_priority,
             alias_rule,
             is_alias,
             is_helper,
@@ -288,6 +308,7 @@ impl Rule {
         writer.index(self.order);
         writer.flag(*expand);
         writer.index(*priority);
+        writer.index(*highest_priority);
         writer.option(alias_rule.as_ref(), |writer, aliases| {
             writer.list(aliases.iter(), |writer, alias| writer.text(alias));
         });
@@ -310,6 +331,7 @@ impl Rule {
         let meta = RuleMeta {
             expand: reader.flag()?,
             priority: reader.index()?,
+            highest_priority: reader.index()?,
             alias_rule: reader
                 .option(|reader| reader.list(|reader| Some(reader.text()?.to_string())))?,
             is_alias: reader.flag()?,

@@ -391,7 +391,9 @@ reduce-reduce conflicts:
     x: "a"
     y.5: "a"
 
-An alternative with an alias has the priority of its rule.
+All alternatives of a rule have its priority, also those with an alias and those in groups such as `("a" | "b")`.
+If rules with different priorities contain the same group, CLR and LALR only use them where all these rules would win or
+all would lose. Otherwise they report the conflict.
 
 LALR can also report such a conflict where only one rule fits, because it does not keep apart what
 came before. A priority would then make it reject valid texts, so use CLR instead.

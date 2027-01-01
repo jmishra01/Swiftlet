@@ -118,6 +118,85 @@
     ]
   },
   {
+    "name": "all alternatives of a rule have its priority",
+    "grammar": [
+      "start: x | y",
+      "x.2: \"a\" | \"b\"",
+      "y: \"a\" | \"c\""
+    ],
+    "texts": [
+      {"text": "a", "tree": ["start", ["x", {"A": "a"}]]},
+      {"text": "b", "tree": ["start", ["x", {"B": "b"}]]},
+      {"text": "c", "tree": ["start", ["y", {"C": "c"}]]}
+    ]
+  },
+  {
+    "name": "rules with the same alternatives have their own priorities",
+    "grammar": [
+      "start: x | y | z | \"(\" w \")\"",
+      "x.2: \"a\" | \"b\"",
+      "y.3: \"a\" | \"b\"",
+      "z.1: \"a\"",
+      "w: \"a\" | \"b\""
+    ],
+    "texts": [
+      {"text": "a", "tree": ["start", ["y", {"A": "a"}]]},
+      {"text": "(a)", "tree": ["start", {"(": "("}, ["w", {"A": "a"}], {")": ")"}]}
+    ]
+  },
+  {
+    "name": "groups and repeats have the priority of their rule",
+    "grammar": [
+      "start: x \"1\" | y \"1\"",
+      "x.2: (\"a\" | \"b\") \"c\"? | \"d\"+",
+      "y.1: n \"c\"? | m",
+      "n.1: \"a\"",
+      "m: \"d\""
+    ],
+    "texts": [
+      {"text": "a1", "tree": ["start", ["x", {"A": "a"}], {"1": "1"}]},
+      {"text": "ac1", "tree": ["start", ["x", {"A": "a"}, {"C": "c"}], {"1": "1"}]},
+      {"text": "d1", "tree": ["start", ["x", {"D": "d"}], {"1": "1"}]}
+    ]
+  },
+  {
+    "name": "a group that rules share rejects no text",
+    "grammar": [
+      "start: x | y",
+      "x.2: (\"a\" | \"b\") \"c\" \"d\"",
+      "y: (\"a\" | \"b\") \"c\" \"e\""
+    ],
+    "texts": [
+      {"text": "acd", "tree": ["start", ["x", {"A": "a"}, {"C": "c"}, {"D": "d"}]]},
+      {"text": "ace", "tree": ["start", ["y", {"A": "a"}, {"C": "c"}, {"E": "e"}]]}
+    ]
+  },
+  {
+    "name": "a group inside rules with other priorities above and below can have a conflict",
+    "grammar": [
+      "start: x | y | z \"c\" | z \"d\"",
+      "x.1: (\"a\" | \"b\") \"c\"",
+      "y.3: (\"a\" | \"b\") \"d\"",
+      "z.2: \"a\""
+    ],
+    "conflicts": ["clr", "lalr"],
+    "texts": [
+      {"text": "bd", "tree": ["start", ["y", {"B": "b"}, {"D": "d"}]]}
+    ]
+  },
+  {
+    "name": "a priority adds no trees to those of a rule that contains itself",
+    "grammar": [
+      "start: z \"b\"",
+      "z.1: \"a\" | z"
+    ],
+    "ambiguity": "explicit",
+    "algorithms": ["earley"],
+    "texts": [
+      {"text": "ab", "tree": ["start", ["z", {"A": "a"}], {"B": "b"}]}
+    ]
+  },
+  {
     "name": "all trees of an ambiguous text",
     "grammar": [
       "start: e",

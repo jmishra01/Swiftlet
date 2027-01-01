@@ -12,6 +12,7 @@ mod lalr_conflicts;
 mod lost_texts;
 pub(crate) mod lr;
 mod lr_grammar;
+mod lr_priorities;
 pub(crate) mod lr_table;
 mod memory;
 mod utils;

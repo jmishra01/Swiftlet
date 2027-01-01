@@ -159,3 +159,41 @@ fn an_alias_has_the_priority_of_its_rule() {
     let tree = alias_priority::Lalr::parser().parse("x").unwrap();
     assert_eq!(name(&tree).as_deref(), Some("b"));
 }
+
+mod alternatives_priority {
+    swiftlet_macros::grammar! {
+        pub(crate) Clr, algorithm = CLR, r#"
+            start: x | y
+            x.2: "a" | "b"
+            y.1: "a"
+        "#
+    }
+    swiftlet_macros::grammar! {
+        pub(crate) Lalr, algorithm = LALR, r#"
+            start: x | y
+            x.1: "a" | "b"
+            y.2: ("a" | "b") "c"?
+        "#
+    }
+    swiftlet_macros::grammar! {
+        pub(crate) Earley, algorithm = Earley, r#"
+            start: x | y
+            x.1: "a" | "b"
+            y.2: ("a" | "b") "c"?
+        "#
+    }
+}
+
+#[test]
+fn alternatives_have_the_priority_of_their_rule() {
+    use alternatives_priority::{Clr, Earley, Lalr};
+    for (parser, expected) in [
+        (Clr::parser(), "x"),
+        (Lalr::parser(), "y"),
+        (Earley::parser(), "y"),
+    ] {
+        let tree = parser.parse("a").unwrap();
+        let child = tree.children().unwrap().first();
+        assert_eq!(child.and_then(Ast::tree_name), Some(expected));
+    }
+}
