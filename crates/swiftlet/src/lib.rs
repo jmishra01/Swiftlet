@@ -285,9 +285,10 @@ impl Parser {
 
     /// Parses `text` into the value that `actions` builds, without a tree in between.
     ///
-    /// With CLR and LALR, and with Earley for most grammars without conflicts, no tree is built
-    /// at all. Otherwise Earley builds one first and then runs the actions on it, so that the
-    /// result is the same. Set `keep_all_tokens` to `false` to leave out strings written in rules.
+    /// The actions run while the text is parsed. For grammars with conflicts, Earley runs them
+    /// once it knows how the whole text parses. Only an ambiguous text with
+    /// [`Ambiguity::Explicit`] takes a tree first. Set `keep_all_tokens` to `false` to leave out
+    /// strings written in rules.
     ///
     /// [`max_memory`](ParserConfig::max_memory) does not count what the values allocate.
     ///

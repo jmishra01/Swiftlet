@@ -6,7 +6,6 @@ This roadmap lists what we plan to work on next. It has no fixed dates. Each rel
 
 - **Make the ambiguity example reliable.** `crates/swiftlet/examples/ambiguity_grammar.rs` has a TODO saying it has failed intermittently. Make it deterministic and run it in CI.
 - **Make Earley cheaper for short texts.** Since 0.9.0, Earley builds lookup tables sooner. A program that stops soon after can now take up to about 20% longer. Tune when the tables are built.
-- **Skip the tree in `parse_with` for Earley.** Earley still builds a tree first for grammars with conflicts, so `parse_with` gives no speed-up there.
 
 ## Medium term
 

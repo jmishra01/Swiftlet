@@ -9,6 +9,11 @@ use std::sync::Arc;
 /// contain it.
 pub(crate) const ALIAS_SEPARATOR: char = '@';
 
+/// Returns the name that a node has in a finished tree.
+pub(crate) fn without_alias_suffix(name: &str) -> &str {
+    name.find(ALIAS_SEPARATOR).map_or(name, |end| &name[..end])
+}
+
 /// Returns whether nodes with this name are left out of the tree: `_name`, but not `__name`.
 pub(crate) fn is_hidden_name(name: &str) -> bool {
     name.starts_with('_') && !name.starts_with("__")
