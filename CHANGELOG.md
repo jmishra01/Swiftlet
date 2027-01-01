@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Fixed
+- npm: a text with about 14,000 or more nested levels, such as brackets, no longer crashes the package. After such a crash, no parser in the same page or process worked until it was restarted. If you parse texts that others send, please update.
+
 ### Rust: v0.12.0 & Python: v0.12.0 & npm: v0.12.0 - 2027-01-01
 
 Changes in `v0.11.0..v0.12.0`
