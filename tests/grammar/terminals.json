@@ -1,0 +1,154 @@
+[
+  {
+    "name": "strings and their escapes",
+    "grammar": "start: \"\\n\" \"\\t\" \"\\\\\" \"\\\"\" \"\\x41\" \"\\u00e9\"",
+    "texts": [
+      {"text": "\n\t\\\"Aé", "tree": ["start", {"\\N": "\n"}, {"\\T": "\t"}, {"\\\\": "\\"}, {"\\\"": "\""}, {"\\X41": "A"}, {"\\U00E9": "é"}]}
+    ]
+  },
+  {
+    "name": "strings that ignore case",
+    "grammar": "start: \"select\"i \"x\"",
+    "texts": [
+      {"text": "selectx", "tree": ["start", {"SELECT": "select"}, {"X": "x"}]},
+      {"text": "SeLeCTx", "tree": ["start", {"SELECT": "SeLeCT"}, {"X": "x"}]},
+      {"text": "selectX", "error": {"line": 1, "column": 7, "unexpected": "\"X\"", "expected": "\"x\""}}
+    ]
+  },
+  {
+    "name": "ranges",
+    "grammar": [
+      "start: DIGIT+ \"x\"..\"z\"",
+      "DIGIT: \"0\"..\"9\""
+    ],
+    "texts": [
+      {"text": "12y", "tree": ["start", {"DIGIT": "1"}, {"DIGIT": "2"}, {"__PATTERN__[X-Z]__1": "y"}]},
+      {"text": "1a", "error": {"line": 1, "column": 2, "unexpected": "\"a\"", "expected": "/[x-z]/ or DIGIT"}}
+    ]
+  },
+  {
+    "name": "regexes and their flags",
+    "grammar": [
+      "start: A B",
+      "A: /a+/i",
+      "B: /b.b/s"
+    ],
+    "texts": [
+      {"text": "aAab\nb", "tree": ["start", {"A": "aAa"}, {"B": "b\nb"}]},
+      {"text": "aabb", "error": {"line": 1, "column": 3, "unexpected": "\"bb\"", "expected": "B"}}
+    ]
+  },
+  {
+    "name": "terminals made of terminals",
+    "grammar": [
+      "start: NUMBER+",
+      "NUMBER: SIGN? DIGITS (\".\" DIGITS)?",
+      "SIGN: \"+\" | \"-\"",
+      "DIGITS: /[0-9]/+"
+    ],
+    "texts": [
+      {"text": "-12.5", "tree": ["start", {"NUMBER": "-12.5"}]},
+      {"text": "1+2", "tree": ["start", {"NUMBER": "1"}, {"NUMBER": "+2"}]},
+      {"text": "1.", "error": {"line": 1, "column": 2, "unexpected": "\".\"", "expected": "NUMBER"}}
+    ]
+  },
+  {
+    "name": "the longest match wins",
+    "grammar": [
+      "start: (EQ | EQEQ | NAME | \"if\")+",
+      "EQ: \"=\"",
+      "EQEQ: \"==\"",
+      "NAME: /[a-z]+/"
+    ],
+    "texts": [
+      {"text": "===", "tree": ["start", {"EQEQ": "=="}, {"EQ": "="}]},
+      {"text": "iffy", "tree": ["start", {"NAME": "iffy"}]},
+      {"text": "if=iff", "tree": ["start", {"IF": "if"}, {"EQ": "="}, {"NAME": "iff"}]}
+    ]
+  },
+  {
+    "name": "terminal priority comes before length",
+    "grammar": [
+      "start: (A | B)+",
+      "A.2: \"a\"",
+      "B: /a+/"
+    ],
+    "texts": [
+      {"text": "aa", "tree": ["start", {"A": "a"}, {"A": "a"}]}
+    ]
+  },
+  {
+    "name": "equal names get a number",
+    "grammar": "start: \"a\" \"A\" \"a\"",
+    "texts": [
+      {"text": "aAa", "tree": ["start", {"A": "a"}, {"A_2": "A"}, {"A": "a"}]},
+      {"text": "aaa", "error": {"line": 1, "column": 2, "unexpected": "\"aa\"", "expected": "\"A\""}}
+    ]
+  },
+  {
+    "name": "other tokens are tried if the preferred ones do not fit",
+    "grammar": [
+      "start: NAME \"b\" | LONG",
+      "NAME: \"a\"",
+      "LONG: \"abc\""
+    ],
+    "texts": [
+      {"text": "ab", "tree": ["start", {"NAME": "a"}, {"B": "b"}]},
+      {"text": "abc", "tree": ["start", {"LONG": "abc"}]}
+    ]
+  },
+  {
+    "name": "ignored text",
+    "grammar": [
+      "start: WORD+",
+      "%import (WORD, WS, SH_COMMENT)",
+      "%ignore WS",
+      "%ignore SH_COMMENT"
+    ],
+    "texts": [
+      {"text": "a b", "tree": ["start", {"WORD": "a"}, {"WORD": "b"}]},
+      {"text": " a\n# x\n\tb ", "tree": ["start", {"WORD": "a"}, {"WORD": "b"}]},
+      {"text": "a 1", "error": {"line": 1, "column": 3, "unexpected": "\"1\"", "expected": "WORD"}}
+    ]
+  },
+  {
+    "name": "built-in terminals",
+    "grammar": [
+      "start: CNAME \"=\" (DECIMAL | INT | SIGNED_INT | STRING | QUOTE) NEWLINE",
+      "%import (CNAME, DECIMAL, INT, SIGNED_INT, STRING, QUOTE, NEWLINE, WS_INLINE)",
+      "%ignore WS_INLINE"
+    ],
+    "texts": [
+      {"text": "a_1 = 3.14\n", "tree": ["start", {"CNAME": "a_1"}, {"=": "="}, {"DECIMAL": "3.14"}, {"NEWLINE": "\n"}]},
+      {"text": "b = 3\n", "tree": ["start", {"CNAME": "b"}, {"=": "="}, {"INT": "3"}, {"NEWLINE": "\n"}]},
+      {"text": "b = -3\r\n", "tree": ["start", {"CNAME": "b"}, {"=": "="}, {"SIGNED_INT": "-3"}, {"NEWLINE": "\r\n"}]},
+      {"text": "c = \"x\\\"y\"\n", "tree": ["start", {"CNAME": "c"}, {"=": "="}, {"STRING": "\"x\\\"y\""}, {"NEWLINE": "\n"}]},
+      {"text": "d = 'z'\n\n", "tree": ["start", {"CNAME": "d"}, {"=": "="}, {"QUOTE": "'z'"}, {"NEWLINE": "\n\n"}]},
+      {"text": "1a = 2\n", "error": {"line": 1, "column": 1, "unexpected": "\"1a\"", "expected": "CNAME"}}
+    ]
+  },
+  {
+    "name": "text that is not ASCII",
+    "grammar": [
+      "start: (WORD | \"→\")+",
+      "WORD: /\\w+/",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "texts": [
+      {"text": "né → 日本\nñ", "tree": ["start", {"WORD": "né"}, {"→": "→"}, {"WORD": "日本"}, {"WORD": "ñ"}]},
+      {"text": "a 😀", "error": {"line": 1, "column": 3, "unexpected": "\"😀\"", "expected": "\"→\" or WORD"}}
+    ]
+  },
+  {
+    "name": "characters outside the basic plane",
+    "grammar": [
+      "start: FACE+",
+      "FACE: /[^ \\n]/",
+      "%ignore /[ \\n]+/"
+    ],
+    "texts": [
+      {"text": "😀é\n 😀x", "tree": ["start", {"FACE": "😀"}, {"FACE": "é"}, {"FACE": "😀"}, {"FACE": "x"}]}
+    ]
+  }
+]

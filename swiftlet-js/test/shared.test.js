@@ -1,0 +1,67 @@
+// Runs the cases in `tests/grammar`, which the Rust crate and the Python package run as well.
+
+import assert from 'node:assert/strict';
+import { readdirSync, readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { Swiftlet } from 'swiftlet-wasm';
+
+const FOLDER = new URL('../../tests/grammar/', import.meta.url);
+const files = readdirSync(FOLDER).filter((name) => name.endsWith('.json'));
+
+/** Writes a node like the cases do, and checks the position of every token. */
+function toCase(node, text) {
+	if (node.type === 'tree') return [node.name, ...node.children.map((child) => toCase(child, text))];
+	assert.equal(text.slice(node.start, node.end), node.text);
+	const lines = text.slice(0, node.start).split('\n');
+	assert.deepEqual([node.line, node.column], [lines.length, lines.at(-1).length + 1]);
+	return { [node.name]: node.text };
+}
+
+function checkText(parser, { text, tree, error }) {
+	if (tree) {
+		assert.deepEqual(toCase(parser.parse(text), text), tree, text);
+		return;
+	}
+	const { line, column, unexpected, expected, hint } = error;
+	const message = `Unexpected ${unexpected} at line ${line}, column ${column}. Expected ${expected}`;
+	assert.throws(() => parser.parse(text), {
+		kind: 'syntax',
+		line,
+		column,
+		message: hint ? `${message}\nHint: ${hint}` : message
+	});
+}
+
+async function run(shared, algorithm) {
+	const grammar = [shared.grammar].flat().join('\n');
+	const options = { algorithm };
+	if ('start' in shared) options.start = shared.start;
+	if ('ambiguity' in shared) options.ambiguity = shared.ambiguity;
+	if ('keep_all_tokens' in shared) options.keepAllTokens = shared.keep_all_tokens;
+
+	if ('grammar_error' in shared) {
+		await assert.rejects(Swiftlet.create(grammar, options), (error) => {
+			assert.equal(error.kind, 'grammar');
+			assert.ok(error.message.includes(shared.grammar_error), error.message);
+			return true;
+		});
+		return;
+	}
+	const parser = await Swiftlet.create(grammar, options);
+	if (shared.conflicts?.includes(algorithm)) {
+		assert.throws(() => parser.check(), { kind: 'grammar', message: /conflict/ });
+		return;
+	}
+	parser.check();
+	for (const text of shared.texts) checkText(parser, text);
+}
+
+test('there are shared cases', () => assert.ok(files.length > 0));
+
+for (const file of files) {
+	for (const shared of JSON.parse(readFileSync(new URL(file, FOLDER), 'utf8'))) {
+		for (const algorithm of shared.algorithms ?? ['earley', 'clr', 'lalr']) {
+			test(`${file}: ${shared.name} (${algorithm})`, () => run(shared, algorithm));
+		}
+	}
+}

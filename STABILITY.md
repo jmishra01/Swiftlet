@@ -23,7 +23,8 @@ These items are part of the public API. Changing or removing them is a breaking 
 - The `Actions` trait, `Lexeme`, and `Children`
 
 **Errors** (`error.rs`)
-- `SwiftletError` and the variants of `GrammarError`, `LexerError` and `ParseError`. These are `#[non_exhaustive]`: match them with a `_` arm. The text of error messages is not stable; the variants and their fields are.
+- `SwiftletError` and the variants of `GrammarError`, `LexerError` and `ParseError`. These are `#[non_exhaustive]`: match them with a `_` arm. The text of error messages is not stable; the variants and their fields are. The variants with the details of an error are `#[non_exhaustive]` too, so patterns for them need `..`.
+- `SwiftletError`: the methods `hint`, `unexpected`, `expected_names` and `expectation`. What they return can change, like the messages.
 
 **Convenience imports**
 - `swiftlet::preclude`
@@ -49,7 +50,7 @@ These are not promises. Modules marked "private" are no longer reachable from ou
 
 - Whether `Ast` should become `#[non_exhaustive]`. That would force a `_` arm in every `match`, including the README example, so it is left as it is.
 - The output format of `pretty_print` and `print`
-- The Python and npm APIs: they follow the Rust behaviour, but their own stability rules are not written yet
+- The Python and npm APIs: they follow the Rust behaviour, which [shared tests](tests/grammar/README.md) check, but their own stability rules are not written yet
 
 ## Behaviour that counts as a promise
 
