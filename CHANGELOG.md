@@ -5,6 +5,8 @@
 ### Added
 - Rust: `SwiftletError::hint` returns the suggestion in a message, `SwiftletError::unexpected` the word that does not fit, and `SwiftletError::expected_names` and `SwiftletError::expectation` what could have come next, such as `"+", "-" or NUMBER`. They are for programs that write their own messages.
 - Python: a text that does not match raises the new `ParseError`, with the attributes `line`, `column`, `position`, `unexpected`, `expected` and `hint`. It is a `ValueError`, so existing code still works. ([#150](https://github.com/jmishra01/Swiftlet/issues/150))
+- Python: `v_args` chooses what the methods of a `Transformer` get: each child as an argument with `inline=True`, or a `Tree` with `tree=True`. A method that returns `Discard` leaves its node out. ([#151](https://github.com/jmishra01/Swiftlet/issues/151))
+- Python: a `Transformer` can have methods for terminals, such as `def NAME(self, word)`. If a transformer already has a method with the name of a terminal, it is now called, unless there is a callback for that terminal. ([#151](https://github.com/jmishra01/Swiftlet/issues/151))
 
 ### Changed
 - A parse error says what was found, and names what was expected as the grammar does: `unexpected "x". Expected "(" or NUMBER.` instead of `Expected one of: ["(", "\\d+"]`. It suggests a fix for a misspelled keyword, for upper and lower case, and for spaces that the grammar does not ignore. The message is now the same for all algorithms.
