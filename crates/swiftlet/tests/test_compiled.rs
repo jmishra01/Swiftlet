@@ -1,5 +1,6 @@
 //! Checks that parsers read from data do the same as those that the data was made from.
 
+use swiftlet::Ambiguity;
 use swiftlet::compiled::{decode, encode};
 use swiftlet::preclude::*;
 
@@ -33,6 +34,13 @@ const TERMINALS: &str = r#"
     %ignore /#[^\n]*\n/
 "#;
 
+const AMBIGUOUS: &str = r#"
+    start: e
+    e.2: e "-" e | e "*" e -> times
+    e.1: INT | INT INT -> pair
+    %import INT
+"#;
+
 fn configs(algorithms: &[Algorithm]) -> Vec<ParserConfig> {
     let configs = algorithms.iter().flat_map(|algorithm| {
         [true, false].map(|keep_all_tokens| {
@@ -42,6 +50,18 @@ fn configs(algorithms: &[Algorithm]) -> Vec<ParserConfig> {
         })
     });
     configs.collect()
+}
+
+/// Returns the configurations for Earley.
+fn earley_configs() -> Vec<ParserConfig> {
+    let configs = configs(&[Algorithm::Earley]);
+    let with = |ambiguity: Ambiguity| {
+        let configs = configs.clone().into_iter();
+        configs.map(move |config| config.ambiguity(ambiguity.clone()))
+    };
+    with(Ambiguity::Resolve)
+        .chain(with(Ambiguity::Explicit))
+        .collect()
 }
 
 fn outcome(parser: &Parser, text: &str) -> String {
@@ -99,7 +119,8 @@ fn texts(pieces: &[&str], length: usize) -> Vec<String> {
 
 #[test]
 fn typical_grammars_work() {
-    for config in configs(&[Algorithm::LALR, Algorithm::CLR]) {
+    let configs = configs(&[Algorithm::LALR, Algorithm::CLR]).into_iter();
+    for config in configs.chain(earley_configs()) {
         for (grammar, pieces) in [
             (CALC, ["1", "2.5", "+", "-", "*", "(", ")", " \n"]),
             (PRECEDENCE, ["1", "23", "-", "*", "^", "-", "4", " "]),
@@ -109,6 +130,29 @@ fn typical_grammars_work() {
             ),
         ] {
             assert!(check(grammar, &config, &texts(&pieces, 4)));
+        }
+    }
+}
+
+#[test]
+fn ambiguous_grammars_work_with_earley() {
+    for config in earley_configs() {
+        for start in ["start", "e"] {
+            let texts = texts(&["1", " ", "-", "*", "23"], 4);
+            let config = config.clone().start(start.to_string());
+            assert!(check(AMBIGUOUS, &config, &texts));
+            assert!(check(
+                &format!("{AMBIGUOUS} %ignore \" \""),
+                &config,
+                &texts
+            ));
+        }
+        // A rule that is listed twice, and a hidden start rule.
+        let grammar =
+            "start: _s\n_s: x | x | (x | \"b\")+ | (\"b\" | x)+\nx: \"a\" | \"a\" | \"a\"?";
+        for start in ["start", "_s"] {
+            let config = config.clone().start(start.to_string());
+            assert!(check(grammar, &config, &texts(&["a", "b"], 5)));
         }
     }
 }
@@ -147,6 +191,11 @@ fn random_grammars_work() {
         for config in configs(&[Algorithm::LALR, Algorithm::CLR]) {
             checked += usize::from(check(&grammar, &config, &texts));
         }
+        for config in earley_configs() {
+            // Some of these texts have a great many trees.
+            let config = config.max_memory(1_000_000);
+            assert!(check(&grammar, &config, &texts[..40]));
+        }
     }
     assert!(checked > 100, "{checked}");
 }
@@ -170,5 +219,15 @@ fn unsuitable_data_is_not_read() {
     assert!(decode(&data, with(Algorithm::CLR, "start"), None).is_none());
     assert!(decode(&data, with(Algorithm::LALR, "sum"), None).is_none());
     assert!(decode(&data, with(Algorithm::Earley, "start"), None).is_none());
-    assert!(encode(&swiftlet.parser(ParserConfig::default())).is_none());
+
+    // With tables, with a precedence, and with a conflict.
+    for grammar in [CALC, PRECEDENCE, AMBIGUOUS] {
+        let swiftlet = Swiftlet::from_str(grammar).unwrap();
+        let data = encode(&swiftlet.parser(ParserConfig::default())).unwrap();
+        for length in 0..data.len() {
+            assert!(decode(&data[..length], ParserConfig::default(), None).is_none());
+        }
+        assert!(decode(&data, with(Algorithm::Earley, "start"), None).is_some());
+        assert!(decode(&data, with(Algorithm::LALR, "start"), None).is_none());
+    }
 }

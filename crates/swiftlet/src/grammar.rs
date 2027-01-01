@@ -185,6 +185,22 @@ pub(crate) struct Precedence {
 }
 
 impl Precedence {
+    pub(crate) fn write(self, writer: &mut Writer) {
+        writer.index(self.level);
+        writer.flag(self.associativity == Associativity::Left);
+    }
+
+    pub(crate) fn read(reader: &mut Reader) -> Option<Self> {
+        Some(Self {
+            level: reader.index()?,
+            associativity: if reader.flag()? {
+                Associativity::Left
+            } else {
+                Associativity::Right
+            },
+        })
+    }
+
     /// Returns whether a finished rule with this precedence is reduced when a terminal with the
     /// precedence `next` follows. Otherwise the terminal is shifted.
     pub(crate) fn reduces_before(self, next: Precedence) -> bool {

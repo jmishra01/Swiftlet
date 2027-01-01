@@ -1,3 +1,4 @@
+use swiftlet::actions::{Children, Lexeme};
 use swiftlet::ast::Ast;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet_macros::grammar;
@@ -80,5 +81,52 @@ fn the_parser_is_created_once() {
     let here = std::ptr::from_ref(Defaults::parser()).addr();
     for thread in threads {
         assert_eq!(thread.join().unwrap(), here);
+    }
+}
+
+grammar! {
+    Operators, keep_all_tokens = false, actions = OperatorActions, r#"
+        start: e
+        ?e: e "-" e -> sub | e "^" e -> pow | INT
+        %left "-"
+        %right "^"
+        %import INT
+    "#
+}
+
+struct Show;
+
+impl<'t> OperatorActions<'t> for Show {
+    type Value = String;
+    type Error = SwiftletError;
+
+    fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<String, SwiftletError> {
+        Ok(token.text().to_string())
+    }
+
+    fn start(&mut self, mut children: Children<String>) -> Result<String, SwiftletError> {
+        Ok(children.next().unwrap())
+    }
+
+    fn sub(&mut self, children: Children<String>) -> Result<String, SwiftletError> {
+        Ok(format!("({})", children.collect::<Vec<_>>().join("-")))
+    }
+
+    fn pow(&mut self, children: Children<String>) -> Result<String, SwiftletError> {
+        Ok(format!("({})", children.collect::<Vec<_>>().join("^")))
+    }
+}
+
+/// With Earley, the precedence of operators has to be in the program too.
+#[test]
+fn earley_keeps_the_precedence() {
+    let value = Operators::parse_with("1-2-3^4^5", &mut Show).unwrap();
+    assert_eq!(value, "((1-2)-(3^(4^5)))");
+    let config = swiftlet::ParserConfig::default().keep_all_tokens(false);
+    let grammar = swiftlet::Swiftlet::from_str(Operators::GRAMMAR).unwrap();
+    let runtime = grammar.parser(config);
+    for text in ["1-2-3^4^5", "1^2-3", "1-", "-1", ""] {
+        let describe = |parser: &swiftlet::Parser| format!("{:?}", parser.parse(text));
+        assert_eq!(describe(Operators::parser()), describe(&runtime));
     }
 }

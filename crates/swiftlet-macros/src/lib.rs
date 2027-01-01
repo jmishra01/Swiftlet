@@ -28,9 +28,9 @@ mod lexer;
 ///   and later calls return the same one.
 /// * `GRAMMAR`, the text of the grammar.
 ///
-/// With CLR and LALR, the macro puts the finished tables into the program, so that creating the
-/// parser is much faster than loading the grammar. With Earley, the default, the grammar is loaded
-/// by the first call of `parser()`, and parsing is as fast as without the macro.
+/// The macro puts the finished parser into the program, including its tables, so that creating it
+/// is much faster than loading the grammar. Earley, the default, has tables if the grammar has no
+/// conflicts. It uses them from the first text on, and not only after it has parsed some text.
 ///
 /// With CLR and LALR, the macro also writes code that finds the next token, which makes parsing
 /// faster. It leaves some terminals to the regexes that are used without the macro: those with

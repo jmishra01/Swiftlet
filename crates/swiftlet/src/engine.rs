@@ -6,7 +6,12 @@ use crate::grammar::Algorithm;
 use crate::lexer::{Symbol, Tokenizer};
 use crate::node_names::node_names;
 use crate::parser::lr::{ActionBuilder, LrParser};
-use crate::parser::{ParserBackend, clr::ClrParser, earley::EarleyParser, lalr::LalrParser};
+use crate::parser::{
+    ParserBackend,
+    clr::ClrParser,
+    earley::{EarleyParser, Prepared},
+    lalr::LalrParser,
+};
 use crate::parser_frontends::GrammarRuntime;
 use std::sync::Arc;
 
@@ -82,6 +87,21 @@ impl ParserEngine {
         }
     }
 
+    /// Creates an engine for Earley with what is known about its tables.
+    pub(crate) fn from_prepared(
+        frontend: Arc<GrammarRuntime>,
+        config: Arc<ParserConfig>,
+        prepared: Prepared,
+    ) -> Self {
+        let parser = EarleyParser::with_prepared(frontend.clone(), config.clone(), prepared);
+        Self {
+            has_alias_suffixes: Self::has_alias_suffixes(&frontend),
+            frontend,
+            parser: Some(Backend::Earley(Box::new(parser))),
+            config,
+        }
+    }
+
     fn has_alias_suffixes(frontend: &GrammarRuntime) -> bool {
         frontend
             .get_parser()
@@ -104,6 +124,14 @@ impl ParserEngine {
             Backend::Earley(_) => None,
             Backend::Clr(parser) => Some(parser.tables()),
             Backend::Lalr(parser) => Some(parser.tables()),
+        }
+    }
+
+    /// Returns the parser if it is one for Earley.
+    pub(crate) fn earley(&self) -> Option<&EarleyParser> {
+        match self.parser.as_ref()? {
+            Backend::Earley(parser) => Some(parser),
+            Backend::Clr(_) | Backend::Lalr(_) => None,
         }
     }
 
