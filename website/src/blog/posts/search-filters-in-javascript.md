@@ -150,11 +150,11 @@ try {
 
 ```output
 syntax 11
-Unexpected 'a' at line 1, column 11. Expected "(?:[^"\\\n]|\\.)*" or -?\d+(\.\d+)?
+Unexpected "and" at line 1, column 11. Expected NUMBER or STRING
 ```
 
-`error.offset` is an index into the string, which is what `setSelectionRange` needs. The message shows the patterns of
-the terminals, so for people who do not read regular expressions, write your own from `error.column`.
+`error.offset` is an index into the string, which is what `setSelectionRange` needs. The message uses the
+names from your grammar. `error.expected` lists them too, so you can turn `NUMBER` into "a number" for your users.
 
 ## Before you ship it
 

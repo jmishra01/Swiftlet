@@ -9,8 +9,8 @@ optimized for high-performance parsing in Rust.
 
 A grammar consists of two main components:
 
--   **Rules** --- define hierarchical language structure
--   **Terminals** --- define atomic tokens recognized by the lexer
+-   **Rules** define hierarchical language structure
+-   **Terminals** define atomic tokens recognized by the lexer
 
 ------------------------------------------------------------------------
 
@@ -34,12 +34,12 @@ Example:
 
 In this grammar:
 
-  Element          Description
-  ---------------- ---------------------------
-  `start`          entry point of the parser
-  `expr`, `term`   grammar rules
-  `NUMBER`         terminal token
-  `%ignore`        grammar directive
+| Element | Description |
+|---|---|
+| `start` | entry point of the parser |
+| `expr`, `term` | grammar rules |
+| `NUMBER` | terminal token |
+| `%ignore` | grammar directive |
 
 ------------------------------------------------------------------------
 
@@ -455,7 +455,7 @@ Example: [gr_precedence.rs](crates/swiftlet/examples/gr_precedence.rs)
 
 ## Import
 
-The `%import` directive imports grammar definitions from other modules.
+The `%import` directive makes built-in terminals available, so that you do not have to define them.
 
 Example:
 
@@ -466,7 +466,7 @@ Or
 
     %import (INT, WS)
 
-This allows grammar reuse and modular design.
+It cannot import rules or terminals from other grammar files.
 
 See [Common Terminals](#13-common-terminals) for the names you can import.
 
@@ -522,6 +522,9 @@ These terminals are built in. Import the ones you need with `%import`:
 | `SQL_COMMENT` | `--[^\n]*` | A `--` comment, up to the end of the line |
 | `C_COMMENT` | `/\*[^*]*\*+([^/*][^*]*\*+)*/` | A `/* … */` comment, which can have several lines |
 
+`NUMBER`, `SIGNED_NUMBER`, `FLOAT`, `SIGNED_FLOAT`, `LETTER`, `ESCAPED_STRING`, `CPP_COMMENT`, `C_COMMENT` and
+`SQL_COMMENT` need version 0.11.0 or later.
+
 ------------------------------------------------------------------------
 
 # 14. Parse Tree Construction
@@ -550,6 +553,21 @@ Parse tree:
          └─ NUMBER(5)
 
 Each rule becomes a **node in the parse tree**.
+
+## Aliases
+
+`->` after an alternative gives its node another name. This tells alternatives of one rule apart:
+
+    start: expr
+    expr: expr "+" INT -> add
+        | expr "-" INT -> sub
+        | INT
+    %import INT
+
+For `1+2`, the node is called `add` instead of `expr`. An alternative without an alias keeps the name of the
+rule.
+
+Example: [gr_alias_rule.rs](crates/swiftlet/examples/gr_alias_rule.rs)
 
 ------------------------------------------------------------------------
 
@@ -593,7 +611,7 @@ To write maintainable grammars:
 1. Keep rules small `Avoid very long rules`.
 2. Avoid ambiguous terminals `Ensure tokens do not overlap unnecessarily`.
 3. Use priorities when necessary `Resolve token conflicts explicitly`.
-4. Use imports for large grammars `Break grammars into reusable modules`.
+4. Import common terminals `Use the built-in ones instead of writing your own`.
 5. Ignore whitespace `Always define whitespace rules`.
 
 ------------------------------------------------------------------------

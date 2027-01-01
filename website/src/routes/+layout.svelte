@@ -12,7 +12,8 @@
 
 	const links = /** @type {const} */ ([
 		['/playground', 'Playground'],
-		['/grammar', 'Grammar reference'],
+		['/grammar', 'Grammar'],
+		['/guides', 'Guides'],
 		['/blog', 'Blog']
 	]);
 

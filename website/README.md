@@ -5,7 +5,9 @@ to GitHub Pages by [`website.yml`](../.github/workflows/website.yml) on every pu
 
 The playground runs the Rust parser from this repository, compiled to WebAssembly by
 [`crates/swiftlet-playground`](../crates/swiftlet-playground). The grammar reference page is made from
-[`grammar_reference.md`](../grammar_reference.md).
+[`grammar_reference.md`](../grammar_reference.md), and the
+guides from the Python and JavaScript READMEs and [`lark_migration.md`](../lark_migration.md). Edit those files to change
+the pages. [`guides.js`](src/guides/guides.js) lists the guides.
 
 ## Write a blog post
 

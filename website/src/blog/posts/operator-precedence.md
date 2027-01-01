@@ -136,7 +136,7 @@ fn main() {
 8 - 3 - 2 = 3
 2 ^ 3 ^ 2 = 512
 -2 * (3 + 4) = -14
-Failed to parse at position 4 (line 1, column 5). Expected one of: ["-", "(", "\\d+"]
+Failed to parse at position 4 (line 1, column 5): unexpected "*". Expected "(", "-" or INT.
 2 * * 3
     ^
 ```

@@ -33,7 +33,7 @@ const highlight = (grammar) =>
  * @param {string} code
  * @param {string} language
  */
-function highlightCode(code, language) {
+export function highlightCode(code, language) {
 	if (language === 'grammar') return highlight(code);
 	return hljs.getLanguage(language) ? hljs.highlight(code, { language }).value : escape(code);
 }

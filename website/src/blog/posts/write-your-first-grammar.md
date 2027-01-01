@@ -273,13 +273,13 @@ except ValueError as error:
 ```
 
 ```output
-Failed to parse at position 0 (line 1, column 1). Expected one of: ["\\d+\\/\\d+", "\\d+"]
+Failed to parse at position 0 (line 1, column 1): unexpected "a". Expected FRACTION or INT.
 a pinch of salt
 ^
 ```
 
-The line has no amount, so it isn’t what the grammar describes. You get an error with the position and a list of what could
-have come there, `FRACTION` and `INT`, shown as their patterns. With `split()`, you would have had `a` as the amount.
+The line has no amount, so it isn’t what the grammar describes. You get an error with the position, the word that
+does not fit and what could have come there, a `FRACTION` or an `INT`. With `split()`, you would have had `a` as the amount.
 
 ## The symbols we used
 

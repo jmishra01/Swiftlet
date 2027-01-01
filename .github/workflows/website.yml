@@ -9,6 +9,9 @@ on:
       - "crates/**"
       - "Cargo.toml"
       - "grammar_reference.md"
+      - "lark_migration.md"
+      - "pyswiftlet/README.md"
+      - "swiftlet-js/README.md"
       - ".github/workflows/website.yml"
   pull_request:
     paths: *paths
