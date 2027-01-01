@@ -31,6 +31,14 @@ pub(crate) fn build_common_terminals() -> HashMap<String, Arc<TerminalDef>> {
     let sh_comment = r"#[^\n]*";
     let string_pattern = r#""(?:[^"\\\n]|\\.)*""#;
     let quote_pattern = r"'(?:[^'\\\n]|\\.)*'";
+    let exponent = "[eE][+-]?[0-9]+";
+    let float = format!(r"(?:[0-9]+{exponent}|(?:[0-9]+\.[0-9]*|\.[0-9]+)(?:{exponent})?)");
+    let signed_float = format!("[+-]?{float}");
+    let number = format!(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:{exponent})?");
+    let signed_number = format!("[+-]?{number}");
+    let cpp_comment = r"//[^\n]*";
+    let c_comment = r"/\*[^*]*\*+(?:[^/*][^*]*\*+)*/";
+    let sql_comment = r"--[^\n]*";
 
     HashMap::from([
         (
@@ -104,6 +112,52 @@ pub(crate) fn build_common_terminals() -> HashMap<String, Arc<TerminalDef>> {
         (
             "QUOTE".to_string(),
             terminal_def!("QUOTE", quote_pattern, RegexFlag::default(), 0),
+        ),
+        (
+            "LETTER".to_string(),
+            terminal_def!("LETTER", letter, RegexFlag::default(), 0),
+        ),
+        (
+            "FLOAT".to_string(),
+            terminal_def!("FLOAT", float.as_str(), RegexFlag::default(), 0),
+        ),
+        (
+            "SIGNED_FLOAT".to_string(),
+            terminal_def!(
+                "SIGNED_FLOAT",
+                signed_float.as_str(),
+                RegexFlag::default(),
+                0
+            ),
+        ),
+        (
+            "NUMBER".to_string(),
+            terminal_def!("NUMBER", number.as_str(), RegexFlag::default(), 0),
+        ),
+        (
+            "SIGNED_NUMBER".to_string(),
+            terminal_def!(
+                "SIGNED_NUMBER",
+                signed_number.as_str(),
+                RegexFlag::default(),
+                0
+            ),
+        ),
+        (
+            "ESCAPED_STRING".to_string(),
+            terminal_def!("ESCAPED_STRING", string_pattern, RegexFlag::default(), 0),
+        ),
+        (
+            "CPP_COMMENT".to_string(),
+            terminal_def!("CPP_COMMENT", cpp_comment, RegexFlag::default(), 0),
+        ),
+        (
+            "C_COMMENT".to_string(),
+            terminal_def!("C_COMMENT", c_comment, RegexFlag::default(), 0),
+        ),
+        (
+            "SQL_COMMENT".to_string(),
+            terminal_def!("SQL_COMMENT", sql_comment, RegexFlag::default(), 0),
         ),
     ])
 }

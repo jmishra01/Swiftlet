@@ -496,6 +496,7 @@ These terminals are built in. Import the ones you need with `%import`:
 |---|---|---|
 | `CNAME` | `[_a-zA-Z][_a-zA-Z0-9]*` | An identifier, such as `my_var1` |
 | `WORD` | `[a-zA-Z]+` | One or more letters |
+| `LETTER` | `[a-zA-Z]` | One letter |
 | `LCASE_LETTER` | `[a-z]` | One lowercase letter |
 | `UCASE_LETTER` | `[A-Z]` | One uppercase letter |
 | `DIGIT` | `\d` | One digit |
@@ -504,7 +505,12 @@ These terminals are built in. Import the ones you need with `%import`:
 | `SIGNED_INT` | `(-\|\+)\d+` | An integer with a required `+` or `-` |
 | `N_INT` | `-\s*\d+` | A negative integer; spaces may follow the `-` |
 | `DECIMAL` | `\d+\.\d+` | A decimal number, such as `3.14` |
+| `NUMBER` | `([0-9]+(\.[0-9]*)?\|\.[0-9]+)([eE][+-]?[0-9]+)?` | A number, such as `3`, `3.14` or `1e5` |
+| `SIGNED_NUMBER` | | A `NUMBER` with an optional `+` or `-` |
+| `FLOAT` | | A `NUMBER` with a decimal point or an exponent, such as `3.14` or `1e5` |
+| `SIGNED_FLOAT` | | A `FLOAT` with an optional `+` or `-` |
 | `STRING` | `"(?:[^"\\\n]\|\\.)*"` | Text in double quotes, with `\` escapes |
+| `ESCAPED_STRING` | | The same as `STRING`, with its name in Lark |
 | `QUOTE` | `'(?:[^'\\\n]\|\\.)*'` | Text in single quotes, with `\` escapes |
 | `WS` | `[ \t\f\r\n]+` | Whitespace, including line breaks |
 | `WS_INLINE` | `[ \t]+` | Spaces and tabs |
@@ -512,6 +518,9 @@ These terminals are built in. Import the ones you need with `%import`:
 | `CR` | `\r` | A carriage return |
 | `LF` | `\n` | A line feed |
 | `SH_COMMENT` | `#[^\n]*` | A `#` comment, up to the end of the line |
+| `CPP_COMMENT` | `//[^\n]*` | A `//` comment, up to the end of the line |
+| `SQL_COMMENT` | `--[^\n]*` | A `--` comment, up to the end of the line |
+| `C_COMMENT` | `/\*[^*]*\*+([^/*][^*]*\*+)*/` | A `/* … */` comment, which can have several lines |
 
 ------------------------------------------------------------------------
 
