@@ -23,7 +23,7 @@ fn merged_states_can_conflict() {
     let lalr = parser(NOT_LALR, Algorithm::LALR);
     let message = lalr.check().unwrap_err().to_string();
     assert!(
-        message.contains("reduce by `x -> \"c\"` or reduce by `y -> \"c\"`"),
+        message.contains("finish `x -> \"c\"` (reduce) or finish `y -> \"c\"` (reduce)"),
         "{message}"
     );
     assert!(matches!(
@@ -57,7 +57,9 @@ fn ambiguous_grammars_conflict() {
     assert!(lalr.parse("1+1").is_ok());
     let message = lalr.parse("1+1+1").unwrap_err().to_string();
     assert!(
-        message.contains("reduce by `e -> e \"+\" e` or shift before \"+\""),
+        message.contains(
+            "before \"+\", the parser can finish `e -> e \"+\" e` (reduce) or read on (shift)"
+        ),
         "{message}"
     );
 }
@@ -75,23 +77,24 @@ fn conflicts_are_written_like_the_grammar() {
     for (grammar, expected) in [
         (
             "start: x+ x+\nx: \"_a\"",
-            "Parser conflict: reduce by `x+ x` in `start` or reduce by `x` in `start` before \"_a\"",
+            "Parser conflict: after `x+ x` and before \"_a\", the parser can finish `x+ x` in `start` \
+             (reduce) or finish `x` in `start` (reduce).",
         ),
         (
             "start: (x | y) \"b\"\nx: /a/\ny: /a/",
-            "reduce by `x -> /a/` or reduce by `y -> /a/` before \"b\"",
+            "after `/a/` and before \"b\", the parser can finish `x -> /a/` (reduce) or finish `y -> /a/`",
         ),
         (
             "start: \"c\" (e | \"b\") \"d\"\ne: e (\"+\" | \"-\") e -> op | \"1\"",
-            "reduce by `op -> e (\"+\" | \"-\") e` or shift before",
+            "finish `op -> e (\"+\" | \"-\") e` (reduce) or read on (shift)",
         ),
         (
             "start: \"a\"+ \"b\"? x \"c\"\nx: \"b\"?",
-            "reduce by `x -> \"b\"` or reduce by `x -> (nothing)` before \"c\"",
+            "before \"c\", the parser can finish `x -> \"b\"` (reduce) or finish `x -> (nothing)`",
         ),
         (
             "start: \"c\"? (start \"+\" start | \"1\")",
-            "reduce by `start -> \"c\" (start \"+\" start | \"1\")` or reduce by",
+            "finish `start -> \"c\" (start \"+\" start | \"1\")` (reduce) or finish",
         ),
     ] {
         let message = match parser(grammar, Algorithm::LALR).check() {

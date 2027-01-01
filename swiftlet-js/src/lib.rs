@@ -232,16 +232,24 @@ fn in_grammar(message: String) -> Failure {
 }
 
 fn failure(error: SwiftletError, text: &str) -> Failure {
+    let hint = error.hint();
+    let found = match error.unexpected() {
+        Some(word) => format!("Unexpected {word:?}"),
+        None => "Unexpected end of the text".to_string(),
+    };
+    let wanted = error.expectation().unwrap_or_default();
     match error {
         SwiftletError::Lexer(LexerError::Tokenization {
             location, expected, ..
         })
         | SwiftletError::Parse(ParseError::FailedToParse {
             location, expected, ..
-        }) => in_text(text, location, expected),
-        SwiftletError::Parse(ParseError::Conflict { description }) => {
-            in_grammar(format!("The grammar has a conflict: {description}"))
-        }
+        }) => in_text(text, location, expected, &found, &wanted, hint),
+        SwiftletError::Parse(ParseError::Conflict {
+            description, hint, ..
+        }) => in_grammar(format!(
+            "The grammar has a conflict: {description}.\nHint: {hint}"
+        )),
         error @ SwiftletError::Parse(ParseError::MemoryLimit { .. }) => Failure {
             kind: Kind::Memory,
             message: error.to_string(),
@@ -251,24 +259,23 @@ fn failure(error: SwiftletError, text: &str) -> Failure {
     }
 }
 
-fn in_text(text: &str, location: usize, mut expected: Vec<String>) -> Failure {
+fn in_text(
+    text: &str,
+    location: usize,
+    mut expected: Vec<String>,
+    found: &str,
+    wanted: &str,
+    hint: Option<String>,
+) -> Failure {
     expected.sort();
     expected.dedup();
     let positions = Positions::new(text);
     let offset = positions.offset(location);
     let (line, column) = positions.line_column(offset);
-    let rest = text.get(location..).unwrap_or_default().trim_start();
-    let found = match rest.chars().next() {
-        Some(ch) => format!("Unexpected {ch:?}"),
-        None => "Unexpected end of the text".to_string(),
-    };
-    let wanted = match expected.as_slice() {
-        [] => "the end of the text".to_string(),
-        expected => expected.join(" or "),
-    };
+    let hint = hint.map_or_else(String::new, |hint| format!("\nHint: {hint}"));
     Failure {
         kind: Kind::Syntax,
-        message: format!("{found} at line {line}, column {column}. Expected {wanted}"),
+        message: format!("{found} at line {line}, column {column}. Expected {wanted}{hint}"),
         place: Some(Place {
             offset,
             line,

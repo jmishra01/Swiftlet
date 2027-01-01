@@ -7,12 +7,120 @@ pub(crate) fn source_line(text: &str, line: usize) -> &str {
     line.unwrap_or(text).trim_end_matches('\r')
 }
 
+/// Names the word or the character that was not expected.
+fn found(unexpected: Option<&str>) -> String {
+    unexpected.map_or_else(|| "end of the text".to_string(), |word| format!("{word:?}"))
+}
+
+/// Returns the word or the single character that `text` starts with.
+fn first_word(text: &str) -> &str {
+    /// A longer word is cut, since the message shows the line as well.
+    const MAX_CHARS: usize = 30;
+
+    let word = text.chars().take_while(|ch| is_word_char(*ch));
+    let chars = word.take(MAX_CHARS).count().max(1);
+    let end = text.char_indices().nth(chars);
+    &text[..end.map_or(text.len(), |(index, _)| index)]
+}
+
+fn is_word_char(ch: char) -> bool {
+    ch.is_alphanumeric() || ch == '_'
+}
+
 /// Describes what could have come next. Nothing can once the start rule is complete.
-fn expectation(expected: &[String]) -> String {
-    if expected.is_empty() {
-        "the end of the input.".to_string()
-    } else {
-        format!("one of: {expected:?}")
+fn expectation(names: &[String]) -> String {
+    /// A longer list would bury the rest of the message.
+    const MAX_NAMES: usize = 12;
+
+    let mut names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // Every algorithm finds them in a different order. Strings come first.
+    names.sort_unstable();
+    names.dedup();
+    if names.len() > MAX_NAMES {
+        let more = names.len() - MAX_NAMES + 1;
+        return format!("{} or {more} others", names[..MAX_NAMES - 1].join(", "));
+    }
+    match names.split_last() {
+        None => "the end of the text".to_string(),
+        Some((last, [])) => last.to_string(),
+        Some((last, others)) => format!("{} or {last}", others.join(", ")),
+    }
+}
+
+/// Suggests how to fix a text, or the grammar, if the cause of an error is likely.
+fn text_hint(word: &str, names: &[String]) -> Option<String> {
+    if word.starts_with([' ', '\t']) {
+        return Some(
+            "the grammar does not allow a space here. If spaces have no meaning, \
+ignore them with `%import WS` and `%ignore WS`."
+                .to_string(),
+        );
+    }
+    let length = word.chars().count();
+    if length < 2 || !word.chars().all(is_word_char) {
+        return None;
+    }
+    let lower = word.to_lowercase();
+    let keywords = names.iter().filter_map(|name| {
+        let keyword = name.strip_prefix('"')?.strip_suffix('"')?;
+        keyword.chars().all(is_word_char).then_some(keyword)
+    });
+    let (distance, keyword) = keywords
+        .map(|keyword| (distance(&lower, &keyword.to_lowercase()), keyword))
+        .min()?;
+    if distance == 0 {
+        // The word is the keyword itself if only the text after it is wrong.
+        return (word != keyword).then(|| {
+            format!("did you mean {keyword:?}? The grammar tells upper and lower case apart.")
+        });
+    }
+    let is_close = distance <= length.min(keyword.chars().count()) / 3;
+    is_close.then(|| format!("did you mean {keyword:?}?"))
+}
+
+/// Counts the characters to add, remove, replace or swap with the next one to get from `a` to `b`.
+fn distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut before: Vec<usize> = Vec::new();
+    let mut last: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i];
+        for j in 1..=b.len() {
+            let replaced = last[j - 1] + usize::from(a[i - 1] != b[j - 1]);
+            let mut best = replaced.min(last[j] + 1).min(row[j - 1] + 1);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(before[j - 2] + 1);
+            }
+            row.push(best);
+        }
+        before = std::mem::replace(&mut last, row);
+    }
+    last[b.len()]
+}
+
+/// Writes a hint on a line of its own.
+fn hint_line(hint: Option<String>) -> String {
+    hint.map_or_else(String::new, |hint| format!("\nHint: {hint}"))
+}
+
+/// More about an error in a text. [`SwiftletError`] has methods to read it.
+#[derive(Debug)]
+pub struct Details {
+    /// What could have come next, as the grammar writes it: `"+"`, `NUMBER` or `/[a-z]+/`.
+    pub(crate) expected_names: Vec<String>,
+    /// Whether the text ended too early, apart from text that the grammar ignores.
+    pub(crate) is_at_end: bool,
+}
+
+impl Details {
+    /// Returns the word or the character at `location`, or `None` if the text ends there.
+    fn unexpected<'a>(&self, text: &'a str, location: usize) -> Option<&'a str> {
+        let rest = text.get(location..)?;
+        (!self.is_at_end && !rest.is_empty()).then(|| first_word(rest))
+    }
+
+    fn hint(&self, text: &str, location: usize) -> Option<String> {
+        text_hint(self.unexpected(text, location)?, &self.expected_names)
     }
 }
 
@@ -38,15 +146,21 @@ Add an alternative that ends it."
 #[derive(Debug, Error)]
 pub enum LexerError {
     #[error(
-        "Tokenization failed at text {location} (line {line}, column {column}). Expected {}\n{}\n{caret}",
-        expectation(expected),
-        source_line(text, *line)
+        "Failed to parse at position {location} (line {line}, column {column}): \
+unexpected {}. Expected {}.\n{}\n{caret}{}",
+        found(details.unexpected(text, *location)),
+        expectation(&details.expected_names),
+        source_line(text, *line),
+        hint_line(details.hint(text, *location))
     )]
+    #[non_exhaustive]
     Tokenization {
         location: usize,
         line: usize,
         column: usize,
+        /// The strings and regexes that could have come next.
         expected: Vec<String>,
+        details: Box<Details>,
         text: String,
         caret: String,
     },
@@ -58,24 +172,32 @@ pub enum LexerError {
 #[non_exhaustive]
 #[derive(Debug, Error)]
 pub enum ParseError {
-    /// A Shift/reduce or reduce/reduce conflict was found in the grammar.
-    /// `description` names the possible actions, their rules and the terminal that comes next.
-    /// For full detail, rebuild with `debug: true`
-    #[error("Parser conflict: {description}\nFor more information, run with debug: true.")]
-    Conflict { description: String },
+    /// A shift-reduce or reduce-reduce conflict was found in the grammar.
+    ///
+    /// `description` says what comes before the conflict, which terminal is next, and what the
+    /// parser could do there. `hint` suggests how to settle it. For full detail, rebuild with
+    /// `debug: true`.
+    #[error("Parser conflict: {description}.\nHint: {hint}")]
+    #[non_exhaustive]
+    Conflict { description: String, hint: String },
     #[error("Didn't find transition for non-terminal: {0:?}")]
     Transition(String),
     #[error(
-        "Failed to parse at position {location} (line {line}, column {column}). \
-Expected {}\n{}\n{caret}",
-        expectation(expected),
-        source_line(text, *line)
+        "Failed to parse at position {location} (line {line}, column {column}): \
+unexpected {}. Expected {}.\n{}\n{caret}{}",
+        found(details.unexpected(text, *location)),
+        expectation(&details.expected_names),
+        source_line(text, *line),
+        hint_line(details.hint(text, *location))
     )]
+    #[non_exhaustive]
     FailedToParse {
         location: usize,
         line: usize,
         column: usize,
+        /// The strings and regexes that could have come next.
         expected: Vec<String>,
+        details: Box<Details>,
         text: String,
         caret: String,
     },
@@ -101,4 +223,57 @@ pub enum SwiftletError {
     Lexer(#[from] LexerError),
     #[error(transparent)]
     Parse(#[from] ParseError),
+}
+
+impl SwiftletError {
+    /// Returns the text, the location and the details of an error in a text.
+    fn in_text(&self) -> Option<(&str, usize, &Details)> {
+        match self {
+            Self::Parse(ParseError::FailedToParse {
+                text,
+                location,
+                details,
+                ..
+            })
+            | Self::Lexer(LexerError::Tokenization {
+                text,
+                location,
+                details,
+                ..
+            }) => Some((text, *location, details)),
+            _ => None,
+        }
+    }
+
+    /// Returns a suggestion for how to fix the text or the grammar, if there is one.
+    ///
+    /// The message of the error already has it. This is for programs that write their own.
+    pub fn hint(&self) -> Option<String> {
+        if let Self::Parse(ParseError::Conflict { hint, .. }) = self {
+            return Some(hint.clone());
+        }
+        let (text, location, details) = self.in_text()?;
+        details.hint(text, location)
+    }
+
+    /// Returns the word or the character that does not match the grammar, or `None` if the text
+    /// ended too early or the error is about something else.
+    pub fn unexpected(&self) -> Option<&str> {
+        let (text, location, details) = self.in_text()?;
+        details.unexpected(text, location)
+    }
+
+    /// Returns what could have come next in a text that does not match the grammar, as the
+    /// grammar writes it: `"+"`, `NUMBER` or `/[a-z]+/`. Empty if the text should have ended.
+    pub fn expected_names(&self) -> &[String] {
+        self.in_text()
+            .map_or(&[], |(_, _, details)| &details.expected_names)
+    }
+
+    /// Describes what could have come next in a text that does not match the grammar, such as
+    /// `"+", "-" or NUMBER`.
+    pub fn expectation(&self) -> Option<String> {
+        self.in_text()
+            .map(|(_, _, details)| expectation(&details.expected_names))
+    }
 }
