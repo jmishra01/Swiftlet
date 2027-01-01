@@ -11,10 +11,11 @@ fn main() {
         .expect("failed to load grammar")
         .parser(ParserConfig::default());
 
+    // The last one has too many numbers.
     for version in ["1.2", "1.2.3", "1.2.3.4"] {
         match parser.parse(version) {
             Ok(ast) => ast.pretty_print(),
-            Err(err) => eprintln!("{}", err),
+            Err(err) => println!("{}", err),
         }
     }
 }

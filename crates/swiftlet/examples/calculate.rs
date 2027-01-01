@@ -46,7 +46,7 @@ fn main() {
             println!("Total: {}", calculate(&tree));
         }
         Err(e) => {
-            println!("Error: {}", e);
+            eprintln!("Error: {}", e);
         }
     }
 

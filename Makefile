@@ -8,9 +8,9 @@ ROUNDS ?= 200
 REPETITIONS ?= 50
 ALGORITHM ?= earley
 
-.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust compare-parsers bench-python clean-python-artifacts
+.PHONY: check-rust format-rust format-check-rust lint-rust doc-rust build-rust test-rust build-python build-python-extension test-python bench-rust compare-parsers bench-python check-examples rust-example clean-python-artifacts
 
-check-rust: format-check-rust lint-rust test-rust doc-rust
+check-rust: format-check-rust lint-rust test-rust check-examples doc-rust
 
 format-rust:
 	cargo fmt --all
@@ -32,6 +32,10 @@ test-rust:
 
 bench-rust:
 	cargo bench -p swiftlet -q
+
+# Fails if an example does not work. `make rust-example` shows what they print.
+check-examples:
+	.github/scripts/run-examples.sh
 
 rust-example:
 	for f in crates/swiftlet/examples/*.rs; do \

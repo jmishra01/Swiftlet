@@ -40,6 +40,10 @@ jobs:
       - name: Run tests
         run: cargo test --workspace --all-features
 
+      - name: Run examples
+        timeout-minutes: 10
+        run: .github/scripts/run-examples.sh
+
       - name: Build documentation
         env:
           RUSTDOCFLAGS: -D warnings

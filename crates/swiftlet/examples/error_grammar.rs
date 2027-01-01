@@ -16,10 +16,11 @@ fn main() {
     let text_parser = Swiftlet::from_str(text)
         .map(|grammar| grammar.parser(conf))
         .expect("failed to build parser");
+    // `C` cannot follow `B`, so this shows what an error contains.
     match text_parser.parse("BCA") {
-        Ok(res) => res.pretty_print(),
+        Ok(_) => panic!("\"BCA\" should not parse"),
         Err(e) => {
-            eprintln!("{:?}", e)
+            println!("{:?}", e)
         }
     }
 }
