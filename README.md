@@ -148,7 +148,15 @@ start
 Total: 11
 ```
 
-**For more examples, please check examples folder.**
+These articles build something complete, step by step:
+
+* [A config file](https://jmishra01.github.io/Swiftlet/blog/parse-a-config-file-in-python/) in Python
+* [Log lines](https://jmishra01.github.io/Swiftlet/blog/parse-log-lines-in-python/) in Python
+* [A small language](https://jmishra01.github.io/Swiftlet/blog/a-small-language-in-rust/) with variables, `if` and `while`, in Rust
+* [A search filter](https://jmishra01.github.io/Swiftlet/blog/search-filters-in-javascript/) in JavaScript
+
+There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples) and
+[Python](pyswiftlet/examples).
 
 ## Checking grammars at compile time
 

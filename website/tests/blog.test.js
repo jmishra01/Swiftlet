@@ -51,6 +51,14 @@ test('Rust, Python and JavaScript code is highlighted without losing text', () =
 	assert.deepEqual([...languages].sort(), ['js', 'python', 'rust']);
 });
 
+test('the small language in the post is the one in the examples', () => {
+	const program = readFileSync('../crates/swiftlet/examples/small_language.rs', 'utf8');
+	const source = readFileSync('src/blog/posts/a-small-language-in-rust.md', 'utf8');
+	const blocks = [...source.matchAll(/^```(?:rust\n|example lalr\n)(.*?)\n(?:```|---)$/gms)];
+	assert.ok(blocks.length > 5);
+	for (const [, code] of blocks) assert.ok(program.includes(code), code);
+});
+
 test('an unknown post is not found', () => {
 	assert.equal(loadPost('nope', '/'), null);
 	assert.equal(loadPost('../../../README', '/'), null);
