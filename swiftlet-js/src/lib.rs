@@ -104,6 +104,8 @@ impl Parser {
     pub fn parse(&self, text: &str) -> Result<String, JsValue> {
         let ast = self.run(text)?;
         let json = serde_json::to_string(&flatten(&ast, &Positions::new(text)));
+        // Otherwise a deep tree overflows the stack, and no parser works after that.
+        ast.drop_deep();
         Ok(json.expect("nodes contain only strings and numbers"))
     }
 
