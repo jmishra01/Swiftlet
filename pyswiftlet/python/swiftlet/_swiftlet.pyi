@@ -11,6 +11,22 @@ from . import Transformer
 
 __version__: str
 
+class ParseError(ValueError):
+    """A text that does not match the grammar."""
+
+    position: int
+    """The offset in characters, from 0, like ``Token.get_start()``."""
+    line: int
+    """The line, from 1. ``Token.get_line()`` starts at 0."""
+    column: int
+    """The column in characters, from 1."""
+    unexpected: str | None
+    """The word or character that does not fit, or ``None`` at the end of the text."""
+    expected: list[str]
+    """What could have come next, as the grammar writes it. Empty if the text should have ended."""
+    hint: str | None
+    """A suggestion for how to fix the text or the grammar, if there is one."""
+
 @final
 class Token:
     """A matched terminal token with its source span.
@@ -138,6 +154,8 @@ class Swiftlet:
         """Parse ``text`` and return a ``Tree`` or ``Token``.
 
         With a ``Transformer``, return what it makes of the tree.
+
+        Raise ``ParseError``, a ``ValueError``, if the text does not match the grammar.
         """
 
 def _transform(tree: Tree, transformer: Transformer) -> Any: ...
