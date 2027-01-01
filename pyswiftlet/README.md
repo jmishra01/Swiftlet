@@ -148,13 +148,36 @@ print(tree.get_name())
 print(tree.get_children()[0].get_children()[0].get_word())
 ```
 
+### Errors
+
+A text that does not match the grammar raises a `ParseError`, which is a `ValueError`. The message shows the place. To mark it
+yourself, for example in an editor, read the attributes:
+
+```python
+from swiftlet import ParseError, Swiftlet
+
+parser = Swiftlet('start: "let" NAME\nNAME: /[a-z]+/\n%import WS\n%ignore WS')
+try:
+    parser.parse("let 1")
+except ParseError as error:
+    print(error.line, error.column, error.unexpected, error.expected)  # 1 5 1 ['NAME']
+```
+
+| Attribute | Meaning |
+|---|---|
+| `line`, `column` | The place, both from 1. `Token.get_line()` starts at 0 |
+| `position` | The offset in characters, from 0, like `Token.get_start()` |
+| `unexpected` | The word or character that does not fit, or `None` at the end of the text |
+| `expected` | A list of what could have come next, such as `"+"` or `NUMBER`. Empty if the text should have ended |
+| `hint` | A suggestion for a fix, or `None` |
+
 ## Notes
 
 - `algorithm` accepts `earley`, `clr` or `lalr`.
 - `ambiguity` accepts `resolve` or `explicit`.
 - `max_memory` is about how many bytes one parse may use, such as `512 * 1024 * 1024`. A parse that needs more raises `ValueError`. Set it if you do not trust the text or the grammar: with `ambiguity="explicit"`, a short text can have billions of trees. It covers the parser and its tree, but not the Python objects made from it.
 - `keep_all_tokens=False` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. This is what Lark does by default.
-- `parse()` returns a `Tree` on success and raises `ValueError` or `RuntimeError` on failure.
+- `parse()` returns a `Tree` on success. It raises `ParseError` if the text does not match, and a plain `ValueError` if it runs into a conflict of the grammar or needs more than `max_memory`.
 
 **Coming from Lark?** The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your code.
 

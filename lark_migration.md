@@ -279,10 +279,20 @@ result = parser.parse(text, transformer=Calculate())
 | Problem | Lark | Swiftlet |
 |---|---|---|
 | The grammar is wrong | `GrammarError` | `ValueError` |
-| The text does not match | `UnexpectedInput` | `ValueError` |
+| The text does not match | `UnexpectedInput` | `ParseError`, which is a `ValueError` |
 | An error inside your transformer | `VisitError` | your own exception |
 
-The message says where the text is wrong and what was expected, but the error has no `line` or `column` attributes.
+Since 0.11.0, a `ParseError` has these attributes. In older versions, it is a `ValueError` with only a message.
+
+| Lark | Swiftlet |
+|---|---|
+| `error.line`, `error.column` | the same, both start at 1 |
+| `error.pos_in_stream` | `error.position` |
+| `error.token` or `error.char` | `error.unexpected`, the word or character as a string |
+| `error.expected` or `error.allowed`, a set | `error.expected`, a list |
+
+Strings are listed as in the grammar, such as `"+"` instead of `PLUS`. If the text ends too early, the place is the end of
+the text, where Lark gives the last token or -1.
 
 ## Check the result
 
