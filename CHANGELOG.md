@@ -4,6 +4,7 @@
 
 ### Added
 - Rust: `SwiftletError::hint` returns the suggestion in a message, `SwiftletError::unexpected` the word that does not fit, and `SwiftletError::expected_names` and `SwiftletError::expectation` what could have come next, such as `"+", "-" or NUMBER`. They are for programs that write their own messages.
+- Python: a text that does not match raises the new `ParseError`, with the attributes `line`, `column`, `position`, `unexpected`, `expected` and `hint`. It is a `ValueError`, so existing code still works. ([#150](https://github.com/jmishra01/Swiftlet/issues/150))
 
 ### Changed
 - A parse error says what was found, and names what was expected as the grammar does: `unexpected "x". Expected "(" or NUMBER.` instead of `Expected one of: ["(", "\\d+"]`. It suggests a fix for a misspelled keyword, for upper and lower case, and for spaces that the grammar does not ignore. The message is now the same for all algorithms.
@@ -17,6 +18,7 @@
 - Rust: with Earley, `Parser::parse_with` no longer builds a tree first for grammars with conflicts. In our tests, this takes about 10% to 20% less time, and about 4% less for a very ambiguous grammar. Only an ambiguous text with `Ambiguity::Explicit` still needs the tree.
 
 ### Fixed
+- Python: the position in the message of a parse error counts characters, like the positions of tokens. It used to count bytes.
 - Python: calling a `Transformer` on a tree no longer changes the tree. Before, a tree whose rule had no method got the transformed values as its children, and transforming it again silently dropped those that were not a `Tree` or `Token`, such as a list returned by a method. Such a rule now gives a new `Tree`, and a child that is neither a `Tree` nor a `Token` is kept. If you read the results from the tree you passed in, use the returned value instead.
 
 ### Rust: v0.10.2 & Python: v0.10.2 & npm: v0.10.2 - 2026-12-29

@@ -2,7 +2,7 @@ from typing import Callable, Dict
 from abc import ABC
 from collections import deque
 
-from ._swiftlet import Swiftlet, Token, Tree, __version__, _transform
+from ._swiftlet import ParseError, Swiftlet, Token, Tree, __version__, _transform
 
 # ---------------------------------------------------------------------------------------------------------
 # ---------------------------
@@ -132,5 +132,6 @@ __all__ = [
     "Transformer",
     "Visitor",
     "ExceptionTreeType",
+    "ParseError",
     "__version__",
 ]

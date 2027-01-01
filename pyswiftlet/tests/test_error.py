@@ -1,8 +1,10 @@
+import pickle
 import tempfile
 import unittest
 from pathlib import Path
 
-from swiftlet import Swiftlet
+from helpers import ALGORITHMS
+from swiftlet import ParseError, Swiftlet, Transformer
 
 
 class ErrorTests(unittest.TestCase):
@@ -73,6 +75,53 @@ class ErrorTests(unittest.TestCase):
                 parser.parse("let 1")
             with self.assertRaisesRegex(ValueError, 'Hint: did you mean "let"[?]'):
                 parser.parse("lte x")
+
+    def test_parse_errors_have_details(self) -> None:
+        grammar = 'start: ("let" NAME)+\nNAME: /[a-zé🙂]+/\n%import WS\n%ignore WS'
+        # position, line, column, unexpected, expected, hint
+        cases = {
+            "let a\nlte b": (6, 2, 1, "lte", ['"let"'], 'did you mean "let"?'),
+            "let é🙂 1": (7, 1, 8, "1", ['"let"'], None),
+            "let é🙂\nlet 1": (11, 2, 5, "1", ["NAME"], None),
+            "let": (3, 1, 4, None, ["NAME"], None),
+            "": (0, 1, 1, None, ['"let"'], None),
+        }
+        for algorithm in ALGORITHMS:
+            parser = Swiftlet(grammar, algorithm=algorithm)
+            for text, details in cases.items():
+                for transformer in (None, Transformer()):
+                    with self.subTest(algorithm=algorithm, text=text, transformer=transformer):
+                        with self.assertRaises(ParseError) as caught:
+                            parser.parse(text, transformer)
+                        error = caught.exception
+                        self.assertEqual(self.details(error), details)
+                        self.assertIn(f"position {error.position} (line {error.line}, column {error.column})", str(error))
+
+    def test_leftover_text_expects_nothing(self) -> None:
+        for algorithm in ALGORITHMS:
+            with self.assertRaises(ParseError) as caught:
+                Swiftlet('start: "a"', algorithm=algorithm).parse("ab")
+            self.assertEqual(self.details(caught.exception), (1, 1, 2, "b", [], None))
+
+    def test_parse_error_can_be_pickled(self) -> None:
+        with self.assertRaises(ParseError) as caught:
+            Swiftlet('start: "a"').parse("b")
+        error = caught.exception
+        copy = pickle.loads(pickle.dumps(error))
+        self.assertIsInstance(copy, ParseError)
+        self.assertEqual((str(copy), self.details(copy)), (str(error), self.details(error)))
+
+    def test_only_errors_in_a_text_are_parse_errors(self) -> None:
+        self.assertTrue(issubclass(ParseError, ValueError))
+        with self.assertRaises(ValueError) as caught:
+            Swiftlet("start: (")
+        self.assertNotIsInstance(caught.exception, ParseError)
+        with self.assertRaises(ValueError) as caught:
+            Swiftlet('start: e\ne: e "-" e | "1"', ambiguity="explicit", max_memory=2**20).parse("-".join("1" * 20))
+        self.assertNotIsInstance(caught.exception, ParseError)
+
+    def details(self, error: ParseError) -> tuple[object, ...]:
+        return error.position, error.line, error.column, error.unexpected, error.expected, error.hint
 
     def test_from_file_returns_error_for_missing_grammar_file(self) -> None:
         missing_path = Path(tempfile.gettempdir()) / "swiftlet_missing_grammar_file.lark"

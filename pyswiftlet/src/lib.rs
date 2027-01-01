@@ -1,3 +1,4 @@
+use pyo3::create_exception;
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
@@ -11,7 +12,7 @@ use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
     Token as RustToken,
     ast::Ast,
-    error::{GrammarError, ParseError, SwiftletError},
+    error::{GrammarError, LexerError, ParseError as RustParseError, SwiftletError},
     grammar::Algorithm as RustAlgorithm,
 };
 
@@ -69,6 +70,62 @@ fn build_parser_config(
     ))
 }
 
+create_exception!(
+    swiftlet,
+    ParseError,
+    PyValueError,
+    "A text that does not match the grammar.\n\n\
+     ``line`` and ``column`` start at 1. ``position`` is the offset in characters and starts at 0, \
+     like ``Token.get_start()``.\n\
+     ``unexpected`` is the word or character that does not fit, or ``None`` at the end of the text.\n\
+     ``expected`` lists what could have come next, and is empty if the text should have ended.\n\
+     ``hint`` is a suggestion for a fix, or ``None``."
+);
+
+/// Turns an error of a parse into a Python exception. Only an error in the text has a place.
+fn to_py_err(py: Python<'_>, error: &SwiftletError, text: &str) -> PyErr {
+    let (SwiftletError::Parse(RustParseError::FailedToParse {
+        location,
+        line,
+        column,
+        ..
+    })
+    | SwiftletError::Lexer(LexerError::Tokenization {
+        location,
+        line,
+        column,
+        ..
+    })) = error
+    else {
+        return PyValueError::new_err(error.to_string());
+    };
+    let position = text[..*location].chars().count();
+    let mut expected = error.expected_names().to_vec();
+    expected.sort_unstable();
+    expected.dedup();
+    // Rust counts the position in bytes.
+    let message = error.to_string().replacen(
+        &format!("at position {location} "),
+        &format!("at position {position} "),
+        1,
+    );
+
+    let exception = ParseError::new_err(message);
+    let value = exception.value(py);
+    let attributes = || {
+        value.setattr("position", position)?;
+        value.setattr("line", line)?;
+        value.setattr("column", column)?;
+        value.setattr("unexpected", error.unexpected())?;
+        value.setattr("expected", expected)?;
+        value.setattr("hint", error.hint())
+    };
+    match attributes() {
+        Ok(()) => exception,
+        Err(error) => error,
+    }
+}
+
 /// Python reads `\"` in an ordinary string as `"`, so a grammar written there can lose the
 /// backslashes of its strings. A syntax error on such a line says how to keep them.
 fn hint_raw_string(error: SwiftletError) -> SwiftletError {
@@ -115,7 +172,7 @@ fn build_parser(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     match parser.check() {
         Ok(()) => {}
-        Err(SwiftletError::Parse(ParseError::Conflict {
+        Err(SwiftletError::Parse(RustParseError::Conflict {
             description, hint, ..
         })) => {
             let algorithm = algorithm.to_ascii_uppercase();
@@ -773,7 +830,7 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
 /// Error variants returned across the `Python::detach` boundary (no Python objects).
 enum ParseErr {
     Panic(String),
-    Parse(String),
+    Parse(SwiftletError),
 }
 
 /// Compiled grammar and parser.  Thread-safe; the GIL is released while parsing.
@@ -859,6 +916,8 @@ impl Swiftlet {
 
     /// Parses *text* and returns a ``Tree`` or ``Token``.
     ///
+    /// Raises ``ParseError``, a ``ValueError``, if the text does not match the grammar.
+    ///
     /// The GIL is released during the Rust parse so other Python threads
     /// can run concurrently, also when they parse with the same object.
     ///
@@ -878,12 +937,12 @@ impl Swiftlet {
         let result = py.detach(move || -> Result<Ast, ParseErr> {
             catch_unwind(AssertUnwindSafe(|| parser.parse(&owned_text)))
                 .map_err(|p| ParseErr::Panic(panic_payload_to_string(p)))?
-                .map_err(|e| ParseErr::Parse(e.to_string()))
+                .map_err(ParseErr::Parse)
         });
 
         let ast = result.map_err(|e| match e {
             ParseErr::Panic(s) => PyRuntimeError::new_err(s),
-            ParseErr::Parse(s) => PyValueError::new_err(s),
+            ParseErr::Parse(error) => to_py_err(py, &error, text),
         })?;
 
         let result = match transformer {
@@ -918,6 +977,7 @@ fn core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<Swiftlet>()?;
     module.add_class::<Tree>()?;
     module.add_class::<Token>()?;
+    module.add("ParseError", module.py().get_type::<ParseError>())?;
     module.add_function(wrap_pyfunction!(_transform, module)?)?;
     module.add("__version__", env!("CARGO_PKG_VERSION"))?;
     Ok(())

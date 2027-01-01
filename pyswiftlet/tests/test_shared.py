@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from helpers import ALGORITHMS
-from swiftlet import Swiftlet, Token, Tree
+from swiftlet import ParseError, Swiftlet, Token, Tree
 
 FOLDER = Path(__file__).parents[2] / "tests" / "grammar"
 OPTIONS = ("start", "ambiguity", "keep_all_tokens")
@@ -54,7 +54,7 @@ class SharedTests(unittest.TestCase):
         if "tree" in case:
             self.assertEqual(self.to_json(parser.parse(text), text), case["tree"])
             return
-        with self.assertRaises(ValueError) as caught:
+        with self.assertRaises(ParseError) as caught:
             parser.parse(text)
         message, _, hint = str(caught.exception).partition("\nHint: ")
         error = case["error"]
@@ -64,6 +64,9 @@ class SharedTests(unittest.TestCase):
             message,
         )
         self.assertEqual(hint, error.get("hint", ""))
+        raised = caught.exception
+        self.assertEqual((raised.line, raised.column), (error["line"], error["column"]))
+        self.assertEqual(raised.hint, error.get("hint"))
 
     def to_json(self, node: Tree | Token, text: str) -> Any:
         if isinstance(node, Tree):
