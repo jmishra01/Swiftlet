@@ -98,5 +98,14 @@ jobs:
           if npm view "swiftlet-wasm@$version" version 2>/dev/null | grep -q .; then
             echo "swiftlet-wasm $version is already on npm"
           else
-            npm publish ./*.tgz --access public
+            # A fix for an older line, such as 0.12.3 after 0.13.0, must not become what
+            # `npm install` picks. It gets a tag like `release-0.12` instead of `latest`.
+            latest=$(npm view swiftlet-wasm dist-tags.latest)
+            newest=$(printf '%s\n' "$version" "$latest" | sort -V | tail -n 1)
+            if [ "$newest" = "$version" ]; then
+              tag=latest
+            else
+              tag="release-${version%.*}"
+            fi
+            npm publish ./*.tgz --access public --tag "$tag"
           fi
