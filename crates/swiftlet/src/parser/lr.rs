@@ -1801,6 +1801,8 @@ impl LrParser {
         expected: impl IntoIterator<Item = &'p Arc<TerminalDef>>,
     ) -> SwiftletError {
         let (line, column) = tokenizer.get_line_column();
+        let expected: Vec<_> = expected.into_iter().collect();
+        let reserved = tokenizer.reserved_word(expected.iter().copied());
         let (expected, expected_names) = expected
             .into_iter()
             .map(|def| (def.value.clone(), def.display_name()))
@@ -1813,6 +1815,7 @@ impl LrParser {
             details: Box::new(Details {
                 expected_names,
                 is_at_end: tokenizer.at_end(),
+                reserved,
             }),
             text: tokenizer.get_text().to_string(),
             caret: tokenizer.caret(),

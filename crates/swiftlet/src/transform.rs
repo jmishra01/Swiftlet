@@ -24,7 +24,7 @@ type Result<T> = std::result::Result<T, SwiftletError>;
 /// One production body.
 type Alternative = Vec<Arc<Symbol>>;
 
-fn grammar_error<T>(message: impl Into<String>) -> Result<T> {
+pub(crate) fn grammar_error<T>(message: impl Into<String>) -> Result<T> {
     Err(GrammarError::Parse(message.into()).into())
 }
 
@@ -35,12 +35,12 @@ fn misplaced_modifier<T>(name: &str) -> Result<T> {
 }
 
 /// Returns the text of the first token below `ast`.
-fn leaf_text(ast: &Ast) -> &str {
+pub(crate) fn leaf_text(ast: &Ast) -> &str {
     ast.tokens().next().map(|token| token.word()).unwrap_or("")
 }
 
 /// Returns the child nodes of `ast`, or an empty slice for a token.
-fn children(ast: &Ast) -> &[Ast] {
+pub(crate) fn children(ast: &Ast) -> &[Ast] {
     ast.children().unwrap_or_default()
 }
 
@@ -55,7 +55,7 @@ pub(crate) fn fetch_terminals(ast: &Ast) -> Vec<String> {
 }
 
 /// Splits a grammar string literal into its unescaped text and case-insensitivity flag.
-fn parse_literal(literal: &str) -> (String, bool) {
+pub(crate) fn parse_literal(literal: &str) -> (String, bool) {
     let (body, ignore_case) = match literal.strip_suffix("\"i") {
         // `"i` is a flag only when another quote opens the literal.
         Some(body) if body.starts_with('"') => (body, true),
@@ -562,6 +562,15 @@ impl RuleCompiler {
             })
             .map(|(name, _)| written_name(name.as_str()).to_string())
             .min()
+    }
+
+    /// Returns the strings written in rules and directives: their terminals, their text and whether
+    /// they ignore upper and lower case.
+    pub(crate) fn strings(&self) -> impl Iterator<Item = (&Arc<Symbol>, &str, bool)> {
+        self.anonymous
+            .iter()
+            .filter(|((_, flags), _)| flags.starts_with('"'))
+            .map(|((text, flags), symbol)| (symbol, text.as_str(), flags.ends_with('i')))
     }
 
     /// Returns generated terminals.

@@ -347,7 +347,8 @@ this grammar, `iffy` is one `NAME`, and `if y` is the keyword followed by a `NAM
     NAME: /[a-z]+/
     %ignore " "
 
-If the keyword and the name match the same text, the keyword is used.
+If the keyword and the name match the same text, the keyword is used. But if the text does not parse that
+way, the keyword is tried as a name. [`%reserve`](#reserved-words) prevents that.
 
 Between terminals of equal priority, one that matches right away comes before one that only
 matches after skipping ignored text. So a rule can use `"\n"` even if `%ignore WS` would skip it.
@@ -426,6 +427,46 @@ Typically used for:
 Ignored tokens do not appear in the parse tree.
 
 Example: [gr_ignore.rs](crates/swiftlet/examples/gr_ignore.rs)
+
+------------------------------------------------------------------------
+
+## Reserved words
+
+`%reserve` keeps the keywords of the grammar out of a terminal, so that they are never read as names. It needs
+0.13.0.
+
+    start: "DELETE"i "FROM"i NAME alias? where?
+    alias: NAME
+    where: "WHERE"i NAME
+
+    NAME: /[a-z_]+/i
+    %ignore " "
+    %reserve NAME
+
+| Input | With `%reserve NAME` | Without |
+|---|---|---|
+| `DELETE FROM t WHERE x` | `WHERE` is the keyword | the same |
+| `DELETE FROM t WHERE` | error: a name is missing at the end | `WHERE` is an alias of `t` |
+| `DELETE FROM where` | error: `"where" is a reserved word, so it is not a NAME.` | `where` is a name |
+| `DELETE FROM wherever` | `wherever` is a name | the same |
+
+-   **Keywords** are the strings in rules, and terminals made only of strings that a rule uses, such as
+    `DIRECTION: "ASC"i | "DESC"i`.
+-   Only whole words are reserved. Upper and lower case matter as they do for the keyword: `"where"i` also
+    reserves `WHERE`, and `"where"` does not.
+-   Each terminal needs its own line, and some rule must use it.
+
+To allow some keywords as names everywhere, list them after `except`, written as in the rules. Terminals
+work too:
+
+    %reserve NAME except ("OVER"i, "PARTITION"i)
+    %reserve NAME except DIRECTION
+
+To allow a keyword in one place only, add it to the rule: `alias: NAME | "WHERE"i`. Its token is then
+called `WHERE`, not `NAME`.
+
+A keyword that you add to the grammar later is reserved as well, so texts that use it as a name no longer
+parse, unless you add it to `except`.
 
 ------------------------------------------------------------------------
 

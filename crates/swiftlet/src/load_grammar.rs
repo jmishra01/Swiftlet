@@ -8,6 +8,7 @@ use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
+use crate::reserved::reserve;
 use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals, undefined_terminal};
 use crate::{ParserConfig, terminal_def};
 
@@ -32,6 +33,7 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
     // An `i` that starts a longer word is not the flag, so `"a"if` is `"a" if`.
     let string = format!(r#""(\\\\|\\"|\\|[^"\n])*?"(i{WORD_END})?"#);
     let regex = format!(r"/(?!/)(\\/|\\\\|[^/])*?/[{_RE_FLAGS}]*{WORD_END}");
+    let except = format!("except{WORD_END}");
     let terminals = vec![
         terminal_def!("_COLON", ":", 27),
         terminal_def!("_OR", r"|", 26),
@@ -65,6 +67,9 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
             RegexFlag::default(),
             13
         ),
+        terminal_def!("_RESERVE", r"%reserve(?![a-z])", RegexFlag::default(), 13),
+        // Only expected after `%reserve NAME`, so it can still be the name of a rule.
+        terminal_def!("_EXCEPT", except.as_str(), RegexFlag::default(), 13),
         terminal_def!("NUMBER", r"[+-]?\d+", RegexFlag::default(), 12),
         terminal_def!("_TILDE", "~", RegexFlag::default(), 11),
         terminal_def!("_COMMA", ",", RegexFlag::default(), 10),
@@ -88,7 +93,7 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ("_list", vec!["_item", "_item _list"]),
         (
             "_item",
-            vec!["rule", "term", "ignore", "import", "precedence"],
+            vec!["rule", "term", "ignore", "import", "precedence", "reserve"],
         ),
         (
             "rule",
@@ -181,6 +186,14 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ),
         ("_operators", vec!["_term_str", "_operators _term_str"]),
         (
+            "reserve",
+            vec![
+                "_RESERVE terminal _NL",
+                "_RESERVE terminal _EXCEPT _term_str _NL",
+                "_RESERVE terminal _EXCEPT _LPAR _terminal _RPAR _NL",
+            ],
+        ),
+        (
             "precedence",
             vec![
                 "ASSOCIATIVITY _operators _NL",
@@ -225,7 +238,9 @@ const TERMINAL_LABELS: &[(&str, &str)] = &[
     ("_RBRACE", "\"}\""),
     ("_IGNORE", "%ignore"),
     ("_IMPORT", "%import"),
+    ("_RESERVE", "%reserve"),
     ("ASSOCIATIVITY", "%left, %right"),
+    ("_EXCEPT", "`except`"),
     ("_NL", "the end of the line"),
 ];
 
@@ -327,8 +342,8 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
         }
     }
 
-    let terms = tree.iter_trees("term").collect();
-    let mut terminals = TerminalCompiler::new(terms, known_terminals).compile()?;
+    let terms: Vec<_> = tree.iter_trees("term").collect();
+    let mut terminals = TerminalCompiler::new(terms.clone(), known_terminals).compile()?;
     terminals.extend(imported);
 
     // Built-in terminals may be ignored without importing them first.
@@ -389,6 +404,15 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
     }
 
     check_precedence(&precedence, &rules, &defined)?;
+
+    let declarations: Vec<_> = tree.iter_trees("reserve").collect();
+    reserve(
+        &declarations,
+        &terms,
+        compiler.strings(),
+        &rules,
+        &mut terminals,
+    )?;
 
     terminals.sort_by(|first, second| {
         second

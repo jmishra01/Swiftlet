@@ -1534,6 +1534,7 @@ impl EarleyParser {
             details: Box::new(Details {
                 expected_names: expected.iter().map(|def| def.display_name()).collect(),
                 is_at_end: tokenizer.at_end(),
+                reserved: tokenizer.reserved_word(expected.iter().copied()),
             }),
             text: tokenizer.get_text().to_string(),
             caret: tokenizer.caret(),

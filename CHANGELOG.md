@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Added
+- `%reserve NAME` keeps the keywords of a grammar out of names, so `DELETE FROM t WHERE` no longer parses with `WHERE` as an alias. `except` lists keywords that can still be names, and the error for a reserved word says that it is one. This takes the place of a lookahead with all keywords, such as `/(?!(select|from)\b)[a-z]+/`, and is about as fast. ([#182](https://github.com/jmishra01/Swiftlet/issues/182))
+
 ### Rust: v0.12.0 & Python: v0.12.0 & npm: v0.12.0 - 2027-01-01
 
 Changes in `v0.11.0..v0.12.0`

@@ -438,6 +438,7 @@ mod tests {
                 unicode: true,
                 verbose: false,
             },
+            reserved: Vec::new(),
         }
     }
 
