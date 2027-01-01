@@ -8,6 +8,7 @@ mod earley_chart;
 mod earley_steps;
 mod labels;
 pub mod lalr;
+mod lalr_conflicts;
 pub(crate) mod lr;
 mod lr_grammar;
 pub(crate) mod lr_table;

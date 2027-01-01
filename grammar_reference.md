@@ -328,6 +328,10 @@ reduce-reduce conflicts:
     x: "a"
     y.5: "a"
 
+LALR can also report such a conflict where only one rule fits, because it does not keep apart what
+came before. A priority would then make it reject valid texts, so use CLR instead. The hint in the
+error says which of the two it is.
+
 ------------------------------------------------------------------------
 
 # 12. Grammar Directives
