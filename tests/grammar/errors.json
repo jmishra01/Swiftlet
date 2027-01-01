@@ -1,0 +1,93 @@
+[
+  {
+    "name": "unexpected text",
+    "grammar": [
+      "start: INT (\"+\" INT)*",
+      "%import (INT, WS)",
+      "%ignore WS"
+    ],
+    "texts": [
+      {"text": "x", "error": {"line": 1, "column": 1, "unexpected": "\"x\"", "expected": "INT"}},
+      {"text": "1 +", "error": {"line": 1, "column": 4, "unexpected": "end of the text", "expected": "INT"}},
+      {"text": "1 + x", "error": {"line": 1, "column": 5, "unexpected": "\"x\"", "expected": "INT"}},
+      {"text": "1\n+ +", "error": {"line": 2, "column": 3, "unexpected": "\"+\"", "expected": "INT"}},
+      {"text": "1 2", "error": {"line": 1, "column": 3, "unexpected": "\"2\"", "expected": "\"+\""}},
+      {"text": "", "error": {"line": 1, "column": 1, "unexpected": "end of the text", "expected": "INT"}}
+    ]
+  },
+  {
+    "name": "leftover text",
+    "grammar": "start: \"a\"",
+    "texts": [
+      {"text": "ab", "error": {"line": 1, "column": 2, "unexpected": "\"b\"", "expected": "the end of the text"}}
+    ]
+  },
+  {
+    "name": "a misspelled keyword",
+    "grammar": [
+      "start: \"select\" NAME \"from\" NAME",
+      "NAME: /[a-z]+/",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "texts": [
+      {"text": "selct a from b", "error": {"line": 1, "column": 1, "unexpected": "\"selct\"", "expected": "\"select\"", "hint": "did you mean \"select\"?"}},
+      {"text": "SELECT a from b", "error": {"line": 1, "column": 1, "unexpected": "\"SELECT\"", "expected": "\"select\"", "hint": "did you mean \"select\"? The grammar tells upper and lower case apart."}},
+      {"text": "select a form b", "error": {"line": 1, "column": 10, "unexpected": "\"form\"", "expected": "\"from\"", "hint": "did you mean \"from\"?"}}
+    ]
+  },
+  {
+    "name": "a space that is not ignored",
+    "grammar": "start: \"a\" \"b\"",
+    "texts": [
+      {"text": "a b", "error": {"line": 1, "column": 2, "unexpected": "\" \"", "expected": "\"b\"", "hint": "the grammar does not allow a space here. If spaces have no meaning, ignore them with `%import WS` and `%ignore WS`."}}
+    ]
+  },
+  {
+    "name": "a grammar with a syntax error",
+    "grammar": "start: (",
+    "grammar_error": "Syntax error at line 1, column 9"
+  },
+  {
+    "name": "a rule that is not defined",
+    "grammar": "start: x",
+    "grammar_error": "'x'"
+  },
+  {
+    "name": "a terminal that is not defined",
+    "grammar": "start: X",
+    "grammar_error": "X"
+  },
+  {
+    "name": "a rule that never ends",
+    "grammar": "start: start \"a\"",
+    "grammar_error": "'start' can never match"
+  },
+  {
+    "name": "an invalid regex",
+    "grammar": "start: /(/",
+    "grammar_error": "Invalid pattern"
+  },
+  {
+    "name": "an unknown built-in terminal",
+    "grammar": [
+      "start: NOPE",
+      "%import NOPE"
+    ],
+    "grammar_error": "'NOPE' is not a built-in terminal"
+  },
+  {
+    "name": "a start rule that is not defined",
+    "grammar": "start: \"a\"",
+    "start": "nope",
+    "grammar_error": "nope"
+  },
+  {
+    "name": "a precedence without a use",
+    "grammar": [
+      "start: \"a\"",
+      "%left \"+\""
+    ],
+    "grammar_error": "+"
+  }
+]

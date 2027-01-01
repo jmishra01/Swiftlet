@@ -11,7 +11,8 @@ use crate::parser::lr_grammar::{
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use rustc_hash::FxHashMap;
 use std::cmp::Reverse;
-use std::sync::Arc;
+use std::collections::VecDeque;
+use std::sync::{Arc, OnceLock};
 
 /// Marks a missing GOTO entry.
 const NO_STATE: u32 = u32::MAX;
@@ -163,13 +164,21 @@ impl Expected {
     }
 }
 
+/// An entry of the action table that neither precedence nor priority decides.
+pub(crate) struct Conflict {
+    /// What is left after `%left` and `%right`.
+    pub(crate) actions: Vec<ParseAction>,
+    /// The description and the hint for the error, once it was needed.
+    pub(crate) text: OnceLock<(String, String)>,
+}
+
 pub(crate) struct LrTable {
     /// Terminals by number.
     terminals: Vec<Arc<Symbol>>,
     /// One row for each state, with a cell for each terminal.
     actions: Vec<Cell>,
     /// The actions behind each `Cell::Conflict`, by state and terminal.
-    conflicts: FxHashMap<(usize, usize), Vec<ParseAction>>,
+    conflicts: FxHashMap<(usize, usize), Conflict>,
     /// One row for each state, with the next state for each non-terminal.
     gotos: Vec<u32>,
     /// Number of non-terminals that rules define.
@@ -254,16 +263,14 @@ impl LrTable {
                 add_terminals(&mut known, terminals);
             }
             for id in numbers_in(&clashing) {
-                let mut choices = state.actions(id);
-                apply_precedence(
-                    frontend.get_parser(),
-                    rules,
-                    &grammar.terminals[id],
-                    &mut choices,
-                );
+                let choices = state.choices(frontend, grammar, id);
                 row[id] = decide(rules, &choices, use_priorities);
                 if row[id] == Cell::Conflict {
-                    conflicts.insert((index, id), choices);
+                    let conflict = Conflict {
+                        actions: choices,
+                        text: OnceLock::new(),
+                    };
+                    conflicts.insert((index, id), conflict);
                 }
             }
 
@@ -422,20 +429,66 @@ impl LrTable {
         &self.terminals[terminal]
     }
 
-    /// Returns the actions behind a `Cell::Conflict`.
-    pub(crate) fn conflict(&self, state: usize, terminal: usize) -> &[ParseAction] {
+    /// Returns everything that is behind a `Cell::Conflict`, by state and terminal.
+    pub(crate) fn conflicts(&self) -> &FxHashMap<(usize, usize), Conflict> {
+        &self.conflicts
+    }
+
+    /// Returns what is behind a `Cell::Conflict`.
+    pub(crate) fn conflict(&self, state: usize, terminal: usize) -> &Conflict {
         &self.conflicts[&(state, terminal)]
     }
 
-    /// Returns the terminal and the actions of the conflict to report for the grammar.
-    pub(crate) fn first_conflict(&self) -> Option<(&Arc<Symbol>, &[ParseAction])> {
-        self.conflicts
-            .iter()
-            .map(|((state, terminal), actions)| {
-                (*state, self.symbol(*terminal), actions.as_slice())
-            })
-            .min_by_key(|(state, terminal, _)| (*state, terminal.as_str()))
-            .map(|(_, terminal, actions)| (terminal, actions))
+    /// Returns the state and the terminal of the conflict to report for the grammar.
+    pub(crate) fn first_conflict(&self) -> Option<(usize, usize)> {
+        let conflicts = self.conflicts.keys().copied();
+        conflicts.min_by_key(|(state, terminal)| (*state, self.symbol(*terminal).as_str()))
+    }
+
+    /// Returns the fewest symbols that lead from the start to `state`.
+    pub(crate) fn path_to(&self, state: usize, rules: &[Arc<Rule>]) -> Vec<Arc<Symbol>> {
+        let mut names: Vec<Option<&Arc<Symbol>>> = vec![None; self.non_terminals];
+        for (rule, origin) in rules.iter().zip(&self.origins) {
+            names[*origin] = Some(&rule.origin);
+        }
+        let width = self.terminals.len();
+        // The state before each state that was reached, and the symbol between them.
+        let mut reached: FxHashMap<usize, (usize, &Arc<Symbol>)> = FxHashMap::default();
+        let mut pending = VecDeque::from([0]);
+        while let Some(from) = pending.pop_front() {
+            if from == state {
+                break;
+            }
+            let row = &self.actions[from * width..][..width];
+            let shifts = row.iter().enumerate().filter_map(|(id, cell)| {
+                let target = match cell {
+                    Cell::Shift(target) => *target as usize,
+                    Cell::Conflict => {
+                        let mut actions = self.conflict(from, id).actions.iter();
+                        actions.find_map(|action| match action {
+                            ParseAction::Shift(target) => Some(*target),
+                            _ => None,
+                        })?
+                    }
+                    _ => return None,
+                };
+                Some((target, &self.terminals[id]))
+            });
+            let gotos = &self.gotos[from * self.non_terminals..][..self.non_terminals];
+            let gotos = gotos.iter().zip(&names);
+            let gotos = gotos.filter(|(target, _)| **target != NO_STATE);
+            let gotos = gotos.filter_map(|(target, name)| Some((*target as usize, (*name)?)));
+            for (target, symbol) in shifts.chain(gotos) {
+                if target != 0 && !reached.contains_key(&target) {
+                    reached.insert(target, (from, symbol));
+                    pending.push_back(target);
+                }
+            }
+        }
+        let steps = std::iter::successors(reached.get(&state), |(from, _)| reached.get(from));
+        let mut path: Vec<Arc<Symbol>> = steps.map(|(_, symbol)| (*symbol).clone()).collect();
+        path.reverse();
+        path
     }
 }
 
@@ -467,6 +520,19 @@ impl LrState {
             .into_iter()
             .chain(finished.map(|(action, _)| *action))
             .collect()
+    }
+
+    /// Like `actions`, but leaves out those that `%left` and `%right` rule out.
+    pub(crate) fn choices(
+        &self,
+        frontend: &GrammarRuntime,
+        grammar: &LrGrammar,
+        terminal: usize,
+    ) -> Vec<ParseAction> {
+        let mut choices = self.actions(terminal);
+        let symbol = &grammar.terminals[terminal];
+        apply_precedence(frontend.get_parser(), &grammar.rules, symbol, &mut choices);
+        choices
     }
 }
 
@@ -541,7 +607,7 @@ impl LrTable {
             match cell {
                 Cell::Error => {}
                 Cell::Conflict => {
-                    let actions = self.conflict(state, terminal);
+                    let actions = &self.conflict(state, terminal).actions;
                     println!("\t{state} | {name:pad_to$}-> {actions:?}");
                 }
                 _ => println!("\t{state} | {name:pad_to$}-> {cell:?}"),

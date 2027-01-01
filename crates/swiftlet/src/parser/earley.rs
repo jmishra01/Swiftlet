@@ -1,6 +1,6 @@
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged, run_on_tree};
 use crate::ast::{Ast, drop_all, without_alias_suffix};
-use crate::error::{LexerError, ParseError, SwiftletError};
+use crate::error::{Details, LexerError, ParseError, SwiftletError};
 use crate::grammar::{Rule, RuleMeta};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
 use crate::parser::ParserBackend;
@@ -1426,16 +1426,20 @@ impl EarleyParser {
                 expected.push(id);
             }
         }
+        let expected: Vec<_> = expected
+            .into_iter()
+            .filter_map(|id| self.rules.terminal(id).1.as_ref())
+            .collect();
         let (line, column) = tokenizer.get_line_column();
         LexerError::Tokenization {
             location: tokenizer.get_start(),
             line,
             column,
-            expected: expected
-                .into_iter()
-                .filter_map(|id| self.rules.terminal(id).1.as_ref())
-                .map(|def| def.value.clone())
-                .collect(),
+            expected: expected.iter().map(|def| def.value.clone()).collect(),
+            details: Box::new(Details {
+                expected_names: expected.iter().map(|def| def.display_name()).collect(),
+                is_at_end: tokenizer.at_end(),
+            }),
             text: tokenizer.get_text().to_string(),
             caret: tokenizer.caret(),
         }

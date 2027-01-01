@@ -1,0 +1,99 @@
+[
+  {
+    "name": "operators with %left and %right",
+    "grammar": [
+      "start: e",
+      "?e: e \"+\" e -> add | e \"-\" e -> sub | e \"*\" e -> mul | e \"^\" e -> pow | INT",
+      "%left \"+\" \"-\"",
+      "%left \"*\"",
+      "%right \"^\"",
+      "%import INT"
+    ],
+    "texts": [
+      {"text": "1+2*3", "tree": ["start", ["add", {"INT": "1"}, {"+": "+"}, ["mul", {"INT": "2"}, {"*": "*"}, {"INT": "3"}]]]},
+      {"text": "1*2+3", "tree": ["start", ["add", ["mul", {"INT": "1"}, {"*": "*"}, {"INT": "2"}], {"+": "+"}, {"INT": "3"}]]},
+      {"text": "8-3-2", "tree": ["start", ["sub", ["sub", {"INT": "8"}, {"-": "-"}, {"INT": "3"}], {"-": "-"}, {"INT": "2"}]]},
+      {"text": "8-3+2", "tree": ["start", ["add", ["sub", {"INT": "8"}, {"-": "-"}, {"INT": "3"}], {"+": "+"}, {"INT": "2"}]]},
+      {"text": "2^3^2", "tree": ["start", ["pow", {"INT": "2"}, {"^": "^"}, ["pow", {"INT": "3"}, {"^": "^"}, {"INT": "2"}]]]}
+    ]
+  },
+  {
+    "name": "a sign binds tighter than a subtraction",
+    "grammar": [
+      "start: e",
+      "?e: e \"-\" e -> sub | e \"*\" e -> mul | u",
+      "?u: \"-\" u -> neg | INT",
+      "%left \"-\"",
+      "%left \"*\"",
+      "%import INT"
+    ],
+    "texts": [
+      {"text": "-1-2*-3", "tree": ["start", ["sub", ["neg", {"-": "-"}, {"INT": "1"}], {"-": "-"}, ["mul", {"INT": "2"}, {"*": "*"}, ["neg", {"-": "-"}, {"INT": "3"}]]]]}
+    ]
+  },
+  {
+    "name": "an else belongs to the closest then",
+    "grammar": [
+      "start: s",
+      "?s: \"if\" N \"then\" s -> if | \"if\" N \"then\" s \"else\" s -> if_else | N",
+      "N: /[a-z]/",
+      "%right \"then\" \"else\"",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "texts": [
+      {"text": "if a then if b then x else y", "tree": ["start", ["if", {"IF": "if"}, {"N": "a"}, {"THEN": "then"}, ["if_else", {"IF": "if"}, {"N": "b"}, {"THEN": "then"}, {"N": "x"}, {"ELSE": "else"}, {"N": "y"}]]]}
+    ]
+  },
+  {
+    "name": "a conflict is reported for CLR and LALR",
+    "grammar": [
+      "start: e",
+      "e: e \"+\" e | INT",
+      "%import INT"
+    ],
+    "conflicts": ["clr", "lalr"],
+    "texts": [
+      {"text": "1+2", "tree": ["start", ["e", ["e", {"INT": "1"}], {"+": "+"}, ["e", {"INT": "2"}]]]}
+    ]
+  },
+  {
+    "name": "LALR has conflicts that CLR does not have",
+    "grammar": [
+      "start: \"(\" name \")\" | \"[\" name \"]\" | \"(\" number \"]\" | \"[\" number \")\"",
+      "name: \"x\"",
+      "number: \"x\""
+    ],
+    "conflicts": ["lalr"],
+    "texts": [
+      {"text": "(x]", "tree": ["start", {"(": "("}, ["number", {"X": "x"}], {"]": "]"}]},
+      {"text": "(x)", "tree": ["start", {"(": "("}, ["name", {"X": "x"}], {")": ")"}]}
+    ]
+  },
+  {
+    "name": "rule priorities choose between rules",
+    "grammar": [
+      "start: x | y",
+      "x: \"a\"",
+      "y.5: \"a\""
+    ],
+    "texts": [
+      {"text": "a", "tree": ["start", ["y", {"A": "a"}]]}
+    ]
+  },
+  {
+    "name": "all trees of an ambiguous text",
+    "grammar": [
+      "start: e",
+      "e: e \"-\" e | INT",
+      "%import INT"
+    ],
+    "ambiguity": "explicit",
+    "algorithms": ["earley"],
+    "texts": [
+      {"text": "1", "tree": ["start", ["e", {"INT": "1"}]]},
+      {"text": "1-2", "tree": ["start", ["e", ["e", {"INT": "1"}], {"-": "-"}, ["e", {"INT": "2"}]]]},
+      {"text": "1-2-3", "tree": ["_ambiguity", ["start", ["e", ["e", ["e", {"INT": "1"}], {"-": "-"}, ["e", {"INT": "2"}]], {"-": "-"}, ["e", {"INT": "3"}]]], ["start", ["e", ["e", {"INT": "1"}], {"-": "-"}, ["e", ["e", {"INT": "2"}], {"-": "-"}, ["e", {"INT": "3"}]]]]]}
+    ]
+  }
+]

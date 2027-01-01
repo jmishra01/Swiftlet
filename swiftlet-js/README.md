@@ -83,7 +83,7 @@ try {
   parser.parse('10 - x');
 } catch (error) {
   if (error instanceof SwiftletError && error.kind === 'syntax') {
-    console.log(error.message); // Unexpected 'x' at line 1, column 6. Expected \d+
+    console.log(error.message); // Unexpected "x" at line 1, column 6. Expected INT
     console.log(error.offset, error.line, error.column, error.expected);
   }
 }

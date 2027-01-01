@@ -61,7 +61,7 @@ test('syntax errors say where and what', async () => {
 	assert.throws(() => parser.parse('1 +\n x'), {
 		name: 'SwiftletError',
 		kind: 'syntax',
-		message: "Unexpected 'x' at line 2, column 2. Expected \\d+",
+		message: 'Unexpected "x" at line 2, column 2. Expected INT',
 		offset: 5,
 		line: 2,
 		column: 2,

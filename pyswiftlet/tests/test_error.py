@@ -35,7 +35,7 @@ class ErrorTests(unittest.TestCase):
         %import (WS, INT)
         %ignore WS
         """
-        with self.assertWarnsRegex(UserWarning, "conflict"):
+        with self.assertWarnsRegex(UserWarning, '(?s)CLR conflict: after .*Hint: add `%left "[+]"`'):
             parser = Swiftlet(grammar, algorithm="clr")
 
         self.assertIsNotNone(parser.parse("1 + 2"))
@@ -65,6 +65,14 @@ class ErrorTests(unittest.TestCase):
 
         with self.assertRaisesRegex(ValueError, "Failed to parse at position"):
             parser.parse("42 +")
+
+    def test_parse_errors_name_terminals_and_suggest_a_fix(self) -> None:
+        for algorithm in ("earley", "clr", "lalr"):
+            parser = Swiftlet('start: "let" NAME\nNAME: /[a-z]+/\n%import WS\n%ignore WS', algorithm=algorithm)
+            with self.assertRaisesRegex(ValueError, 'unexpected "1". Expected NAME.'):
+                parser.parse("let 1")
+            with self.assertRaisesRegex(ValueError, 'Hint: did you mean "let"[?]'):
+                parser.parse("lte x")
 
     def test_from_file_returns_error_for_missing_grammar_file(self) -> None:
         missing_path = Path(tempfile.gettempdir()) / "swiftlet_missing_grammar_file.lark"

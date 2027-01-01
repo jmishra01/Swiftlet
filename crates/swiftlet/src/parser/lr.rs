@@ -3,18 +3,19 @@
 
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
 use crate::compiled::{Found, Lexer};
-use crate::error::{ParseError, SwiftletError};
+use crate::error::{Details, ParseError, SwiftletError};
 use crate::lexer::{TokenProbe, count_newlines};
 use crate::parser::labels::Labels;
 use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
 use crate::parser::lr_table::{Cell, Expected, LrTable};
 use crate::{
     ParserConfig,
-    ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name},
-    grammar::{Rule, RuleMeta},
-    lexer::{Pattern, Symbol, TerminalDef, Token, Tokenizer},
+    ast::{ALIAS_SEPARATOR, Ast, NodeName, drop_all, is_hidden_name, without_alias_suffix},
+    grammar::{Algorithm, Rule, RuleMeta},
+    lexer::{Symbol, TerminalDef, Token, Tokenizer},
     non_terms,
     parser::ParserBackend,
+    parser::lalr_conflicts::SplitConflicts,
     parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
@@ -23,7 +24,7 @@ use crate::{
 use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::iter::Iterator;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thread_local::ThreadLocal;
 
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
@@ -297,6 +298,9 @@ pub(crate) struct LrParser {
     is_generated: bool,
     lexer: Option<Lexer>,
     labels: ThreadLocal<Labels>,
+    /// What CLR does where these LALR tables have conflicts, once a hint needed it. It is `None`
+    /// inside if that would take too long.
+    split_conflicts: OnceLock<Option<SplitConflicts>>,
 }
 
 /// What reducing by a rule does, without having to look at the rule itself.
@@ -409,6 +413,7 @@ impl LrParser {
             is_generated: false,
             lexer: None,
             labels: ThreadLocal::new(),
+            split_conflicts: OnceLock::new(),
         }
     }
 
@@ -492,26 +497,255 @@ impl LrParser {
         self.table.first_conflict().is_none()
     }
 
+    /// Returns the error for the conflict in `state` when `terminal` comes next.
+    fn conflict(&self, state: usize, terminal: usize) -> SwiftletError {
+        let conflict = self.table.conflict(state, terminal);
+        // Earley runs into the same conflicts again and again without showing them.
+        let (description, hint) = conflict.text.get_or_init(|| {
+            let symbol = self.table.symbol(terminal);
+            (
+                self.describe_conflict(state, symbol, &conflict.actions),
+                self.conflict_hint(state, terminal, &conflict.actions),
+            )
+        });
+        ParseError::Conflict {
+            description: description.clone(),
+            hint: hint.clone(),
+        }
+        .into()
+    }
+
     /// Describes the conflict between `actions` when `terminal` comes next.
-    fn conflict(&self, terminal: &Arc<Symbol>, actions: &[ParseAction]) -> SwiftletError {
+    fn describe_conflict(
+        &self,
+        state: usize,
+        terminal: &Arc<Symbol>,
+        actions: &[ParseAction],
+    ) -> String {
+        /// Only the last symbols matter.
+        const MAX_SYMBOLS: usize = 10;
+
         let mut choices: Vec<String> = actions
             .iter()
             .map(|action| match action {
-                ParseAction::Reduce(rule) => format!("reduce by {}", self.rule_text(*rule)),
-                ParseAction::Shift(_) => "shift".to_string(),
-                ParseAction::Accepted => "accept".to_string(),
+                ParseAction::Reduce(rule) => format!("finish {} (reduce)", self.rule_text(*rule)),
+                ParseAction::Shift(_) => "read on (shift)".to_string(),
+                ParseAction::Accepted => "accept the text".to_string(),
             })
             .collect();
         choices.sort();
-        let place = if *terminal == get_last_symbol() {
+        let path = self.table.path_to(state, &self.rules);
+        let before = match path.len() {
+            0 => "at the start".to_string(),
+            length => {
+                let skipped = length.saturating_sub(MAX_SYMBOLS);
+                let dots = if skipped > 0 { "… " } else { "" };
+                format!("after `{dots}{}`", self.expansion_text(&path[skipped..]))
+            }
+        };
+        let next = if *terminal == get_last_symbol() {
             "at the end of the text".to_string()
         } else {
             format!("before {}", self.symbol_text(terminal))
         };
-        ParseError::Conflict {
-            description: format!("{} {place}", choices.join(" or ")),
+        format!(
+            "{before} and {next}, the parser can {}",
+            choices.join(" or ")
+        )
+    }
+
+    /// Suggests how to settle the conflict between `actions` when `terminal` comes next.
+    fn conflict_hint(&self, state: usize, terminal: usize, actions: &[ParseAction]) -> String {
+        const EARLEY: &str = "Earley accepts this grammar as it is.";
+
+        let conflict = (state, terminal);
+        let terminal = self.table.symbol(terminal);
+        let reduced: Vec<&Arc<Rule>> = actions
+            .iter()
+            .filter_map(|action| match action {
+                ParseAction::Reduce(rule) => Some(&self.rules[*rule]),
+                _ => None,
+            })
+            .collect();
+        let can_shift = actions
+            .iter()
+            .any(|action| matches!(action, ParseAction::Shift(_)));
+        let next = self.symbol_text(terminal);
+        if let [rule] = reduced.as_slice()
+            && can_shift
+            && let operators = self.operators(rule)
+            && let Some(operator) = operators.first()
+        {
+            let operator = self.symbol_text(operator);
+            // A keyword such as `"then"`, but not the name before the nested rule.
+            if operator.starts_with('"') && self.is_longer_rule(rule, terminal) {
+                return format!(
+                    "add `%right {operator} {next}` to the grammar to read on, so that {next} \
+belongs to the closest {operator}. {EARLEY}"
+                );
+            }
+            if self.is_operator(rule, terminal) {
+                return if operators.contains(&terminal) {
+                    let all: Vec<String> = operators
+                        .iter()
+                        .map(|symbol| self.symbol_text(symbol))
+                        .collect();
+                    let all = all.join(" ");
+                    format!(
+                        "add `%left {all}` to the grammar to group from the left, or \
+`%right {all}` to group from the right. {EARLEY}"
+                    )
+                } else {
+                    format!(
+                        "give {operator} and {next} a precedence with `%left` or `%right` in the \
+grammar. Later lines bind tighter. {EARLEY}"
+                    )
+                };
+            }
         }
-        .into()
+        let is_lalr = matches!(self.parser_conf.algorithm, Algorithm::LALR);
+        // A priority belongs to a rule with a name, not to one of its alternatives.
+        let mut names: Vec<String> = reduced
+            .iter()
+            .filter(|rule| !rule.rule_option.is_helper() && !rule.rule_option.is_alias())
+            .map(|rule| self.symbol_text(&rule.origin))
+            .collect();
+        names.sort();
+        names.dedup();
+        if !can_shift && names.len() == actions.len() {
+            let hint = if is_lalr {
+                self.lalr_priority_hint(conflict, &names)
+            } else {
+                format!(
+                    "give the rule to prefer a priority, such as `{}.2: …`.",
+                    names[0]
+                )
+            };
+            return format!("{hint} {EARLEY}");
+        }
+        let clr = if !can_shift && is_lalr {
+            "try CLR, which accepts a few more grammars than LALR. Or "
+        } else {
+            ""
+        };
+        format!("{clr}change the rules so that the next token decides. {EARLEY}")
+    }
+
+    /// Suggests how to settle a conflict of LALR between the rules in `names`, which could all
+    /// get a priority.
+    ///
+    /// LALR can have the conflict only because it merges states. A priority then makes it reject
+    /// valid texts.
+    fn lalr_priority_hint(&self, (state, terminal): (usize, usize), names: &[String]) -> String {
+        let split = self.split_conflicts.get_or_init(|| {
+            let start = non_terms!(self.parser_conf.start);
+            SplitConflicts::new(&self.parser_frontend, start, &self.table)
+        });
+        let any = &names[0];
+        let Some(split) = split else {
+            return format!(
+                "try CLR, which accepts a few more grammars than LALR. If CLR has this conflict \
+too, give the rule to prefer a priority there, such as `{any}.2: …`."
+            );
+        };
+        if !split.is_in_clr(state, terminal) {
+            return "try CLR, which does not have this conflict.".to_string();
+        }
+        let safe: Vec<&String> = names
+            .iter()
+            .filter(|name| {
+                split.can_prefer(&self.table, |rule| {
+                    self.rules[rule].origin.as_str() == name.as_str()
+                })
+            })
+            .collect();
+        match safe.as_slice() {
+            [] => format!(
+                "use CLR and give the rule to prefer a priority, such as `{any}.2: …`. With LALR, \
+a priority would reject valid texts."
+            ),
+            [name, ..] if safe.len() == names.len() => {
+                format!("give the rule to prefer a priority, such as `{name}.2: …`.")
+            }
+            [name, ..] => format!(
+                "give `{name}` a priority, as in `{name}.2: …`. With LALR, preferring another rule \
+here would reject valid texts."
+            ),
+        }
+    }
+
+    /// Returns whether `rule` ends with an operand that the operator `next` can also follow, as in
+    /// `e: e "+" e`.
+    fn is_operator(&self, rule: &Rule, next: &Arc<Symbol>) -> bool {
+        let Some(operand) = rule.expansion.last() else {
+            return false;
+        };
+        self.stands_for(operand, &rule.origin)
+            && self.rules.iter().any(|other| {
+                other.expansion.first() == Some(operand)
+                    && self.has_choice(other.expansion.get(1), next)
+                    && self.stands_for(operand, &other.origin)
+            })
+    }
+
+    /// Returns whether another rule starts like all of `rule` and goes on with `next`, as in
+    /// `"if" e "then" s` and `"if" e "then" s "else" s`.
+    fn is_longer_rule(&self, rule: &Rule, next: &Arc<Symbol>) -> bool {
+        let length = rule.expansion.len();
+        let ends_open = rule.expansion.last();
+        ends_open.is_some_and(|last| self.stands_for(last, &rule.origin))
+            && self.rules.iter().any(|other| {
+                other.expansion.starts_with(&rule.expansion)
+                    && self.has_choice(other.expansion.get(length), next)
+            })
+    }
+
+    /// Returns whether `symbol` can be just a `part`, through rules with a single symbol.
+    fn stands_for(&self, symbol: &Arc<Symbol>, part: &Arc<Symbol>) -> bool {
+        let mut users = vec![part];
+        let mut index = 0;
+        while let Some(part) = users.get(index).copied() {
+            if part == symbol {
+                return true;
+            }
+            for rule in &self.rules {
+                if rule.expansion.as_slice() == std::slice::from_ref(part)
+                    && !users.contains(&&rule.origin)
+                {
+                    users.push(&rule.origin);
+                }
+            }
+            index += 1;
+        }
+        false
+    }
+
+    fn has_choice(&self, symbol: Option<&Arc<Symbol>>, terminal: &Arc<Symbol>) -> bool {
+        symbol.is_some_and(|symbol| self.choices_of(symbol).contains(&terminal))
+    }
+
+    /// Returns the terminals that the precedence of `rule` can come from.
+    fn operators<'a>(&'a self, rule: &'a Rule) -> Vec<&'a Arc<Symbol>> {
+        let mut operators = rule.expansion.iter().rev();
+        operators
+            .find_map(|symbol| Some(self.choices_of(symbol)).filter(|found| !found.is_empty()))
+            .unwrap_or_default()
+    }
+
+    /// Returns a terminal, or the terminals of a group such as `("+" | "-")`.
+    fn choices_of<'a>(&'a self, symbol: &'a Arc<Symbol>) -> Vec<&'a Arc<Symbol>> {
+        if symbol.is_terminal() {
+            return vec![symbol];
+        }
+        if !self.is_helper(symbol) {
+            return Vec::new();
+        }
+        self.rules
+            .iter()
+            .filter(|rule| rule.origin == *symbol && rule.expansion.len() == 1)
+            .map(|rule| &rule.expansion[0])
+            .filter(|symbol| symbol.is_terminal())
+            .collect()
     }
 
     /// Writes a rule the way the grammar does. A generated rule is named by where it is used.
@@ -554,24 +788,13 @@ impl LrParser {
 
         if symbol.is_terminal() {
             let terminal = self.parser_frontend.get_lexer().get_terminal_def(symbol);
-            return match terminal.map(Arc::as_ref) {
-                Some(TerminalDef {
-                    pattern: Pattern::PatternStr(text),
-                    ..
-                }) => format!("{text:?}"),
-                Some(terminal) if symbol.as_str().starts_with("__PATTERN__") => {
-                    format!("/{}/", terminal.value)
-                }
-                _ => symbol.as_str().to_string(),
-            };
+            return terminal.map_or_else(
+                || symbol.as_str().to_string(),
+                |terminal| terminal.display_name(),
+            );
         }
         if !self.is_helper(symbol) {
-            let name = symbol.as_str();
-            return name
-                .split(ALIAS_SEPARATOR)
-                .next()
-                .unwrap_or(name)
-                .to_string();
+            return without_alias_suffix(symbol.as_str()).to_string();
         }
         let choices: Vec<&Arc<Rule>> = self
             .rules
@@ -833,7 +1056,7 @@ impl ParserBackend for LrParser {
     /// Reports the first conflict that precedence and rule priorities do not settle.
     fn check(&self) -> Result<(), SwiftletError> {
         match self.table.first_conflict() {
-            Some((terminal, actions)) => Err(self.conflict(terminal, actions)),
+            Some((state, terminal)) => Err(self.conflict(state, terminal)),
             None => Ok(()),
         }
     }
@@ -1303,19 +1526,15 @@ impl LrParser {
                     }
                 }
                 Cell::Conflict => {
-                    let actions = self.table.conflict(state, lookahead.terminal);
-                    let error = self.conflict(self.table.symbol(lookahead.terminal), actions);
-                    return Err(error.into());
+                    return Err(self.conflict(state, lookahead.terminal).into());
                 }
                 Cell::Error => {
                     let (line, column) = tokenizer.get_line_column();
                     let location = tokenizer.get_start();
-                    let expected = self
-                        .table
-                        .expected(state)
-                        .iter()
-                        .map(|(_, def)| def.value.clone())
-                        .collect();
+                    let expected = self.table.expected(state).iter();
+                    let (expected, expected_names) = expected
+                        .map(|(_, def)| (def.value.clone(), def.display_name()))
+                        .unzip();
                     let text = tokenizer.get_text().to_string();
                     let caret = tokenizer.caret();
                     B::discard(nodes);
@@ -1324,6 +1543,10 @@ impl LrParser {
                         line,
                         column,
                         expected,
+                        details: Box::new(Details {
+                            expected_names,
+                            is_at_end: tokenizer.at_end(),
+                        }),
                         text,
                         caret,
                     })
@@ -1347,9 +1570,34 @@ impl LrParser {
             line,
             column,
             expected: vec![],
+            details: Box::new(Details {
+                expected_names: vec![],
+                is_at_end: tokenizer.at_end(),
+            }),
             text,
             caret,
         })
         .into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::load_grammar::load_grammar;
+    use crate::parser::lalr::LalrParser;
+
+    /// The hint has to be right for both kinds of conflict if nobody knows which one it is.
+    #[test]
+    fn hints_for_very_large_grammars_start_with_clr() {
+        let frontend = load_grammar("start: x | y\nx: \"a\"\ny: \"a\"\n").unwrap();
+        let config = Arc::new(ParserConfig::default().algorithm(Algorithm::LALR));
+        let lalr = LalrParser::table_parser(frontend, config, true);
+        assert!(lalr.split_conflicts.set(None).is_ok());
+        let hint = lalr.check().unwrap_err().hint().unwrap();
+        assert!(
+            hint.starts_with("try CLR, which accepts a few more grammars than LALR. If CLR has"),
+            "{hint}"
+        );
     }
 }

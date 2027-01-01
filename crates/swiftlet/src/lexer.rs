@@ -407,6 +407,15 @@ impl TerminalDef {
         (!self.is_in_rule, !self.is_literal, self.order)
     }
 
+    /// Writes the terminal the way the grammar does, instead of by a generated name.
+    pub(crate) fn display_name(&self) -> String {
+        match &self.pattern {
+            Pattern::PatternStr(text) => format!("{text:?}"),
+            _ if self.name.as_str().starts_with("__PATTERN__") => format!("/{}/", self.value),
+            _ => self.name.as_str().to_string(),
+        }
+    }
+
     /// Creates a literal-string terminal definition.
     pub(crate) fn with_string(name: &str, value: &str, priority: isize) -> Self {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
