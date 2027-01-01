@@ -140,7 +140,10 @@ fn run(
         .parser(config)
         .parse(text)
         .map_err(|error| failure(error, &offsets))?;
-    flatten(&ast, &offsets).ok_or_else(|| Failure {
+    let rows = flatten(&ast, &offsets);
+    // Otherwise a deep tree overflows the stack, and the page has to be reloaded.
+    ast.drop_deep();
+    rows.ok_or_else(|| Failure {
         source: Source::Engine,
         ..grammar_failure(format!(
             "The tree has more than {MAX_ROWS} nodes, too many to show"
@@ -265,6 +268,21 @@ mod tests {
         %import (WS, INT)
         %ignore WS
         "#;
+
+    #[test]
+    fn deep_trees_do_not_overflow_the_stack() {
+        for depth in [30_000, 60_000] {
+            let text = format!("{}x{}", "(".repeat(depth), ")".repeat(depth));
+            let parse = move || {
+                let grammar = r#"start: "(" start ")" | "x""#;
+                run(grammar, &text, "start", Algorithm::LALR, false, true).is_ok()
+            };
+            // Web pages have a small stack as well.
+            let thread = std::thread::Builder::new().stack_size(512 * 1024);
+            let has_all_rows = thread.spawn(parse).unwrap().join().unwrap();
+            assert_eq!(has_all_rows, 3 * depth < MAX_ROWS);
+        }
+    }
 
     #[test]
     fn rows_are_in_reading_order() {
