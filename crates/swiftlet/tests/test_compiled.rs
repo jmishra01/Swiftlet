@@ -27,7 +27,7 @@ const PRECEDENCE: &str = r#"
 const TERMINALS: &str = r#"
     start: (KEYWORD | NAME | _HIDDEN | "end"i | /x(?!y)/ | "é".."ü" | ESCAPED)+
     KEYWORD.2: "if" | "else"
-    NAME: /[a-z]*z/i
+    NAME: /(?!(fiz|buz)z\b)[a-z]*z/i
     _HIDDEN: /\d\w?/
     ESCAPED: /'(\\.|[^'])*'/s
     %ignore " "
