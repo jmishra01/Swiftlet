@@ -1,19 +1,22 @@
 //! Parsers that were built when the program was compiled. This is for the code that `grammar!`
 //! from `swiftlet-macros` generates, and may change in any version.
 //!
-//! [`encode`] writes everything that a CLR or LALR parser needs into bytes: the rules, the terminals
-//! and the tables. [`decode`] reads them back, which is much faster than loading the grammar.
+//! [`encode`] writes everything that a parser needs into bytes: the rules, the terminals and the
+//! tables. Earley also uses tables if the grammar has no conflicts. [`decode`] reads them back, which
+//! is much faster than loading the grammar.
 //!
 //! [`describe`] returns what `grammar!` needs to know to write a [`Lexer`] for the same parser.
 
 use crate::engine::ParserEngine;
-use crate::grammar::{Algorithm, Rule};
+use crate::grammar::{Algorithm, Precedence, Rule};
 use crate::lexer::{LexerConf, Symbol, TerminalDef};
+use crate::parser::earley::Prepared;
 use crate::parser::lr::LrParser;
 use crate::parser::lr_table::LrTable;
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
 use crate::{Parser, ParserConfig, Swiftlet};
 use indexmap::IndexSet;
+use std::collections::HashMap;
 use std::sync::Arc;
 
 /// Data from another version is not read, because its format or meaning may differ.
@@ -267,13 +270,57 @@ pub fn describe(parser: &Parser) -> Option<Description<'_>> {
     })
 }
 
-/// Returns the data of a CLR or LALR parser without conflicts, and `None` for others.
+/// The number that stands for an algorithm in the data.
+fn algorithm_number(algorithm: &Algorithm) -> usize {
+    match algorithm {
+        Algorithm::LALR => 0,
+        Algorithm::CLR => 1,
+        Algorithm::Earley => 2,
+    }
+}
+
+/// Writes the precedence of terminals and rules. Only Earley needs it once the tables exist.
+fn write_precedence(
+    grammar: &GrammarRules,
+    rules: &[Arc<Rule>],
+    body: &mut Writer,
+    symbols: &mut Symbols,
+) {
+    let mut precedence: Vec<_> = grammar.get_precedence().iter().collect();
+    precedence.sort_by_key(|(symbol, _)| symbol.as_str());
+    body.list(precedence.into_iter(), |body, (symbol, precedence)| {
+        symbols.write(body, symbol);
+        precedence.write(body);
+    });
+    body.list(rules.iter(), |body, rule| {
+        body.option(rule.precedence, |body, precedence| precedence.write(body));
+    });
+}
+
+/// Writes for each rule where it is listed first. Earley compares rules by their address, so a
+/// rule that is listed twice must be the same one again after reading.
+fn write_repeated(rules: &[Arc<Rule>], body: &mut Writer) {
+    let mut first = HashMap::new();
+    body.list(rules.iter().enumerate(), |body, (index, rule)| {
+        body.index(*first.entry(Arc::as_ptr(rule)).or_insert(index));
+    });
+}
+
+/// Returns the data of a parser, or `None` if it has a conflict or no start rule.
 ///
 /// The same grammar always gives the same bytes.
 pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
     let engine = &parser.parser_engine;
-    let tables = engine.tables()?;
     let grammar = engine.frontend();
+    // `Err` if nothing is known about the tables, and `Ok(None)` if they are of no use.
+    let tables = match engine.earley() {
+        Some(earley) => earley.prepare(),
+        None => Ok(Some(engine.tables()?)),
+    };
+    let rules = match tables {
+        Ok(Some(tables)) => tables.rules(),
+        _ => grammar.get_parser().get_all_expansion(),
+    };
 
     let mut symbols = Symbols::default();
     let mut body = Writer::default();
@@ -286,14 +333,24 @@ pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
     body.list(ignored.into_iter(), |body, symbol| {
         symbols.write(body, symbol)
     });
-    body.list(tables.rules().iter(), |body, rule| {
+    body.list(rules.iter(), |body, rule| {
         rule.write(body, &mut symbols);
     });
-    tables.table().write(&mut body, &mut symbols)?;
+    if engine.earley().is_some() {
+        write_precedence(grammar.get_parser(), rules, &mut body, &mut symbols);
+        write_repeated(rules, &mut body);
+    }
+    body.flag(tables.is_ok());
+    if let Ok(tables) = tables {
+        body.flag(tables.is_some());
+        if let Some(tables) = tables {
+            tables.table().write(&mut body, &mut symbols)?;
+        }
+    }
 
     let mut data = Writer::default();
     data.text(VERSION);
-    data.flag(matches!(engine.config().algorithm, Algorithm::CLR));
+    data.index(algorithm_number(&engine.config().algorithm));
     data.text(&engine.config().start);
     data.list(symbols.0.iter(), |data, symbol| {
         data.flag(symbol.is_terminal());
@@ -307,12 +364,10 @@ pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
 /// of this crate or for another start rule or algorithm. `lexer` must be made for the same data.
 pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option<Parser> {
     let mut reader = Reader(data);
-    let is_clr = match config.algorithm {
-        Algorithm::Earley => return None,
-        Algorithm::CLR => true,
-        Algorithm::LALR => false,
-    };
-    if reader.text()? != VERSION || reader.flag()? != is_clr || reader.text()? != config.start {
+    if reader.text()? != VERSION
+        || reader.index()? != algorithm_number(&config.algorithm)
+        || reader.text()? != config.start
+    {
         return None;
     }
 
@@ -330,23 +385,68 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
         TerminalDef::read(reader, name).map(Arc::new)
     })?;
     let ignored = reader.list(|reader| Some(read_symbol(reader, &symbols)?.get_value()))?;
-    let rules = reader.list(|reader| Rule::read(reader, &symbols).map(Arc::new))?;
+    let mut rules = reader.list(|reader| Rule::read(reader, &symbols))?;
+    let is_earley = matches!(config.algorithm, Algorithm::Earley);
+    let mut precedence = HashMap::new();
+    if is_earley {
+        let terminals = reader.list(|reader| {
+            let symbol = read_symbol(reader, &symbols)?;
+            Some((symbol, Precedence::read(reader)?))
+        })?;
+        precedence.extend(terminals);
+        let of_rules = reader.list(|reader| reader.option(Precedence::read))?;
+        if of_rules.len() != rules.len() {
+            return None;
+        }
+        for (rule, precedence) in rules.iter_mut().zip(of_rules) {
+            rule.precedence = precedence;
+        }
+    }
+    let mut rules: Vec<Arc<Rule>> = rules.into_iter().map(Arc::new).collect();
+    if is_earley {
+        let first = reader.list(Reader::index)?;
+        if first.len() != rules.len() {
+            return None;
+        }
+        for (index, first) in first.into_iter().enumerate() {
+            if first != index {
+                rules[index] = rules.get(first)?.clone();
+            }
+        }
+    }
 
     let lexer_conf = LexerConf::new(terminals);
-    let table = LrTable::read(&mut reader, &symbols, &lexer_conf, &rules)?;
+    let is_known = reader.flag()?;
+    let table = if is_known && reader.flag()? {
+        Some(LrTable::read(&mut reader, &symbols, &lexer_conf, &rules)?)
+    } else {
+        None
+    };
     if !reader.0.is_empty() {
         return None;
     }
-    // The last rule is the one that the tables add to those of the grammar.
-    let (_, grammar_rules) = rules.split_last()?;
-    let grammar = GrammarRules::from_list(grammar_rules.to_vec(), ignored);
+    let grammar_rules = match table {
+        // The last rule is the one that the tables add to those of the grammar.
+        Some(_) => rules.split_last()?.1,
+        None => &rules,
+    };
+    let grammar =
+        GrammarRules::from_list(grammar_rules.to_vec(), ignored).with_precedence(precedence);
     let frontend = Arc::new(GrammarRuntime::new(Arc::new(lexer_conf), Arc::new(grammar)));
     let config = Arc::new(config);
     let tables =
-        LrParser::from_table(frontend.clone(), config.clone(), rules, table).with_generated(lexer);
-    Some(Parser {
-        parser_engine: ParserEngine::from_tables(frontend, config, tables),
-    })
+        table.map(|table| LrParser::from_table(frontend.clone(), config.clone(), rules, table));
+    let parser_engine = if is_earley {
+        let prepared = match tables {
+            Some(tables) => Prepared::Tables(Box::new(tables)),
+            None if is_known => Prepared::Conflicts,
+            None => Prepared::Nothing,
+        };
+        ParserEngine::from_prepared(frontend, config, prepared)
+    } else {
+        ParserEngine::from_tables(frontend, config, tables?.with_generated(lexer))
+    };
+    Some(Parser { parser_engine })
 }
 
 /// Creates the parser that `data` describes, or else the one for the same `grammar`.

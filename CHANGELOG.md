@@ -7,9 +7,13 @@
 - An alternative can be empty: `x: | "a"` and `x: "a" |` are the same as `x: "a"?`. With a name, such as `x: INT | -> missing`, it gets a node of its own. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
 - `!rule` keeps the strings of one rule in the tree if `keep_all_tokens` is false. ([#152](https://github.com/jmishra01/Swiftlet/issues/152))
 
+### Changed
+- Rust: `grammar!` also puts parsers for Earley into the program, so the grammar is no longer loaded when the program runs. In our tests with three small grammars, the first call of `parser()` takes about a fifth of the time or less. If the grammar has no conflicts, Earley uses its LALR tables from the first text on. ([#131](https://github.com/jmishra01/Swiftlet/issues/131))
+
 ### Fixed
 - Python: `get_start()` and `get_end()` of a `Tree` no longer fail if its first or last child has no tokens, such as the node of a rule that matched nothing. They use the first and last token that is there. A tree without any token still raises a `RuntimeError`. ([#145](https://github.com/jmishra01/Swiftlet/issues/145))
 - The hint for a conflict between rules now suggests priorities that settle it, also for three or more rules. If a priority would make CLR or LALR reject valid texts because a later token decides, the hint says so and names such a text. ([#146](https://github.com/jmishra01/Swiftlet/issues/146))
+- LALR reports the word that does not fit, and not the one after it. This went wrong if that word can follow elsewhere in the grammar. Messages of LALR also no longer list words as expected that cannot follow at that place. ([#156](https://github.com/jmishra01/Swiftlet/issues/156))
 
 ### Rust: v0.11.0 & Python: v0.11.0 & npm: v0.11.0 - 2027-01-01
 

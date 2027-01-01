@@ -58,6 +58,11 @@ impl GrammarRules {
         self
     }
 
+    /// Returns the precedence of every terminal that has one.
+    pub(crate) fn get_precedence(&self) -> &HashMap<Arc<Symbol>, Precedence> {
+        &self.precedence
+    }
+
     /// Returns whether the grammar uses `%left` or `%right`.
     pub(crate) fn uses_precedence(&self) -> bool {
         !self.precedence.is_empty()

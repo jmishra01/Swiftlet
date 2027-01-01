@@ -148,7 +148,15 @@ start
 Total: 11
 ```
 
-**For more examples, please check examples folder.**
+These articles build something complete, step by step:
+
+* [A config file](https://jmishra01.github.io/Swiftlet/blog/parse-a-config-file-in-python/) in Python
+* [Log lines](https://jmishra01.github.io/Swiftlet/blog/parse-log-lines-in-python/) in Python
+* [A small language](https://jmishra01.github.io/Swiftlet/blog/a-small-language-in-rust/) with variables, `if` and `while`, in Rust
+* [A search filter](https://jmishra01.github.io/Swiftlet/blog/search-filters-in-javascript/) in JavaScript
+
+There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples) and
+[Python](pyswiftlet/examples).
 
 ## Checking grammars at compile time
 
@@ -167,9 +175,8 @@ swiftlet_macros::grammar! {
 let tree = Sum::parser().parse("1 + 2")?;
 ```
 
-The first call of `Sum::parser()` creates the parser, and later calls return the same one. With CLR and LALR, the finished
-tables are part of your program, so this takes well under a millisecond for most grammars. With Earley, the default, the
-grammar is still loaded while your program runs.
+The first call of `Sum::parser()` creates the parser, and later calls return the same one. The finished
+parser is part of your program with every algorithm, so this takes well under a millisecond for most grammars.
 
 With CLR and LALR, the macro also writes Rust code that finds the tokens, so parsing is faster than without the macro. With
 `keep_all_tokens = false`, a 1 MB JSON text takes about a quarter less time, and a third less with `parse_with`. If all

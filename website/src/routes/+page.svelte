@@ -176,8 +176,8 @@ npm install swiftlet-wasm</code></pre>
 			<div>
 				<h3>Grammars checked by the Rust compiler</h3>
 				<p>
-					With the <code>grammar!</code> macro, a mistake in a grammar is a compiler error. With CLR and LALR, the finished
-					tables are part of your program, and parsing is faster.
+					With the <code>grammar!</code> macro, a mistake in a grammar is a compiler error. The finished parser is
+					part of your program, and with CLR and LALR, parsing is faster.
 				</p>
 				<pre class="scroll">{macro}</pre>
 				<a href={resolve('/blog/[slug]', { slug: 'grammars-checked-by-the-compiler' })}>How the macro works</a>

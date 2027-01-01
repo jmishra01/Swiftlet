@@ -236,8 +236,8 @@ Neither changes a result. These are times for JSON with LALR and `keep_all_token
 | Parse 1 MB into your own values | 11.8 ms | 7.9 ms |
 
 If you keep all tokens, which is the default, more of the time goes into the tree, and the gain is smaller. Some terminals
-still need a regex, such as those with look-around. With Earley, the macro checks the grammar, but the parser is created
-at runtime and is as fast as without it.
+still need a regex, such as those with look-around. With Earley, the macro does not write a lexer, so parsing is about as
+fast as without it. From version 0.12.0 on, the finished parser is in the program with Earley too.
 
 To measure it on your computer, run this
 [example](https://github.com/jmishra01/Swiftlet/blob/main/crates/swiftlet-macros/examples/compiled_parser.rs) in the

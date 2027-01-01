@@ -323,27 +323,13 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         text,
     } = &grammar;
     let setters = options.setters();
-    let create = match compiled::encode(&parser) {
-        Some(tables) => {
-            let tables = Literal::byte_string(&tables);
-            let lexer =
-                compiled::describe(&parser).and_then(|description| lexer::expand(&description));
-            let (lexer, function) = match lexer {
-                Some(code) => (code, quote!(::std::option::Option::Some(next_token))),
-                None => (TokenStream::new(), quote!(::std::option::Option::None)),
-            };
-            quote! {
-                static TABLES: &[u8] = #tables;
-                #lexer
-                ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function)
-            }
-        }
-        // Earley has no tables that could be made in advance.
-        None => quote! {
-            ::swiftlet::Swiftlet::from_str(#name::GRAMMAR)
-                .expect("the grammar was checked at compile time")
-                .parser(config)
-        },
+    let tables = compiled::encode(&parser).expect("the parser was checked");
+    let tables = Literal::byte_string(&tables);
+    // Earley also has to notice tokens that are equally good, which a generated lexer does not tell.
+    let lexer = compiled::describe(&parser).and_then(|description| lexer::expand(&description));
+    let (lexer, function) = match lexer {
+        Some(code) => (code, quote!(::std::option::Option::Some(next_token))),
+        None => (TokenStream::new(), quote!(::std::option::Option::None)),
     };
     let actions = match &options.actions {
         Some(actions) => expand_actions(visibility, name, actions, &parser)?,
@@ -363,7 +349,9 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
                 static PARSER: ::std::sync::LazyLock<::swiftlet::Parser> =
                     ::std::sync::LazyLock::new(|| {
                         let config = ::swiftlet::ParserConfig::default() #setters;
-                        #create
+                        static TABLES: &[u8] = #tables;
+                        #lexer
+                        ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function)
                     });
                 &PARSER
             }
@@ -416,12 +404,12 @@ mod tests {
     }
 
     #[test]
-    fn only_table_parsers_are_created_in_advance() {
-        for (algorithm, has_tables) in [("Earley", false), ("CLR", true), ("LALR", true)] {
+    fn parsers_are_created_in_advance() {
+        for algorithm in ["Earley", "CLR", "LALR"] {
             let algorithm = Ident::new(algorithm, Span::call_site());
             let input = quote!(A, algorithm = #algorithm, "start: \"a\" | /b+/");
             let code = expand(input.clone()).unwrap().to_string();
-            assert_eq!(code.contains("TABLES"), has_tables);
+            assert!(code.contains("TABLES"));
             // Otherwise every build would lead to another program.
             assert_eq!(code, expand(input).unwrap().to_string());
         }

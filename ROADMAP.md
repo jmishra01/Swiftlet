@@ -9,9 +9,7 @@ All items planned here are done. The next ones will come from the lists below.
 ## Medium term
 
 - **Lark feature gaps.** The small Lark features that many projects use are done: more built-in terminals such as `NUMBER`, Python errors with the line and column, `v_args` and `Discard` for transformers, `#` comments, empty alternatives and `!rule`. Larger ones, such as positions of trees, are not decided. [Issue 130](https://github.com/jmishra01/Swiftlet/issues/130) has the full list.
-- **Compile-time checks beyond CLR and LALR.** Extend the `grammar!` macro's checks and generated code to more cases where this is possible.
 
 ## Longer term
 
 - **A stable API, later.** No 1.0 release is planned yet, so a new minor version can still contain breaking changes. If 1.0 is planned later, define its criteria and list the changes still needed to reach it.
-- **More documentation and examples.** Worked examples for real uses such as config files, small languages and log parsing.

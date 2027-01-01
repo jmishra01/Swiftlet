@@ -1665,13 +1665,16 @@ impl LrParser {
         builder: &mut B,
     ) -> Result<B::Node, B::Error> {
         let result = self.run_preferred(tokenizer, builder);
-        if result.as_ref().is_err_and(B::is_rejection)
-            && let Some(tokens) = self.find_tokens(tokenizer)
-        {
-            let mut tokens = tokens.into_iter();
-            return self.run(tokenizer, builder, |_, _| {
-                tokens.next().unwrap_or_else(|| self.sentinel(END))
-            });
+        if result.as_ref().is_err_and(B::is_rejection) {
+            if let Some(tokens) = self.find_tokens(tokenizer) {
+                let mut tokens = tokens.into_iter();
+                return self.run(tokenizer, builder, |_, _| {
+                    tokens.next().unwrap_or_else(|| self.sentinel(END))
+                });
+            }
+            if let Some(error) = self.explain_rejection(tokenizer.get_text()) {
+                return Err(error.into());
+            }
         }
         result
     }
@@ -1776,28 +1779,9 @@ impl LrParser {
                     return Err(self.conflict(state, lookahead.terminal).into());
                 }
                 Cell::Error => {
-                    let (line, column) = tokenizer.get_line_column();
-                    let location = tokenizer.get_start();
-                    let expected = self.table.expected(state).iter();
-                    let (expected, expected_names) = expected
-                        .map(|(_, def)| (def.value.clone(), def.display_name()))
-                        .unzip();
-                    let text = tokenizer.get_text().to_string();
-                    let caret = tokenizer.caret();
                     B::discard(nodes);
-                    return Err(SwiftletError::from(ParseError::FailedToParse {
-                        location,
-                        line,
-                        column,
-                        expected,
-                        details: Box::new(Details {
-                            expected_names,
-                            is_at_end: tokenizer.at_end(),
-                        }),
-                        text,
-                        caret,
-                    })
-                    .into());
+                    let expected = self.table.expected(state).iter();
+                    return Err(Self::rejection(tokenizer, expected.map(|(_, def)| def)).into());
                 }
             }
         }
@@ -1808,23 +1792,68 @@ impl LrParser {
         if let Some(node) = nodes.pop() {
             return Ok(node);
         }
+        Err(Self::rejection(tokenizer, []).into())
+    }
+
+    /// Returns the error for text at the cursor that is none of the `expected` terminals.
+    fn rejection<'p>(
+        tokenizer: &Tokenizer,
+        expected: impl IntoIterator<Item = &'p Arc<TerminalDef>>,
+    ) -> SwiftletError {
         let (line, column) = tokenizer.get_line_column();
-        let location = tokenizer.get_start();
-        let text = tokenizer.get_text().to_string();
-        let caret = tokenizer.caret();
-        Err(SwiftletError::from(ParseError::FailedToParse {
-            location,
+        let (expected, expected_names) = expected
+            .into_iter()
+            .map(|def| (def.value.clone(), def.display_name()))
+            .unzip();
+        ParseError::FailedToParse {
+            location: tokenizer.get_start(),
             line,
             column,
-            expected: vec![],
+            expected,
             details: Box::new(Details {
-                expected_names: vec![],
+                expected_names,
                 is_at_end: tokenizer.at_end(),
             }),
-            text,
-            caret,
-        })
-        .into())
+            text: tokenizer.get_text().to_string(),
+            caret: tokenizer.caret(),
+        }
+        .into()
+    }
+
+    /// Returns the error for a text that does not parse with its preferred tokens.
+    ///
+    /// The tables can expect a token that cannot follow, because LALR merges states, and because
+    /// precedence removes actions. It takes some reductions to notice that, which the parse cannot
+    /// undo. So this goes through the text again, and stops before the token that does not fit. It
+    /// returns `None` if all tokens fit.
+    fn explain_rejection(&self, text: &str) -> Option<SwiftletError> {
+        let mut tokenizer = self.parser_frontend.tokenizer(text);
+        let mut stack: Vec<Matched> = Vec::new();
+        let mut above = Vec::new();
+        loop {
+            let state = stack.last().map_or(0, |entry| entry.state);
+            let cursor = tokenizer.position();
+            let Lookahead { terminal, probe } = self.get_lookahead(&mut tokenizer, state);
+            if let Some((kept, next)) = self.offer(&stack, &mut above, cursor, terminal) {
+                if terminal == END {
+                    return None;
+                }
+                stack.truncate(kept);
+                stack.append(&mut above);
+                stack.push(Matched {
+                    symbol: self.table.symbol(terminal),
+                    state: next,
+                    start: cursor,
+                    is_empty: probe.is_empty(),
+                });
+                continue;
+            }
+            tokenizer.commit_position(cursor.0, cursor.1);
+            let expected = self.table.expected(state).iter();
+            let fitting =
+                expected.filter(|(id, _)| self.offer(&stack, &mut above, cursor, *id).is_some());
+            return Some(Self::rejection(&tokenizer, fitting.map(|(_, def)| def)));
+        }
     }
 }
 
