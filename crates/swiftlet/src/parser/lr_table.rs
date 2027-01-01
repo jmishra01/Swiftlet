@@ -288,7 +288,7 @@ impl LrTable {
             expected_in.push(set);
         }
 
-        Self {
+        let mut table = Self {
             terminals: grammar.terminals.clone(),
             actions,
             conflicts,
@@ -297,7 +297,9 @@ impl LrTable {
             origins,
             expected,
             expected_in,
-        }
+        };
+        table.drop_unreachable_conflicts();
+        table
     }
 
     /// Writes the table, or returns `None` if it has conflicts.
@@ -445,13 +447,64 @@ impl LrTable {
         conflicts.min_by_key(|(state, terminal)| (*state, self.symbol(*terminal).as_str()))
     }
 
+    /// Returns the states that `state` leads to, each with the symbol before it.
+    fn next_states(&self, state: usize) -> impl Iterator<Item = (SymbolId, usize)> {
+        let width = self.terminals.len();
+        let row = self.actions[state * width..][..width].iter().enumerate();
+        let shifts = row.filter_map(move |(id, cell)| {
+            let target = match cell {
+                Cell::Shift(target) => *target as usize,
+                Cell::Conflict => {
+                    let mut actions = self.conflict(state, id).actions.iter();
+                    actions.find_map(|action| match action {
+                        ParseAction::Shift(target) => Some(*target),
+                        _ => None,
+                    })?
+                }
+                _ => return None,
+            };
+            Some((SymbolId::Terminal(id), target))
+        });
+        let gotos = &self.gotos[state * self.non_terminals..][..self.non_terminals];
+        let gotos = gotos.iter().enumerate();
+        let gotos = gotos.filter(|(_, target)| **target != NO_STATE);
+        shifts.chain(gotos.map(|(id, target)| (SymbolId::NonTerminal(id), *target as usize)))
+    }
+
+    /// Forgets the conflicts in states that nothing leads to. Precedence can remove the only way
+    /// to a state.
+    fn drop_unreachable_conflicts(&mut self) {
+        if self.conflicts.is_empty() {
+            return;
+        }
+        let mut is_reached = vec![false; self.expected_in.len()];
+        is_reached[0] = true;
+        let mut pending = vec![0];
+        while let Some(from) = pending.pop() {
+            for (_, target) in self.next_states(from) {
+                if !std::mem::replace(&mut is_reached[target], true) {
+                    pending.push(target);
+                }
+            }
+        }
+        let width = self.terminals.len();
+        let Self {
+            actions, conflicts, ..
+        } = self;
+        conflicts.retain(|(state, terminal), _| {
+            if !is_reached[*state] {
+                actions[state * width + terminal] = Cell::Error;
+            }
+            is_reached[*state]
+        });
+    }
+
     /// Returns the fewest symbols that lead from the start to `state`, each with the state after it.
     pub(crate) fn path_to(&self, state: usize, rules: &[Arc<Rule>]) -> Vec<(Arc<Symbol>, usize)> {
         let mut names: Vec<Option<&Arc<Symbol>>> = vec![None; self.non_terminals];
         for (rule, origin) in rules.iter().zip(&self.origins) {
             names[*origin] = Some(&rule.origin);
         }
-        let width = self.terminals.len();
         // The state before each state that was reached, and the symbol between them.
         let mut reached: FxHashMap<usize, (usize, &Arc<Symbol>)> = FxHashMap::default();
         let mut pending = VecDeque::from([0]);
@@ -459,27 +512,15 @@ impl LrTable {
             if from == state {
                 break;
             }
-            let row = &self.actions[from * width..][..width];
-            let shifts = row.iter().enumerate().filter_map(|(id, cell)| {
-                let target = match cell {
-                    Cell::Shift(target) => *target as usize,
-                    Cell::Conflict => {
-                        let mut actions = self.conflict(from, id).actions.iter();
-                        actions.find_map(|action| match action {
-                            ParseAction::Shift(target) => Some(*target),
-                            _ => None,
-                        })?
-                    }
-                    _ => return None,
+            for (symbol, target) in self.next_states(from) {
+                let symbol = match symbol {
+                    SymbolId::Terminal(id) => Some(&self.terminals[id]),
+                    SymbolId::NonTerminal(id) => names[id],
                 };
-                Some((target, &self.terminals[id]))
-            });
-            let gotos = &self.gotos[from * self.non_terminals..][..self.non_terminals];
-            let gotos = gotos.iter().zip(&names);
-            let gotos = gotos.filter(|(target, _)| **target != NO_STATE);
-            let gotos = gotos.filter_map(|(target, name)| Some((*target as usize, (*name)?)));
-            for (target, symbol) in shifts.chain(gotos) {
-                if target != 0 && !reached.contains_key(&target) {
+                if let Some(symbol) = symbol
+                    && target != 0
+                    && !reached.contains_key(&target)
+                {
                     reached.insert(target, (from, symbol));
                     pending.push_back(target);
                 }
