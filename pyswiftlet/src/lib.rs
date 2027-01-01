@@ -403,15 +403,17 @@ impl Tree {
     }
 
     /// Returns the start offset, in characters, of the first descendant token.
+    ///
+    /// Raises a `RuntimeError` if there is no token.
     fn get_start(&self, py: Python<'_>) -> PyResult<usize> {
-        self.edge_token(py, |children| children.first())
-            .map(|token| token.get().start)
+        self.edge_token(py, true).map(|token| token.get().start)
     }
 
     /// Returns the end offset, in characters, of the last descendant token.
+    ///
+    /// Raises a `RuntimeError` if there is no token.
     fn get_end(&self, py: Python<'_>) -> PyResult<usize> {
-        self.edge_token(py, |children| children.last())
-            .map(|token| token.get().end)
+        self.edge_token(py, false).map(|token| token.get().end)
     }
 
     fn __len__(&self) -> usize {
@@ -474,23 +476,48 @@ impl Tree {
         None
     }
 
-    /// Follows the child that `pick` chooses at every level down to a token.
-    fn edge_token<'py>(
-        &self,
-        py: Python<'py>,
-        pick: impl Fn(&[Py<PyAny>]) -> Option<&Py<PyAny>>,
-    ) -> PyResult<Bound<'py, Token>> {
-        let choose = |tree: &Tree| match pick(&tree.children) {
-            Some(child) => Ok(child.clone_ref(py).into_bound(py)),
-            None => Err(PyRuntimeError::new_err("Tree has no children")),
+    /// Returns the first token below this tree, or the last one. Trees without tokens are skipped.
+    fn edge_token<'py>(&self, py: Python<'py>, is_first: bool) -> PyResult<Bound<'py, Token>> {
+        let child_at = |children: &[Py<PyAny>], index: usize| {
+            let child = if is_first {
+                children.get(index)
+            } else {
+                children.iter().rev().nth(index)
+            };
+            child.map(|child| child.clone_ref(py).into_bound(py))
         };
-        let mut node = choose(self)?;
-        while let Ok(tree) = node.cast::<Tree>() {
-            let next = choose(&tree.borrow())?;
-            node = next;
+        // The trees being searched below this one, each with the number of children seen so far.
+        let mut open: Vec<(Bound<'py, Tree>, usize)> = Vec::new();
+        let mut seen = 0;
+        loop {
+            let child = match open.last_mut() {
+                Some((tree, seen)) => {
+                    *seen += 1;
+                    child_at(&tree.borrow().children, *seen - 1)
+                }
+                None => {
+                    seen += 1;
+                    child_at(&self.children, seen - 1)
+                }
+            };
+            match child {
+                Some(child) => match child.cast_into::<Tree>() {
+                    Ok(tree) => open.push((tree, 0)),
+                    Err(other) => {
+                        return other
+                            .into_inner()
+                            .cast_into::<Token>()
+                            .map_err(|_| PyRuntimeError::new_err("expected Tree or Token child"));
+                    }
+                },
+                None if open.pop().is_none() => {
+                    return Err(PyRuntimeError::new_err(
+                        "the tree has no tokens, so it has no position",
+                    ));
+                }
+                None => {}
+            }
         }
-        node.cast_into::<Token>()
-            .map_err(|_| PyRuntimeError::new_err("expected Tree or Token child"))
     }
 
     /// Formats the tree, using `leaf` for everything in it that is not a tree.

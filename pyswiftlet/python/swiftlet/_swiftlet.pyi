@@ -87,10 +87,16 @@ class Tree:
         """Return the last child node, or ``None`` if there is none."""
 
     def get_start(self) -> int:
-        """Return the start offset of the first descendant token."""
+        """Return the start offset of the first descendant token.
+
+        Raises ``RuntimeError`` if there is no token.
+        """
 
     def get_end(self) -> int:
-        """Return the end offset of the last descendant token."""
+        """Return the end offset of the last descendant token.
+
+        Raises ``RuntimeError`` if there is no token.
+        """
 
     def pretty_print(self, space: str = "") -> None:
         """Print the tree using indentation for child nodes."""
