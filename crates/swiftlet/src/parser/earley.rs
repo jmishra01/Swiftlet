@@ -1,5 +1,5 @@
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged, run_on_tree};
-use crate::ast::{Ast, drop_all, without_alias_suffix};
+use crate::ast::{Ast, NodeName, drop_all, without_alias_suffix};
 use crate::error::{Details, LexerError, ParseError, SwiftletError};
 use crate::grammar::{KeptStrings, Rule, RuleMeta, kept_terminals};
 use crate::lexer::{Symbol, TerminalDef, Token, TokenProbe, Tokenizer};
@@ -9,9 +9,10 @@ use crate::parser::earley_steps::Steps;
 use crate::parser::lalr::LalrParser;
 use crate::parser::lr::{ActionBuilder, Builder, Failure, LrParser};
 use crate::parser::lr_table::Expected;
-use crate::parser::memory::{self, Memory, Sequences};
+use crate::parser::memory::{self, Memory, Sequence, Sequences};
 use crate::parser::utils::{ROOT_RULE, seq_in_rule_alias};
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
+use crate::span::Span;
 use crate::{Ambiguity, ParserConfig, non_terms};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::BTreeMap;
@@ -81,7 +82,7 @@ enum BuildAllTask {
     Completer(u32),
     /// Push one empty sequence.
     Empty,
-    /// Append a token to the top value.
+    /// Append a token to the top value. It is only a part of the text if it is left out of the tree.
     Token(Token),
     /// Take the top two values: the children of an item so far, and those of this completed item
     /// on top, which are added to them.
@@ -157,10 +158,16 @@ trait Output {
         completer: u32,
         nodes: &mut Vec<Self::Node>,
         first: usize,
+        span: Span,
     ) -> Result<Self::Node, Self::Error>;
 
     /// Builds the root for a start rule that did not become a single node.
-    fn root(&mut self, name: &str, nodes: Vec<Self::Node>) -> Result<Self::Node, Self::Error>;
+    fn root(
+        &mut self,
+        name: &str,
+        nodes: Vec<Self::Node>,
+        span: Span,
+    ) -> Result<Self::Node, Self::Error>;
 
     /// Returns whether `children` is just the node of an alias of `rule`.
     fn is_alias(&self, chart: &Chart, rule: &Rule, children: &[Self::Node]) -> bool;
@@ -191,13 +198,14 @@ impl Output for TreeOutput {
         completer: u32,
         nodes: &mut Vec<Ast>,
         first: usize,
+        span: Span,
     ) -> Result<Ast, SwiftletError> {
         let children = nodes.drain(first..).collect();
-        Ok(Ast::Tree(chart.name(completer).clone(), children))
+        Ok(Ast::Tree(chart.name(completer).at(span), children))
     }
 
-    fn root(&mut self, name: &str, nodes: Vec<Ast>) -> Result<Ast, SwiftletError> {
-        Ok(Ast::Tree(name.into(), nodes))
+    fn root(&mut self, name: &str, nodes: Vec<Ast>, span: Span) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Tree(NodeName::from(name).at(span), nodes))
     }
 
     fn is_alias(&self, _: &Chart, rule: &Rule, children: &[Ast]) -> bool {
@@ -237,17 +245,23 @@ impl<'t, A: Actions<'t>> Output for ActionOutput<'t, '_, A> {
         completer: u32,
         nodes: &mut Vec<Self::Node>,
         first: usize,
+        span: Span,
     ) -> Result<Self::Node, A::Error> {
         let name = without_alias_suffix(chart.name(completer));
-        let children = Children::new(nodes.drain(first..));
+        let children = Children::new(nodes.drain(first..), span);
         Ok(Tagged {
             value: self.actions.rule(name, children)?,
             rule: Some(completer),
         })
     }
 
-    fn root(&mut self, name: &str, mut nodes: Vec<Self::Node>) -> Result<Self::Node, A::Error> {
-        let children = Children::new(nodes.drain(..));
+    fn root(
+        &mut self,
+        name: &str,
+        mut nodes: Vec<Self::Node>,
+        span: Span,
+    ) -> Result<Self::Node, A::Error> {
+        let children = Children::new(nodes.drain(..), span);
         let value = self.actions.rule(without_alias_suffix(name), children)?;
         Ok(Tagged { value, rule: None })
     }
@@ -466,6 +480,13 @@ impl EarleyParser {
         let mut nodes: Vec<O::Node> = Vec::new();
         // Where the children of the open rules start in `nodes`, and the strings they keep.
         let mut open: Vec<(usize, &KeptStrings)> = Vec::new();
+        // What the open rules matched so far, and before them what the whole text did.
+        let mut spans = vec![Span::NONE];
+        let extend = |spans: &mut Vec<Span>, part: Span| {
+            if let Some(span) = spans.last_mut() {
+                *span = span.join(part);
+            }
+        };
 
         while let Some(task) = tasks.pop() {
             // A token or a rule that gets a node, and how much memory that takes.
@@ -507,6 +528,7 @@ impl EarleyParser {
                 }
                 BuildTask::Token(token) => {
                     let token = &chart.tokens[token];
+                    extend(&mut spans, Span::new(token.start(), token.end()));
                     if !token.terminal_is_hidden {
                         (output.token(token), O::TOKEN_BYTES)
                     } else if open
@@ -528,10 +550,13 @@ impl EarleyParser {
                         _ => meta.kept_strings(),
                     };
                     open.push((nodes.len(), kept));
+                    spans.push(Span::NONE);
                     continue;
                 }
                 BuildTask::Close(completer) => {
                     let first = open.pop().map_or(0, |(first, _)| first);
+                    let span = spans.pop().unwrap_or(Span::NONE);
+                    extend(&mut spans, span);
                     let rule = chart.rule(completer);
                     let children = &nodes[first..];
                     if Self::is_plain(rule, children.len())
@@ -539,7 +564,7 @@ impl EarleyParser {
                     {
                         continue;
                     }
-                    let node = output.rule(chart, completer, &mut nodes, first);
+                    let node = output.rule(chart, completer, &mut nodes, first, span);
                     (node, O::RULE_BYTES)
                 }
             };
@@ -557,7 +582,8 @@ impl EarleyParser {
         {
             return Ok(root);
         }
-        output.root(&self.parser_config.start, nodes)
+        let span = spans.pop().unwrap_or(Span::NONE);
+        output.root(&self.parser_config.start, nodes, span)
     }
 
     /// Queues the tasks that rebuild one derivation of an item. Tasks run last-in, first-out.
@@ -568,10 +594,7 @@ impl EarleyParser {
                 tasks.push(BuildAllTask::Empty)
             }
             Backpointer::Scan { parent, token } => {
-                let token = &chart.tokens[*token];
-                if self.may_stay(token) {
-                    tasks.push(BuildAllTask::Token(token.clone()));
-                }
+                tasks.push(BuildAllTask::Token(chart.tokens[*token].clone()));
                 tasks.push(BuildAllTask::Item(*parent));
             }
             Backpointer::Complete { parent, completer } => {
@@ -722,7 +745,7 @@ impl EarleyParser {
     /// the item is part of a cycle, which ones are left out depends on where it is used: on those
     /// items that are being built and that it leads back to. So its derivations are shared
     /// between places where these are the same. There can be exponentially many ways to get there.
-    fn build_all_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Vec<Ast>>, SwiftletError> {
+    fn build_all_sequence(&self, chart: &Chart, item: u32) -> Result<Vec<Sequence>, SwiftletError> {
         let memory = self.memory();
         let mut tasks = vec![BuildAllTask::Item(item)];
         let mut values: Vec<Rc<Sequences>> = Vec::new();
@@ -842,7 +865,10 @@ impl EarleyParser {
                 }
                 BuildAllTask::Token(token) => {
                     let mut all = Sequences::owned(values.pop().unwrap_or_else(none))?;
-                    all.push(&Ast::Token(token))?;
+                    all.extend(Span::new(token.start(), token.end()));
+                    if self.may_stay(&token) {
+                        all.push(&Ast::Token(token))?;
+                    }
                     values.push(Rc::new(all));
                 }
                 BuildAllTask::Attach(completer) => {
@@ -874,7 +900,7 @@ impl EarleyParser {
         item: u32,
         path: &mut Vec<u32>,
         left: &mut usize,
-    ) -> Option<Vec<Vec<Ast>>> {
+    ) -> Option<Vec<Sequence>> {
         let mut all = Vec::new();
         if path.contains(&item) {
             return Some(all);
@@ -884,35 +910,36 @@ impl EarleyParser {
             let [parent, completer] = Self::parts(backpointer);
             let mut heads = match parent {
                 Some(parent) => self.build_all_plainly(chart, parent, path, left)?,
-                None => vec![Vec::new()],
+                None => vec![Sequence::default()],
             };
-            if let Backpointer::Scan { token, .. } = backpointer
-                && self.may_stay(&chart.tokens[*token])
-            {
+            if let Backpointer::Scan { token, .. } = backpointer {
                 let token = &chart.tokens[*token];
-                heads
-                    .iter_mut()
-                    .for_each(|head| head.push(Ast::Token(token.clone())));
+                for head in &mut heads {
+                    head.span = head.span.join(Span::new(token.start(), token.end()));
+                    if self.may_stay(token) {
+                        head.nodes.push(Ast::Token(token.clone()));
+                    }
+                }
             }
-            let mut tails = vec![Vec::new()];
+            let mut tails = vec![Sequence::default()];
             if let Some(completer) = completer {
                 let rule = chart.rule(completer);
                 tails = self.build_all_plainly(chart, completer, path, left)?;
                 for tail in &mut tails {
                     if !rule.rule_option.is_helper() {
-                        memory::settle(tail, rule.rule_option.kept_strings());
+                        memory::settle(&mut tail.nodes, rule.rule_option.kept_strings());
                     }
-                    if !Self::is_inlined(rule, tail) {
-                        *tail = vec![Ast::Tree(
-                            chart.name(completer).clone(),
-                            std::mem::take(tail),
+                    if !Self::is_inlined(rule, &tail.nodes) {
+                        tail.nodes = vec![Ast::Tree(
+                            chart.name(completer).at(tail.span),
+                            std::mem::take(&mut tail.nodes),
                         )];
                     }
                 }
             }
             *left = left.checked_sub(1 + heads.len() * tails.len())?;
             for head in &heads {
-                all.extend(tails.iter().map(|tail| [&head[..], tail].concat()));
+                all.extend(tails.iter().map(|tail| head.followed_by(tail)));
             }
         }
         path.pop();
@@ -920,11 +947,12 @@ impl EarleyParser {
     }
 
     /// Turns the start rule's contribution into the root node.
-    fn root(&self, mut seq: Vec<Ast>) -> Ast {
-        if seq.len() == 1 {
-            seq.remove(0)
+    fn root(&self, Sequence { mut nodes, span }: Sequence) -> Ast {
+        if nodes.len() == 1 {
+            nodes.remove(0)
         } else {
-            Ast::Tree(self.parser_config.start.as_str().into(), seq)
+            let name = NodeName::from(self.parser_config.start.as_str());
+            Ast::Tree(name.at(span), nodes)
         }
     }
 }
@@ -1029,7 +1057,7 @@ impl EarleyParser {
     /// Returns the tree of a finished parse.
     fn tree(&self, parsed: Parsed) -> Result<Ast, SwiftletError> {
         match parsed.accepted {
-            Accepted::Checked => Ok(self.root(Vec::new())),
+            Accepted::Checked => Ok(self.root(Sequence::default())),
             Accepted::Derivation(item) => self.build(&parsed.chart, item, &mut TreeOutput),
             Accepted::Trees(ast) => Ok(ast),
         }
@@ -1374,7 +1402,14 @@ impl EarleyParser {
                 match trees.len() {
                     0 => None,
                     1 => trees.pop().map(Accepted::Trees),
-                    _ => Some(Accepted::Trees(Ast::Tree("_ambiguity".into(), trees))),
+                    _ => {
+                        let spans = trees.iter().filter_map(Ast::span);
+                        let span = spans
+                            .map(|span| Span::new(span.start, span.end))
+                            .fold(Span::NONE, Span::join);
+                        let name = NodeName::from("_ambiguity").at(span);
+                        Some(Accepted::Trees(Ast::Tree(name, trees)))
+                    }
                 }
             }
         })
@@ -1907,10 +1942,15 @@ mod tests {
         parser
     }
 
-    /// Describes all of the tree, including the positions of tokens, or the error message.
+    fn describe(ast: &Ast) -> String {
+        let spans: Vec<_> = ast.iter_all().map(Ast::span).collect();
+        format!("{ast:?} {spans:?}")
+    }
+
+    /// Describes all of the tree, including all positions, or the error message.
     fn outcome(parser: &EarleyParser, text: &str) -> String {
         match parser.parse(&mut parser.parser_frontend.tokenizer(text)) {
-            Ok(ast) => format!("{ast:?}"),
+            Ok(ast) => describe(&ast),
             Err(err) => format!("error: {err}"),
         }
     }
@@ -2634,7 +2674,7 @@ mod tests {
         let tables = tables.expect("tables should exist by now");
         // The parser really gets its result from them.
         let ast = tables.parse_unique(&mut frontend.tokenizer(text));
-        assert_eq!(format!("{:?}", ast.unwrap()), expected);
+        assert_eq!(describe(&ast.unwrap()), expected);
     }
 
     #[test]

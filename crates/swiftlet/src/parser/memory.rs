@@ -3,6 +3,7 @@
 use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};
 use crate::grammar::KeptStrings;
+use crate::span::Span;
 use std::cell::Cell;
 use std::mem::{size_of, take};
 use std::rc::Rc;
@@ -11,7 +12,7 @@ use std::rc::Rc;
 const ALLOCATION: usize = 16;
 
 /// A list of nodes that is an element of another list.
-const LIST: usize = size_of::<Vec<Ast>>() + ALLOCATION;
+const LIST: usize = size_of::<Sequence>() + ALLOCATION;
 
 /// A place in a list of nodes, which is all that a token takes up in a tree.
 pub(crate) const LEAF: usize = size_of::<Ast>();
@@ -64,9 +65,36 @@ pub(crate) fn settle(nodes: &mut Vec<Ast>, kept: &KeptStrings) {
     });
 }
 
+/// The nodes of one derivation, and what it matched, including tokens that are left out.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Sequence {
+    pub(crate) nodes: Vec<Ast>,
+    pub(crate) span: Span,
+}
+
+impl Default for Sequence {
+    fn default() -> Self {
+        Self {
+            nodes: Vec::new(),
+            span: Span::NONE,
+        }
+    }
+}
+
+#[cfg(test)]
+impl Sequence {
+    /// Returns a copy of both.
+    pub(crate) fn followed_by(&self, next: &Self) -> Self {
+        Self {
+            nodes: [&self.nodes[..], &next.nodes].concat(),
+            span: self.span.join(next.span),
+        }
+    }
+}
+
 /// Node sequences that count as used memory for as long as they exist.
 pub(crate) struct Sequences<'m> {
-    list: Vec<Vec<Ast>>,
+    list: Vec<Sequence>,
     bytes: usize,
     memory: &'m Memory,
 }
@@ -85,7 +113,7 @@ impl<'m> Sequences<'m> {
     pub(crate) fn empty(memory: &'m Memory) -> Result<Self, SwiftletError> {
         memory.add(LIST)?;
         Ok(Self {
-            list: vec![Vec::new()],
+            list: vec![Sequence::default()],
             bytes: LIST,
             memory,
         })
@@ -95,7 +123,7 @@ impl<'m> Sequences<'m> {
         self.list.len()
     }
 
-    pub(crate) fn into_list(mut self) -> Vec<Vec<Ast>> {
+    pub(crate) fn into_list(mut self) -> Vec<Sequence> {
         take(&mut self.list)
     }
 
@@ -119,11 +147,18 @@ impl<'m> Sequences<'m> {
         Rc::try_unwrap(shared).or_else(|shared| shared.copy())
     }
 
+    /// Counts `part` as the next piece of text in every sequence.
+    pub(crate) fn extend(&mut self, part: Span) {
+        for seq in &mut self.list {
+            seq.span = seq.span.join(part);
+        }
+    }
+
     /// Appends `node` to every sequence.
     pub(crate) fn push(&mut self, node: &Ast) -> Result<(), SwiftletError> {
         self.grow(LEAF.saturating_mul(self.len()))?;
         for seq in &mut self.list {
-            seq.push(node.clone());
+            seq.nodes.push(node.clone());
         }
         Ok(())
     }
@@ -134,12 +169,16 @@ impl<'m> Sequences<'m> {
         name: &NodeName,
         is_inlined: impl Fn(&[Ast]) -> bool,
     ) -> Result<(), SwiftletError> {
-        let wrapped = self.list.iter().filter(|seq| !is_inlined(seq)).count();
+        let wrapped = self
+            .list
+            .iter()
+            .filter(|seq| !is_inlined(&seq.nodes))
+            .count();
         self.grow(TREE.saturating_mul(wrapped))?;
         for seq in &mut self.list {
-            if !is_inlined(seq) {
-                let children = take(seq);
-                seq.push(Ast::Tree(name.clone(), children));
+            if !is_inlined(&seq.nodes) {
+                let children = take(&mut seq.nodes);
+                seq.nodes.push(Ast::Tree(name.at(seq.span), children));
             }
         }
         Ok(())
@@ -149,9 +188,9 @@ impl<'m> Sequences<'m> {
     pub(crate) fn settle(&mut self, kept: &KeptStrings) {
         let mut dropped = 0;
         for seq in &mut self.list {
-            let before = seq.len();
-            settle(seq, kept);
-            dropped += LEAF * (before - seq.len());
+            let before = seq.nodes.len();
+            settle(&mut seq.nodes, kept);
+            dropped += LEAF * (before - seq.nodes.len());
         }
         self.bytes -= dropped;
         let used = &self.memory.used;
@@ -183,13 +222,14 @@ impl<'m> Sequences<'m> {
     /// includes everything below a node, which may be most of the tree.
     pub(crate) fn join(heads: Rc<Self>, mut tails: Self) -> Result<Self, SwiftletError> {
         if let [head] = heads.list.as_slice()
-            && head.is_empty()
+            && *head == Sequence::default()
         {
             return Ok(tails);
         }
         let mut heads = Self::owned(heads)?;
         if let ([head], [tail]) = (heads.list.as_mut_slice(), tails.list.as_mut_slice()) {
-            head.append(tail);
+            head.nodes.append(&mut tail.nodes);
+            head.span = head.span.join(tail.span);
             // One list is left of the two, and `tails` gives back what it still counts.
             heads.bytes += tails.bytes.saturating_sub(LIST);
             tails.bytes = tails.bytes.min(LIST);
@@ -210,19 +250,20 @@ impl<'m> Sequences<'m> {
         joined.list.reserve_exact(count);
         for (head_index, head) in heads.list.iter_mut().enumerate() {
             for (tail_index, tail) in tails.list.iter_mut().enumerate() {
-                let mut seq = if tail_index + 1 == right {
-                    take(head)
+                let mut nodes = if tail_index + 1 == right {
+                    take(&mut head.nodes)
                 } else {
-                    let mut seq = Vec::with_capacity(head.len() + tail.len());
-                    seq.extend_from_slice(head);
-                    seq
+                    let mut nodes = Vec::with_capacity(head.nodes.len() + tail.nodes.len());
+                    nodes.extend_from_slice(&head.nodes);
+                    nodes
                 };
                 if head_index + 1 == left {
-                    seq.append(tail);
+                    nodes.append(&mut tail.nodes);
                 } else {
-                    seq.extend_from_slice(tail);
+                    nodes.extend_from_slice(&tail.nodes);
                 }
-                joined.list.push(seq);
+                let span = head.span.join(tail.span);
+                joined.list.push(Sequence { nodes, span });
             }
         }
         Ok(joined)
@@ -236,7 +277,9 @@ impl Drop for Sequences<'_> {
         // Trees may be deeply nested. Usually they are part of the result by now, but not if the
         // limit stopped the parse.
         if self.memory.is_exceeded.get() {
-            take(&mut self.list).into_iter().for_each(drop_all);
+            take(&mut self.list)
+                .into_iter()
+                .for_each(|seq| drop_all(seq.nodes));
         }
     }
 }
@@ -248,7 +291,10 @@ mod tests {
     /// Returns `count` sequences of `length` nodes with different names.
     fn sequences<'m>(memory: &'m Memory, name: &str, count: usize, length: usize) -> Sequences<'m> {
         let node = |at: usize| Ast::Tree(format!("{name}{at}").as_str().into(), Vec::new());
-        let list = |seq: usize| (0..length).map(|at| node(seq * length + at)).collect();
+        let list = |seq: usize| Sequence {
+            nodes: (0..length).map(|at| node(seq * length + at)).collect(),
+            span: Span::NONE,
+        };
         let mut all = Sequences::none(memory);
         all.list = (0..count).map(list).collect();
         all.grow(count * (LIST + length * TREE)).unwrap();
@@ -264,10 +310,10 @@ mod tests {
                 let memory = Memory::new(None);
                 let heads = Rc::new(sequences(&memory, "head", left, head));
                 let tails = sequences(&memory, "tail", right, tail);
-                let expected: Vec<Vec<Ast>> = heads
+                let expected: Vec<Sequence> = heads
                     .list
                     .iter()
-                    .flat_map(|head| tails.list.iter().map(|tail| [&head[..], tail].concat()))
+                    .flat_map(|head| tails.list.iter().map(|tail| head.followed_by(tail)))
                     .collect();
                 let other_use = is_shared.then(|| heads.clone());
 

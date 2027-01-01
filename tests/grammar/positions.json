@@ -1,0 +1,518 @@
+[
+  {
+    "name": "the position of a tree includes strings that are left out",
+    "keep_all_tokens": false,
+    "grammar": [
+      "start: list+",
+      "list: \"[\" [INT (\",\" INT)*] \"]\"",
+      "%import INT",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "texts": [
+      {
+        "text": "  [1, 2]\n []  \n[3\n]",
+        "tree": [
+          "start",
+          [
+            "list",
+            {
+              "INT": "1"
+            },
+            {
+              "INT": "2"
+            }
+          ],
+          [
+            "list"
+          ],
+          [
+            "list",
+            {
+              "INT": "3"
+            }
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "[1, 2]\n []  \n[3\n]",
+            1,
+            3
+          ],
+          [
+            "list",
+            "[1, 2]",
+            1,
+            3
+          ],
+          [
+            "list",
+            "[]",
+            2,
+            2
+          ],
+          [
+            "list",
+            "[3\n]",
+            3,
+            1
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a tree that matched no token has no position",
+    "grammar": [
+      "start: sign INT end",
+      "sign: \"-\"?",
+      "end: \";\"*",
+      "%import INT"
+    ],
+    "texts": [
+      {
+        "text": "5",
+        "tree": [
+          "start",
+          [
+            "sign"
+          ],
+          {
+            "INT": "5"
+          },
+          [
+            "end"
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "5",
+            1,
+            1
+          ],
+          [
+            "sign",
+            null
+          ],
+          [
+            "end",
+            null
+          ]
+        ]
+      },
+      {
+        "text": "-5;;",
+        "tree": [
+          "start",
+          [
+            "sign",
+            {
+              "-": "-"
+            }
+          ],
+          {
+            "INT": "5"
+          },
+          [
+            "end",
+            {
+              ";": ";"
+            },
+            {
+              ";": ";"
+            }
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "-5;;",
+            1,
+            1
+          ],
+          [
+            "sign",
+            "-",
+            1,
+            1
+          ],
+          [
+            "end",
+            ";;",
+            1,
+            3
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a text without tokens",
+    "grammar": [
+      "start: x",
+      "x: \"a\"*"
+    ],
+    "texts": [
+      {
+        "text": "",
+        "tree": [
+          "start",
+          [
+            "x"
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            null
+          ],
+          [
+            "x",
+            null
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "positions of aliases, expanded rules and operators",
+    "keep_all_tokens": false,
+    "grammar": [
+      "start: sum",
+      "?sum: product | sum \"+\" product -> add",
+      "?product: atom | product \"*\" atom -> mul",
+      "?atom: INT | \"(\" sum \")\" | \"-\" atom -> neg",
+      "%import INT",
+      "%ignore \" \""
+    ],
+    "texts": [
+      {
+        "text": "(1 + -2) * 3",
+        "tree": [
+          "start",
+          [
+            "mul",
+            [
+              "add",
+              {
+                "INT": "1"
+              },
+              [
+                "neg",
+                {
+                  "INT": "2"
+                }
+              ]
+            ],
+            {
+              "INT": "3"
+            }
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "(1 + -2) * 3",
+            1,
+            1
+          ],
+          [
+            "mul",
+            "(1 + -2) * 3",
+            1,
+            1
+          ],
+          [
+            "add",
+            "1 + -2",
+            1,
+            2
+          ],
+          [
+            "neg",
+            "-2",
+            1,
+            6
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "positions with hidden rules and tokens, and a rule that keeps strings",
+    "keep_all_tokens": false,
+    "grammar": [
+      "start: _items",
+      "_items: item (_COMMA item)*",
+      "item: \"<\" WORD \">\"",
+      "!kept: \"!\" WORD",
+      "_COMMA: \",\"",
+      "WORD: /\\w+/",
+      "%ignore \" \""
+    ],
+    "texts": [
+      {
+        "text": "<é>, <b >",
+        "tree": [
+          "start",
+          [
+            "item",
+            {
+              "WORD": "é"
+            }
+          ],
+          [
+            "item",
+            {
+              "WORD": "b"
+            }
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "<é>, <b >",
+            1,
+            1
+          ],
+          [
+            "item",
+            "<é>",
+            1,
+            1
+          ],
+          [
+            "item",
+            "<b >",
+            1,
+            6
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a !rule keeps its strings",
+    "keep_all_tokens": false,
+    "grammar": [
+      "start: kept+ \".\"",
+      "!kept: \"!\" WORD? (\"?\" WORD)*",
+      "WORD: /\\w+/",
+      "%ignore \" \""
+    ],
+    "texts": [
+      {
+        "text": "! a ?b !.",
+        "tree": [
+          "start",
+          [
+            "kept",
+            {
+              "!": "!"
+            },
+            {
+              "WORD": "a"
+            },
+            {
+              "?": "?"
+            },
+            {
+              "WORD": "b"
+            }
+          ],
+          [
+            "kept",
+            {
+              "!": "!"
+            }
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "! a ?b !.",
+            1,
+            1
+          ],
+          [
+            "kept",
+            "! a ?b",
+            1,
+            1
+          ],
+          [
+            "kept",
+            "!",
+            1,
+            8
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "a hidden start rule",
+    "start": "_top",
+    "keep_all_tokens": false,
+    "grammar": [
+      "_top: \"(\" x x \")\"",
+      "x: \"a\"",
+      "%ignore \" \""
+    ],
+    "texts": [
+      {
+        "text": " ( a a )",
+        "tree": [
+          "_top",
+          [
+            "x"
+          ],
+          [
+            "x"
+          ]
+        ],
+        "positions": [
+          [
+            "_top",
+            "( a a )",
+            1,
+            2
+          ],
+          [
+            "x",
+            "a",
+            1,
+            4
+          ],
+          [
+            "x",
+            "a",
+            1,
+            6
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "every tree of an ambiguous text has its positions",
+    "ambiguity": "explicit",
+    "algorithms": [
+      "earley"
+    ],
+    "keep_all_tokens": false,
+    "grammar": [
+      "start: e",
+      "?e: e \"+\" e -> add | INT | \"(\" e \")\" -> group",
+      "%import INT"
+    ],
+    "texts": [
+      {
+        "text": "1+(2)+3",
+        "tree": [
+          "_ambiguity",
+          [
+            "start",
+            [
+              "add",
+              [
+                "add",
+                {
+                  "INT": "1"
+                },
+                [
+                  "group",
+                  {
+                    "INT": "2"
+                  }
+                ]
+              ],
+              {
+                "INT": "3"
+              }
+            ]
+          ],
+          [
+            "start",
+            [
+              "add",
+              {
+                "INT": "1"
+              },
+              [
+                "add",
+                [
+                  "group",
+                  {
+                    "INT": "2"
+                  }
+                ],
+                {
+                  "INT": "3"
+                }
+              ]
+            ]
+          ]
+        ],
+        "positions": [
+          [
+            "_ambiguity",
+            "1+(2)+3",
+            1,
+            1
+          ],
+          [
+            "start",
+            "1+(2)+3",
+            1,
+            1
+          ],
+          [
+            "add",
+            "1+(2)+3",
+            1,
+            1
+          ],
+          [
+            "add",
+            "1+(2)",
+            1,
+            1
+          ],
+          [
+            "group",
+            "(2)",
+            1,
+            3
+          ],
+          [
+            "start",
+            "1+(2)+3",
+            1,
+            1
+          ],
+          [
+            "add",
+            "1+(2)+3",
+            1,
+            1
+          ],
+          [
+            "add",
+            "(2)+3",
+            1,
+            3
+          ],
+          [
+            "group",
+            "(2)",
+            1,
+            3
+          ]
+        ]
+      }
+    ]
+  }
+]

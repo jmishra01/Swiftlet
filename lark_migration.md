@@ -235,16 +235,18 @@ compare the results for ambiguous grammars.
 | `token.type` | `token.get_terminal()` |
 | `token.value`, or the token itself | `token.get_word()` |
 | `token.start_pos`, `token.end_pos` | `token.get_start()`, `token.get_end()` |
-| `token.line` (starts at 1) | `token.get_line() + 1` |
+| `token.line`, `token.column` (start at 1) | `token.get_line() + 1`, `token.get_column() + 1`, see below |
 | `tree.meta.start_pos`, `tree.meta.end_pos` | `tree.get_start()`, `tree.get_end()`, see below |
+| `tree.meta.line`, `tree.meta.column` | `tree.get_line() + 1`, `tree.get_column() + 1`, see below |
 
 - **A token is not a string.** `token == "x"` is always false. Compare `token.get_word()`.
 - **Strings in a rule have other type names.** `"+"` has the type `+` in Swiftlet and `PLUS` in Lark. Keywords are the
   same in both: `"if"` has the type `IF`.
-- **There is no column.** Calculate it from the text, starting at 1 as in Lark:
+- **`get_column()` is new after 0.12.** In older versions, calculate it from the text, starting at 1 as in Lark:
   `token.get_start() - text.rfind("\n", 0, token.get_start())`
-- **The position of a tree comes from the tokens in it.** Strings that were left out do not count, and there is a
-  `RuntimeError` if the tree has no tokens. Up to 0.11.0, this also happens if only its first or last child has none.
+- **Trees always have a position,** without an option such as `propagate_positions`. It includes strings that were left out
+  of the tree. If the rule matched nothing, there is a `RuntimeError`, where Lark has `tree.meta.empty`. Up to 0.12, strings
+  that were left out do not count, and trees have no line or column.
 - **Trees are only equal to themselves.** To compare two, for example in a test, compare `str(tree)`.
 - **Trees and parsers cannot be pickled.** Create the parser again in each process.
 

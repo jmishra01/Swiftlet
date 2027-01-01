@@ -1,8 +1,10 @@
 //! Parsing without a tree: user code turns tokens and rules directly into its own values.
 
-use crate::ast::{Ast, drop_all};
+use crate::ast::{Ast, NodeName, drop_all};
 use crate::error::{ParseError, SwiftletError};
+use crate::span::Span;
 use std::iter::FusedIterator;
+use std::ops::Range;
 use std::vec::Drain;
 
 /// The text of a token and where it is.
@@ -83,11 +85,20 @@ pub trait Actions<'t> {
 }
 
 /// The values of the children of a rule, from left to right.
-pub struct Children<'a, V>(Drain<'a, Tagged<V>>);
+pub struct Children<'a, V> {
+    values: Drain<'a, Tagged<V>>,
+    span: Span,
+}
 
 impl<'a, V> Children<'a, V> {
-    pub(crate) fn new(values: Drain<'a, Tagged<V>>) -> Self {
-        Self(values)
+    pub(crate) fn new(values: Drain<'a, Tagged<V>>, span: Span) -> Self {
+        Self { values, span }
+    }
+
+    /// Returns the bytes of the text that the rule matched, or `None` if it matched no token. See
+    /// [`Ast::span`].
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.span.range()
     }
 }
 
@@ -96,18 +107,18 @@ impl<V> Iterator for Children<'_, V> {
 
     #[inline]
     fn next(&mut self) -> Option<V> {
-        self.0.next().map(|child| child.value)
+        self.values.next().map(|child| child.value)
     }
 
     fn size_hint(&self) -> (usize, Option<usize>) {
-        self.0.size_hint()
+        self.values.size_hint()
     }
 }
 
 impl<V> DoubleEndedIterator for Children<'_, V> {
     #[inline]
     fn next_back(&mut self) -> Option<V> {
-        self.0.next_back().map(|child| child.value)
+        self.values.next_back().map(|child| child.value)
     }
 }
 
@@ -151,7 +162,7 @@ pub(crate) fn run_on_tree<'t, A: Actions<'t>>(
     enum Task<'a> {
         Visit(&'a Ast),
         /// Build a rule from the values since this index.
-        Build(&'a str, usize),
+        Build(&'a NodeName, usize),
     }
 
     let mut run = || {
@@ -170,7 +181,7 @@ pub(crate) fn run_on_tree<'t, A: Actions<'t>>(
                     continue;
                 }
                 Task::Build(name, first) => {
-                    actions.rule(name, Children::new(values.drain(first..)))?
+                    actions.rule(name, Children::new(values.drain(first..), name.span))?
                 }
             };
             values.push(Tagged { value, rule: None });
