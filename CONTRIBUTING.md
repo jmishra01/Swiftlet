@@ -19,7 +19,7 @@ its own for bug fixes, named after its first two numbers: 0.12.0, 0.12.1 and so 
 | Branch | Takes | Becomes |
 |---|---|---|
 | `main` | features, speedups, fixes, documentation | the next version, such as 0.13.0 |
-| `release/0.12` | only fixes, once 0.12.0 is released | 0.12.1 and later |
+| `release/0.12` | only fixes | 0.12.1 and later |
 
 - The branch starts at the line's first tag: `git push origin 'v0.12.0^{commit}:refs/heads/release/0.12'`.
 - A fix goes to `main` first. Then copy its commits to each line that needs it, in a pull request whose base is that release
