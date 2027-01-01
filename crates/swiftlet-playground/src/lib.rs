@@ -139,7 +139,7 @@ fn run(
         .map_err(|error| grammar_failure(error.to_string()))?
         .parser(config)
         .parse(text)
-        .map_err(|error| failure(error, text, &offsets))?;
+        .map_err(|error| failure(error, &offsets))?;
     flatten(&ast, &offsets).ok_or_else(|| Failure {
         source: Source::Engine,
         ..grammar_failure(format!(
@@ -203,26 +203,26 @@ fn grammar_failure(message: String) -> Failure {
     }
 }
 
-fn failure(error: SwiftletError, text: &str, offsets: &[usize]) -> Failure {
+fn failure(error: SwiftletError, offsets: &[usize]) -> Failure {
+    let hint = error.hint();
+    let is_at_end = error.unexpected().is_none();
+    let mut expected = error.expected_names().to_vec();
     match error {
         SwiftletError::Lexer(LexerError::Tokenization {
             location,
             line,
             column,
-            mut expected,
             ..
         })
         | SwiftletError::Parse(ParseError::FailedToParse {
             location,
             line,
             column,
-            mut expected,
             ..
         }) => {
             expected.sort();
             expected.dedup();
-            let rest = text.get(location..).unwrap_or_default();
-            let message = if rest.trim().is_empty() {
+            let message = if is_at_end {
                 "The text ended before the parser was finished"
             } else if expected.is_empty() {
                 "The text should have ended here"
@@ -231,7 +231,10 @@ fn failure(error: SwiftletError, text: &str, offsets: &[usize]) -> Failure {
             };
             Failure {
                 source: Source::Text,
-                message: message.to_string(),
+                message: hint.map_or_else(
+                    || message.to_string(),
+                    |hint| format!("{message}\nHint: {hint}"),
+                ),
                 offset: Some(at(offsets, location)),
                 line: Some(line),
                 column: Some(column),
@@ -239,8 +242,10 @@ fn failure(error: SwiftletError, text: &str, offsets: &[usize]) -> Failure {
             }
         }
         // Conflicts and missing rules only show up here, but the grammar is what needs fixing.
-        SwiftletError::Parse(ParseError::Conflict { description }) => grammar_failure(format!(
-            "The grammar has a conflict: {description}. Earley can parse this grammar as it is."
+        SwiftletError::Parse(ParseError::Conflict {
+            description, hint, ..
+        }) => grammar_failure(format!(
+            "The grammar has a conflict: {description}.\nHint: {hint}"
         )),
         SwiftletError::Parse(ParseError::RuleNotFound(rule)) => {
             grammar_failure(format!("The grammar has no rule named \"{rule}\""))
@@ -340,8 +345,10 @@ mod tests {
             assert_eq!(error.source, Source::Grammar);
             assert_eq!(
                 error.message,
-                "The grammar has a conflict: reduce by `expr -> expr \"-\" expr` or shift before \"-\". \
-                 Earley can parse this grammar as it is."
+                "The grammar has a conflict: after `expr \"-\" expr` and before \"-\", the parser can \
+                 finish `expr -> expr \"-\" expr` (reduce) or read on (shift).\n\
+                 Hint: add `%left \"-\"` to the grammar to group from the left, or `%right \"-\"` to \
+                 group from the right. Earley accepts this grammar as it is."
             );
         }
     }

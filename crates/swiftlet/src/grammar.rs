@@ -68,6 +68,11 @@ impl RuleMeta {
         self.is_helper
     }
 
+    /// Returns whether this is the rule behind an `expansion -> name` alias.
+    pub(crate) fn is_alias(&self) -> bool {
+        self.is_alias
+    }
+
     /// Returns the priority the grammar gives this rule; an alias has none of its own.
     pub(crate) fn declared_priority(&self) -> usize {
         if self.is_alias { 0 } else { self.priority }

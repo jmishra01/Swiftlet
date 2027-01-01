@@ -2,7 +2,13 @@
 
 ### Unreleased
 
+### Added
+- Rust: `SwiftletError::hint` returns the suggestion in a message, `SwiftletError::unexpected` the word that does not fit, and `SwiftletError::expected_names` and `SwiftletError::expectation` what could have come next, such as `"+", "-" or NUMBER`. They are for programs that write their own messages.
+
 ### Changed
+- A parse error says what was found, and names what was expected as the grammar does: `unexpected "x". Expected "(" or NUMBER.` instead of `Expected one of: ["(", "\\d+"]`. It suggests a fix for a misspelled keyword, for upper and lower case, and for spaces that the grammar does not ignore. The message is now the same for all algorithms.
+- A conflict message shows symbols that lead to the conflict, says what the parser could do there, and suggests a fix, such as ``add `%left "+"` to the grammar``. This includes the warning in Python and the compiler error of `grammar!`.
+- Rust: `ParseError::Conflict` has the new field `hint`, and `ParseError::FailedToParse` and `LexerError::Tokenization` have `details`. All three are `#[non_exhaustive]`, so a pattern for them needs `..`.
 - Threads that share a parser no longer slow each other down. On a SQL grammar, six threads with one LALR parser parse about twice as many texts per second. With Earley, this helps most for ambiguous grammars: with `Ambiguity::Explicit`, four threads that shared a parser were slower than one. Each thread now has its own regexes and names, which takes a little more memory.
 
 ### Performance

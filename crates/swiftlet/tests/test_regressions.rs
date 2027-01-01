@@ -353,7 +353,7 @@ fn check_reports_grammar_problems() {
         .unwrap_err()
         .to_string();
     assert!(
-        message.contains("reduce by `e -> e \"+\" e` or shift before \"+\""),
+        message.contains("finish `e -> e \"+\" e` (reduce) or read on (shift)"),
         "{message}"
     );
     assert!(build(ambiguous, "start", Algorithm::Earley).is_ok());
@@ -481,11 +481,11 @@ fn leftover_input_is_named_in_the_error() {
     for parser in backends("start: \"a\"") {
         let message = parser.parse("ab").unwrap_err().to_string();
         assert!(
-            message.contains("Expected the end of the input."),
+            message.contains("unexpected \"b\". Expected the end of the text."),
             "{message}"
         );
         let message = parser.parse("b").unwrap_err().to_string();
-        assert!(message.contains("Expected one of: [\"a\"]"), "{message}");
+        assert!(message.contains("Expected \"a\"."), "{message}");
     }
 }
 

@@ -115,11 +115,13 @@ fn build_parser(
         .map_err(|e| PyValueError::new_err(e.to_string()))?;
     match parser.check() {
         Ok(()) => {}
-        Err(SwiftletError::Parse(ParseError::Conflict { description })) => {
+        Err(SwiftletError::Parse(ParseError::Conflict {
+            description, hint, ..
+        })) => {
             let algorithm = algorithm.to_ascii_uppercase();
             let message = format!(
-                "{algorithm} conflict: {description}. Text that runs into it will not parse; use a rule \
-                 priority or algorithm='earley'."
+                "{algorithm} conflict: {description}. Text that runs into it will not parse.\n\
+                 Hint: {hint}"
             );
             let message = CString::new(message.replace('\0', " "))?;
             PyErr::warn(py, &py.get_type::<PyUserWarning>(), &message, 1)?;

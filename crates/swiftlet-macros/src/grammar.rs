@@ -161,9 +161,11 @@ impl Grammar {
         } = &self.options;
         let or_text = |span: Option<Span>| span.unwrap_or_else(|| self.text.span());
         match error {
-            SwiftletError::Parse(ParseError::Conflict { description }) => Error::new(
+            SwiftletError::Parse(ParseError::Conflict {
+                description, hint, ..
+            }) => Error::new(
                 or_text(algorithm.as_ref().map(Ident::span)),
-                format!("the grammar has a conflict: {description}"),
+                format!("the grammar has a conflict: {description}\nhint: {hint}"),
             ),
             SwiftletError::Parse(ParseError::RuleNotFound(rule)) => Error::new(
                 or_text(start.as_ref().map(LitStr::span)),

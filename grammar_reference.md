@@ -414,7 +414,7 @@ The parser has read `expr "+" expr` and `"*"` comes next. It can finish the rule
     higher, it reads on.
 -   On the same level, `%left` finishes the rule and `%right` reads on.
 -   If either has no precedence, the directives do not decide. CLR and LALR report a conflict
-    as usual.
+    as usual. The message says where the conflict is and suggests a line that settles it.
 
 A group works as if its choices were written out: `expr ("+" | "*") expr` is the same as
 `expr "+" expr | expr "*" expr`. Terminals inside a named rule, such as `op: "+" | "-"`, do not

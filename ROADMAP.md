@@ -8,7 +8,6 @@ All items planned here are done. The next ones will come from the lists below.
 
 ## Medium term
 
-- **Better error messages.** Improve messages for grammar conflicts and parse errors, with suggestions for how to fix them.
 - **Same behaviour in every language.** Keep the Rust, Python and JavaScript (`swiftlet-js`) bindings on the same grammar behaviour, checked by one shared test suite.
 - **Lark feature gaps.** Find the Lark features that users rely on and Swiftlet does not yet have, using [`lark_migration.md`](lark_migration.md) as the guide.
 - **Compile-time checks beyond CLR and LALR.** Extend the `grammar!` macro's checks and generated code to more cases where this is possible.
