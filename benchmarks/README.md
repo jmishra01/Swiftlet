@@ -24,7 +24,7 @@ python benchmarks/python/compare_lark.py
 
 The numbers below were measured on 1 January 2027 on an Apple M1 Pro with macOS 27.3, Lark 1.3.1 and CPython 3.14.10.
 Other programs were running, so each time is the lowest of eight runs of the script with `--seconds 0.12`. Swiftlet is
-built from `main` after version 0.10.2 (commit `74d1308`), which is not released yet. There are also numbers for
+built from commit `74d1308`, shortly before version 0.11.0. There are also numbers for
 [older versions](#older-versions).
 
 #### LALR
