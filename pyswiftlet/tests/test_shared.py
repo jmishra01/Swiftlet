@@ -52,7 +52,10 @@ class SharedTests(unittest.TestCase):
     def check_text(self, parser: Swiftlet, case: dict[str, Any]) -> None:
         text = case["text"]
         if "tree" in case:
-            self.assertEqual(self.to_json(parser.parse(text), text), case["tree"])
+            tree = parser.parse(text)
+            self.assertEqual(self.to_json(tree, text), case["tree"])
+            if "positions" in case:
+                self.assertEqual(self.positions(tree, text), case["positions"])
             return
         with self.assertRaises(ParseError) as caught:
             parser.parse(text)
@@ -68,12 +71,23 @@ class SharedTests(unittest.TestCase):
         self.assertEqual((raised.line, raised.column), (error["line"], error["column"]))
         self.assertEqual(raised.hint, error.get("hint"))
 
+    def positions(self, node: Tree | Token, text: str) -> list[Any]:
+        if isinstance(node, Token):
+            return []
+        try:
+            matched = text[node.get_start() : node.get_end()]
+            found = [node.get_name(), matched, node.get_line() + 1, node.get_column() + 1]
+        except RuntimeError:
+            found = [node.get_name(), None]
+        return [found, *(tree for child in node for tree in self.positions(child, text))]
+
     def to_json(self, node: Tree | Token, text: str) -> Any:
         if isinstance(node, Tree):
             return [node.get_name(), *(self.to_json(child, text) for child in node)]
         start = node.get_start()
         self.assertEqual(text[start : node.get_end()], node.get_word())
         self.assertEqual(text.count("\n", 0, start), node.get_line())
+        self.assertEqual(start - (text.rfind("\n", 0, start) + 1), node.get_column())
         return {node.get_terminal(): node.get_word()}
 
 

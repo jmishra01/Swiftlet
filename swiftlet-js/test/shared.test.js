@@ -17,9 +17,19 @@ function toCase(node, text) {
 	return { [node.name]: node.text };
 }
 
-function checkText(parser, { text, tree, error }) {
+/** Lists all trees with their positions, like the cases do. */
+function positions(node, text) {
+	if (node.type === 'token') return [];
+	const { name, start, end, line, column } = node;
+	const found = start === null ? [name, null] : [name, text.slice(start, end), line, column];
+	return [found, ...node.children.flatMap((child) => positions(child, text))];
+}
+
+function checkText(parser, { text, tree, positions: expectedPositions, error }) {
 	if (tree) {
-		assert.deepEqual(toCase(parser.parse(text), text), tree, text);
+		const node = parser.parse(text);
+		assert.deepEqual(toCase(node, text), tree, text);
+		if (expectedPositions) assert.deepEqual(positions(node, text), expectedPositions, text);
 		return;
 	}
 	const { line, column, unexpected, expected, hint } = error;

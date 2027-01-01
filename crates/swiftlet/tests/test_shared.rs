@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 use std::path::Path;
 use swiftlet::error::{ParseError, SwiftletError};
-use swiftlet::{Algorithm, Ambiguity, Ast, Parser, ParserConfig, Swiftlet};
+use swiftlet::{Algorithm, Ambiguity, Ast, Parser, ParserConfig, Swiftlet, line_column};
 
 const KEYS: [&str; 9] = [
     "name",
@@ -89,7 +89,12 @@ fn check_text(parser: &Parser, algorithm: &str, case: &Value) {
     let text = case["text"].as_str().unwrap();
     let place = format!("{algorithm}, {text:?}");
     match (parser.parse(text), &case["error"]) {
-        (Ok(ast), Value::Null) => assert_eq!(to_json(&ast, text), case["tree"], "{place}"),
+        (Ok(ast), Value::Null) => {
+            assert_eq!(to_json(&ast, text), case["tree"], "{place}");
+            if let Some(expected) = case.get("positions") {
+                assert_eq!(&positions(&ast, text), expected, "{place}");
+            }
+        }
         (Err(error), Value::Object(expected)) => {
             let message = error.to_string();
             let wanted = format!(
@@ -106,6 +111,21 @@ fn check_text(parser: &Parser, algorithm: &str, case: &Value) {
         (Ok(ast), _) => panic!("{place} should not parse: {ast:?}"),
         (Err(error), _) => panic!("{place}: {error}"),
     }
+}
+
+fn positions(ast: &Ast, text: &str) -> Value {
+    let trees = ast
+        .iter_all()
+        .filter_map(|node| Some((node.tree_name()?, node.span())));
+    trees
+        .map(|(name, span)| match span {
+            Some(span) => {
+                let (line, column) = line_column(text, span.start);
+                json!([name, text[span], line, column])
+            }
+            None => json!([name, null]),
+        })
+        .collect()
 }
 
 fn to_json(ast: &Ast, text: &str) -> Value {

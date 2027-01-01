@@ -23,15 +23,18 @@ const token = (name, text, start) => ({
 for (const algorithm of ['earley', 'clr', 'lalr']) {
 	test(`${algorithm} builds a nested tree`, async () => {
 		const parser = await Swiftlet.create(GRAMMAR, { algorithm });
+		const place = { start: 0, end: 6, line: 1, column: 1 };
 		assert.deepEqual(parser.parse('1 + 23'), {
 			type: 'tree',
 			name: 'start',
+			...place,
 			children: [
 				{
 					type: 'tree',
 					name: 'add',
+					...place,
 					children: [
-						{ type: 'tree', name: 'expr', children: [token('INT', '1', 0)] },
+						{ type: 'tree', name: 'expr', ...place, end: 1, children: [token('INT', '1', 0)] },
 						token('+', '+', 2),
 						token('INT', '23', 4)
 					]

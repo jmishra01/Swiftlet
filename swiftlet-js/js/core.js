@@ -56,10 +56,11 @@ function build(nodes, text) {
 	const root = { children: [] };
 	/** The children of the last tree at each depth, starting with the root's parent. */
 	const open = [root.children];
-	for (const [depth, name, start, end, line, column] of nodes) {
-		if (start === undefined) {
+	for (const [depth, name, start = null, end = null, line = null, column = null, count] of nodes) {
+		// Only trees have a number of children, or no position.
+		if (count !== undefined || start === null) {
 			const children = [];
-			open[depth].push({ type: 'tree', name, children });
+			open[depth].push({ type: 'tree', name, children, start, end, line, column });
 			open[depth + 1] = children;
 		} else {
 			open[depth].push({ type: 'token', name, text: text.slice(start, end), start, end, line, column });

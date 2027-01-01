@@ -84,6 +84,7 @@ measured and how to run them yourself.
 * Display each step of parser, when debug set true.
 * Line and column tracking.
 * Optional memory limit for each parse (`max_memory`), for text or grammars that you do not trust.
+* Knows the position of every tree and token in the text (`Ast::span` and `line_column`).
 * Optionally leaves strings such as `"+"` out of the tree (`keep_all_tokens: false`), as Lark does.
 
 ## Example

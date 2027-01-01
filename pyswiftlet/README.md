@@ -191,6 +191,15 @@ print(tree.get_name())
 print(tree.get_children()[0].get_children()[0].get_word())
 ```
 
+Trees and tokens know where they are, so that you can point at a part of the text:
+
+| Method | Meaning |
+|---|---|
+| `get_start()`, `get_end()` | Offsets in characters, so `text[tree.get_start():tree.get_end()]` is everything that the rule matched. This includes strings that were left out of the tree |
+| `get_line()`, `get_column()` | Where it starts. Both count from 0 |
+
+If a rule matched nothing, its tree has no position, and these methods raise a `RuntimeError`.
+
 ### Errors
 
 A text that does not match the grammar raises a `ParseError`, which is a `ValueError`. The message shows the place. To mark it

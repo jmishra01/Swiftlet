@@ -65,11 +65,13 @@ mod parser_frontends;
 pub mod preclude;
 mod reserved;
 mod scanner;
+mod span;
 mod transform;
 
 pub use crate::ast::Ast;
 pub use crate::grammar::Algorithm;
 pub use crate::lexer::Token;
+pub use crate::span::line_column;
 
 use crate::actions::Actions;
 use crate::engine::ParserEngine;

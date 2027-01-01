@@ -59,11 +59,12 @@ Create a parser once and use it for many texts: loading the grammar is the slow 
 A tree is made of plain objects:
 
 ```js
-{ type: 'tree', name: 'add', children: [...] }
+{ type: 'tree', name: 'add', children: [...], start: 0, end: 6, line: 1, column: 1 }
 { type: 'token', name: 'INT', text: '10', start: 0, end: 2, line: 1, column: 1 }
 ```
 
-`start` and `end` are string indexes, so `input.slice(start, end)` is the token's text.
+`start` and `end` are string indexes, so `input.slice(start, end)` is the text of the token, or everything that the rule
+matched. This includes strings that were left out of the tree. All four are `null` if the rule matched nothing.
 
 ## Options
 

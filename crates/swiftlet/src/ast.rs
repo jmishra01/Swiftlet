@@ -1,8 +1,11 @@
 use crate::lexer::Token;
+use crate::span::Span;
 use rustc_hash::FxHashMap;
+use std::cmp::Ordering;
 use std::collections::VecDeque;
 use std::fmt::{Debug, Display, Formatter};
-use std::ops::Deref;
+use std::hash::{Hash, Hasher};
+use std::ops::{Deref, Range};
 use std::sync::Arc;
 
 /// Separates an alias from the number that keeps its rule name unique. Rule names cannot
@@ -20,13 +23,59 @@ pub(crate) fn is_hidden_name(name: &str) -> bool {
 }
 
 /// The name of a tree node. All nodes that a rule builds share its text, so cloning is cheap.
-#[derive(Clone, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct NodeName(Arc<str>);
+///
+/// In a tree that a parser built, it also holds the position of its node, for [`Ast::span`]. Names
+/// are equal if their text is, no matter where their nodes are.
+#[derive(Clone)]
+pub struct NodeName {
+    text: Arc<str>,
+    pub(crate) span: Span,
+}
 
 impl NodeName {
     /// Returns the name as a string slice.
     pub fn as_str(&self) -> &str {
-        &self.0
+        &self.text
+    }
+
+    /// Returns the position of the node with this name. See [`Ast::span`].
+    pub fn span(&self) -> Option<Range<usize>> {
+        self.span.range()
+    }
+
+    /// Returns the name for a node at `span`.
+    #[inline]
+    pub(crate) fn at(&self, span: Span) -> Self {
+        Self {
+            text: self.text.clone(),
+            span,
+        }
+    }
+}
+
+impl PartialEq for NodeName {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for NodeName {}
+
+impl Hash for NodeName {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.text.hash(state);
+    }
+}
+
+impl PartialOrd for NodeName {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for NodeName {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.text.cmp(&other.text)
     }
 }
 
@@ -34,19 +83,25 @@ impl Deref for NodeName {
     type Target = str;
 
     fn deref(&self) -> &str {
-        &self.0
+        &self.text
     }
 }
 
 impl From<&str> for NodeName {
     fn from(name: &str) -> Self {
-        Self(name.into())
+        Self {
+            text: name.into(),
+            span: Span::NONE,
+        }
     }
 }
 
 impl From<String> for NodeName {
     fn from(name: String) -> Self {
-        Self(name.into())
+        Self {
+            text: name.into(),
+            span: Span::NONE,
+        }
     }
 }
 
@@ -98,7 +153,7 @@ impl Ast {
                             alias
                         }
                     };
-                    *name = alias;
+                    *name = alias.at(name.span);
                 }
                 pending.extend(children);
             }
@@ -126,6 +181,22 @@ impl Ast {
         match self {
             Ast::Token(tok) => Some(tok),
             _ => None,
+        }
+    }
+
+    /// Returns the bytes of the parsed text that this node stands for.
+    ///
+    /// For a tree, this is everything that its rule matched, from the first token to the last one,
+    /// also if strings such as `"("` were left out of the tree. Ignored text before and after it
+    /// does not count.
+    ///
+    /// Returns `None` if the rule matched no token at all, for trees that no parser built, and for
+    /// trees after the first 4 GiB of a text. [`line_column`](crate::line_column) turns an offset
+    /// into a line and a column.
+    pub fn span(&self) -> Option<Range<usize>> {
+        match self {
+            Ast::Token(token) => Some(token.start()..token.end()),
+            Ast::Tree(name, _) => name.span(),
         }
     }
 

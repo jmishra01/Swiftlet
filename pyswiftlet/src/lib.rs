@@ -7,8 +7,9 @@ use rustc_hash::FxHashMap;
 use std::collections::VecDeque;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use swiftlet::{
     Ambiguity as RustAmbiguity, Parser as RustParser, ParserConfig, Swiftlet as RustSwiftlet,
     Token as RustToken,
@@ -190,20 +191,52 @@ fn build_parser(
 }
 
 // ---------------------------------------------------------------------------
+// Source
+// ---------------------------------------------------------------------------
+
+/// A parsed text, which its tokens and trees keep alive.
+struct Source {
+    text: String,
+    /// The offset of each line in characters. Most programs never ask for a column.
+    lines: OnceLock<Vec<usize>>,
+}
+
+impl Source {
+    fn new(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            lines: OnceLock::new(),
+        }
+    }
+
+    /// Returns the line and the column of an offset in characters, both counted from 0.
+    fn line_column(&self, offset: usize) -> (usize, usize) {
+        let lines = self.lines.get_or_init(|| {
+            let breaks = self.text.chars().enumerate().filter(|(_, ch)| *ch == '\n');
+            std::iter::once(0)
+                .chain(breaks.map(|(at, _)| at + 1))
+                .collect()
+        });
+        let line = lines.partition_point(|start| *start <= offset) - 1;
+        (line, offset - lines[line])
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Token
 // ---------------------------------------------------------------------------
 
 /// The text of a token.
 enum Word {
-    /// Borrowed from the parsed text, which the token keeps alive.
-    Parsed(RustToken),
+    /// These bytes of the parsed text.
+    Parsed(Arc<Source>, Range<usize>),
     Owned(String),
 }
 
 impl Word {
     fn as_str(&self) -> &str {
         match self {
-            Word::Parsed(token) => token.word(),
+            Word::Parsed(source, range) => &source.text[range.clone()],
             Word::Owned(word) => word,
         }
     }
@@ -268,6 +301,18 @@ impl Token {
         self.line
     }
 
+    /// Returns the column in characters, counted from 0 like the line.
+    ///
+    /// Raises a `RuntimeError` if no parser created the token, since it does not know its text.
+    fn get_column(&self) -> PyResult<usize> {
+        match &self.word {
+            Word::Parsed(source, _) => Ok(source.line_column(self.start).1),
+            Word::Owned(_) => Err(PyRuntimeError::new_err(
+                "only tokens from a parser have a column",
+            )),
+        }
+    }
+
     fn __len__(&self) -> usize {
         self.word.as_str().chars().count()
     }
@@ -326,6 +371,16 @@ pub struct Tree {
     /// Shared by all trees of a parse that have the same name.
     name: Py<PyString>,
     children: Vec<Py<PyAny>>,
+    /// Where a parser found it. `None` for other trees, which go by the tokens in them.
+    place: Option<Place>,
+}
+
+/// What the rule of a tree matched.
+#[derive(Clone)]
+struct Place {
+    source: Arc<Source>,
+    /// In characters, or `None` if the rule matched no token.
+    range: Option<(usize, usize)>,
 }
 
 #[pymethods]
@@ -336,6 +391,7 @@ impl Tree {
         Self {
             name: PyString::new(py, &name).unbind(),
             children,
+            place: None,
         }
     }
 
@@ -403,18 +459,34 @@ impl Tree {
         self.children.last().map(|c| c.clone_ref(py))
     }
 
-    /// Returns the start offset, in characters, of the first descendant token.
+    /// Returns where the text that the rule matched starts, in characters. This includes strings
+    /// that were left out of the tree.
     ///
-    /// Raises a `RuntimeError` if there is no token.
+    /// Raises a `RuntimeError` if the rule matched no token. A tree that no parser built starts
+    /// where the first tree or token in it does.
     fn get_start(&self, py: Python<'_>) -> PyResult<usize> {
-        self.edge_token(py, true).map(|token| token.get().start)
+        self.edge(py, true).map(|edge| edge.offset())
     }
 
-    /// Returns the end offset, in characters, of the last descendant token.
-    ///
-    /// Raises a `RuntimeError` if there is no token.
+    /// Returns where the text that the rule matched ends, in characters. See `get_start`.
     fn get_end(&self, py: Python<'_>) -> PyResult<usize> {
-        self.edge_token(py, false).map(|token| token.get().end)
+        self.edge(py, false).map(|edge| edge.offset())
+    }
+
+    /// Returns the line where the tree starts, counted from 0. See `get_start`.
+    fn get_line(&self, py: Python<'_>) -> PyResult<usize> {
+        Ok(match self.edge(py, true)? {
+            Edge::Tree(source, start) => source.line_column(start).0,
+            Edge::Token(token, _) => token.get().line,
+        })
+    }
+
+    /// Returns the column where the tree starts, in characters and counted from 0. See `get_start`.
+    fn get_column(&self, py: Python<'_>) -> PyResult<usize> {
+        match self.edge(py, true)? {
+            Edge::Tree(source, start) => Ok(source.line_column(start).1),
+            Edge::Token(token, _) => token.get().get_column(),
+        }
     }
 
     /// Yield this tree and all descendant `Tree` nodes in breadth-first order.
@@ -465,6 +537,24 @@ impl Tree {
     }
 }
 
+/// Where a tree starts or ends.
+enum Edge<'py> {
+    /// At this offset, as the parser found out.
+    Tree(Arc<Source>, usize),
+    /// At this end of a token in the tree.
+    Token(Bound<'py, Token>, bool),
+}
+
+impl Edge<'_> {
+    fn offset(&self) -> usize {
+        match self {
+            Edge::Tree(_, offset) => *offset,
+            Edge::Token(token, true) => token.get().start,
+            Edge::Token(token, false) => token.get().end,
+        }
+    }
+}
+
 // Trees can be nested deeper than the stack allows recursion for, so none of this recurses.
 impl Tree {
     fn is_named(&self, py: Python<'_>, name: &str) -> PyResult<bool> {
@@ -476,6 +566,7 @@ impl Tree {
         let tree = Tree {
             name: self.name.clone_ref(py),
             children: self.children.iter().map(|c| c.clone_ref(py)).collect(),
+            place: self.place.clone(),
         };
         Ok(Py::new(py, tree)?.into_any())
     }
@@ -497,8 +588,19 @@ impl Tree {
         None
     }
 
-    /// Returns the first token below this tree, or the last one. Trees without tokens are skipped.
-    fn edge_token<'py>(&self, py: Python<'py>, is_first: bool) -> PyResult<Bound<'py, Token>> {
+    /// Returns where this tree starts or ends. A tree that no parser built goes by the first or
+    /// last child that has a position.
+    fn edge<'py>(&self, py: Python<'py>, is_first: bool) -> PyResult<Edge<'py>> {
+        let no_position =
+            || PyRuntimeError::new_err("the tree has no tokens, so it has no position");
+        let edge_of = |place: &Place| {
+            let (start, end) = place.range?;
+            let offset = if is_first { start } else { end };
+            Some(Edge::Tree(place.source.clone(), offset))
+        };
+        if let Some(place) = &self.place {
+            return edge_of(place).ok_or_else(no_position);
+        }
         let child_at = |children: &[Py<PyAny>], index: usize| {
             let child = if is_first {
                 children.get(index)
@@ -523,18 +625,27 @@ impl Tree {
             };
             match child {
                 Some(child) => match child.cast_into::<Tree>() {
-                    Ok(tree) => open.push((tree, 0)),
+                    Ok(tree) => {
+                        let place = tree.borrow().place.clone();
+                        match place {
+                            None => open.push((tree, 0)),
+                            Some(place) => {
+                                if let Some(edge) = edge_of(&place) {
+                                    return Ok(edge);
+                                }
+                            }
+                        }
+                    }
                     Err(other) => {
                         return other
                             .into_inner()
                             .cast_into::<Token>()
+                            .map(|token| Edge::Token(token, is_first))
                             .map_err(|_| PyRuntimeError::new_err("expected Tree or Token child"));
                     }
                 },
                 None if open.pop().is_none() => {
-                    return Err(PyRuntimeError::new_err(
-                        "the tree has no tokens, so it has no position",
-                    ));
+                    return Err(no_position());
                 }
                 None => {}
             }
@@ -747,6 +858,16 @@ impl CharOffsets {
     fn get(&self, byte: usize) -> usize {
         self.by_byte.get(byte).copied().unwrap_or(byte)
     }
+
+    /// Returns where the node with this name is.
+    fn place(&self, source: &Arc<Source>, name: &NodeName) -> Place {
+        Place {
+            source: source.clone(),
+            range: name
+                .span()
+                .map(|span| (self.get(span.start), self.get(span.end))),
+        }
+    }
 }
 
 /// Python strings for the rule and terminal names of one tree, each created only once.
@@ -791,6 +912,7 @@ trait Builder {
 
 /// Builds `Tree` and `Token` objects.
 struct TreeBuilder {
+    source: Arc<Source>,
     offsets: CharOffsets,
     names: Names,
 }
@@ -802,7 +924,7 @@ impl Builder for TreeBuilder {
             end: self.offsets.get(token.end()),
             line: token.line(),
             terminal: self.names.of_terminal(py, &token),
-            word: Word::Parsed(token),
+            word: Word::Parsed(self.source.clone(), token.start()..token.end()),
         };
         Ok(Some(Py::new(py, token)?.into_any()))
     }
@@ -813,8 +935,12 @@ impl Builder for TreeBuilder {
         name: &NodeName,
         children: Vec<Py<PyAny>>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let name = self.names.of_rule(py, name);
-        Ok(Some(Py::new(py, Tree { name, children })?.into_any()))
+        let tree = Tree {
+            place: Some(self.offsets.place(&self.source, name)),
+            name: self.names.of_rule(py, name),
+            children,
+        };
+        Ok(Some(Py::new(py, tree)?.into_any()))
     }
 }
 
@@ -989,7 +1115,7 @@ impl<'t, 'py> Handlers<'t, 'py> {
         &mut self,
         rule: &str,
         children: Vec<Py<PyAny>>,
-        name: impl FnOnce() -> Py<PyString>,
+        label: impl FnOnce() -> (Py<PyString>, Option<Place>),
     ) -> PyResult<Option<Py<PyAny>>> {
         let py = self.transformer.py();
         let method = match self.methods.get(rule) {
@@ -1000,17 +1126,22 @@ impl<'t, 'py> Handlers<'t, 'py> {
                 self.methods.entry(rule.to_string()).or_insert(method)
             }
         };
+        let new_tree = |children| {
+            let (name, place) = label();
+            let tree = Tree {
+                name,
+                children,
+                place,
+            };
+            Py::new(py, tree)
+        };
         let Some((method, arguments)) = method else {
-            let name = name();
-            return Ok(Some(Py::new(py, Tree { name, children })?.into_any()));
+            return Ok(Some(new_tree(children)?.into_any()));
         };
         let value = match arguments {
             Arguments::List => method.call1((PyList::new(py, children)?,)),
             Arguments::Inline => method.call1(PyTuple::new(py, children)?),
-            Arguments::Tree => {
-                let name = name();
-                method.call1((Py::new(py, Tree { name, children })?,))
-            }
+            Arguments::Tree => method.call1((new_tree(children)?,)),
         };
         Ok(self.keep(value?))
     }
@@ -1024,6 +1155,9 @@ impl<'t, 'py> Handlers<'t, 'py> {
 struct ValueBuilder<'t, 'py> {
     handlers: Handlers<'t, 'py>,
     names: Names,
+    source: Arc<Source>,
+    /// Only needed if the transformer gets trees.
+    offsets: Option<CharOffsets>,
 }
 
 impl Builder for ValueBuilder<'_, '_> {
@@ -1039,9 +1173,16 @@ impl Builder for ValueBuilder<'_, '_> {
         name: &NodeName,
         children: Vec<Py<PyAny>>,
     ) -> PyResult<Option<Py<PyAny>>> {
-        let names = &mut self.names;
-        self.handlers
-            .tree(name.as_str(), children, || names.of_rule(py, name))
+        let Self {
+            handlers,
+            names,
+            source,
+            offsets,
+        } = self;
+        handlers.tree(name.as_str(), children, || {
+            let offsets = offsets.get_or_insert_with(|| CharOffsets::new(&source.text));
+            (names.of_rule(py, name), Some(offsets.place(source, name)))
+        })
     }
 }
 
@@ -1070,6 +1211,7 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
         children: std::vec::IntoIter<Py<PyAny>>,
         /// Where the values of its children start.
         first_value: usize,
+        place: Option<Place>,
     }
 
     let py = tree.py();
@@ -1080,6 +1222,7 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
             name: tree.name.clone_ref(py),
             children: children.into_iter(),
             first_value,
+            place: tree.place.clone(),
         }
     };
     let mut handlers = Handlers::new(transformer)?;
@@ -1101,13 +1244,16 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
             continue;
         }
         let Some(Frame {
-            name, first_value, ..
+            name,
+            first_value,
+            place,
+            ..
         }) = frames.pop()
         else {
             break;
         };
         let children = values.split_off(first_value);
-        values.extend(handlers.tree(name.to_str(py)?, children, || name.clone_ref(py))?);
+        values.extend(handlers.tree(name.to_str(py)?, children, || (name.clone_ref(py), place))?);
     }
     Ok(values.pop().unwrap_or_else(|| py.None()))
 }
@@ -1221,10 +1367,11 @@ impl Swiftlet {
     ) -> PyResult<Py<PyAny>> {
         let is_direct = transformer.map(has_default_call).transpose()?;
         let parser = &self.inner;
-        let owned_text = text.to_string();
+        let source = Arc::new(Source::new(text));
+        let parsed = source.clone();
 
         let result = py.detach(move || -> Result<Ast, ParseErr> {
-            catch_unwind(AssertUnwindSafe(|| parser.parse(&owned_text)))
+            catch_unwind(AssertUnwindSafe(|| parser.parse(&parsed.text)))
                 .map_err(|p| ParseErr::Panic(panic_payload_to_string(p)))?
                 .map_err(ParseErr::Parse)
         });
@@ -1238,12 +1385,23 @@ impl Swiftlet {
             Some(transformer) if is_direct == Some(true) => {
                 Handlers::new(transformer).and_then(|handlers| {
                     let names = Names::default();
-                    convert_to_py(py, ast, ValueBuilder { handlers, names })
+                    let builder = ValueBuilder {
+                        handlers,
+                        names,
+                        source,
+                        offsets: None,
+                    };
+                    convert_to_py(py, ast, builder)
                 })
             }
             _ => {
                 let (offsets, names) = (CharOffsets::new(text), Names::default());
-                convert_to_py(py, ast, TreeBuilder { offsets, names })
+                let builder = TreeBuilder {
+                    source,
+                    offsets,
+                    names,
+                };
+                convert_to_py(py, ast, builder)
             }
         };
         match transformer {
