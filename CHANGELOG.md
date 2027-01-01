@@ -9,6 +9,7 @@
 
 ### Fixed
 - Python: `get_start()` and `get_end()` of a `Tree` no longer fail if its first or last child has no tokens, such as the node of a rule that matched nothing. They use the first and last token that is there. A tree without any token still raises a `RuntimeError`. ([#145](https://github.com/jmishra01/Swiftlet/issues/145))
+- LALR reports the word that does not fit, and not the one after it. This went wrong if that word can follow elsewhere in the grammar. Messages of LALR also no longer list words as expected that cannot follow at that place. ([#156](https://github.com/jmishra01/Swiftlet/issues/156))
 
 ### Rust: v0.11.0 & Python: v0.11.0 & npm: v0.11.0 - 2027-01-01
 

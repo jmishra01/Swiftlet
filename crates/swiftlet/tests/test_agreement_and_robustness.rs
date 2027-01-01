@@ -244,3 +244,51 @@ fn random_rule_grammar(rng: &mut Rng) -> String {
     grammar.push_str("%import (WS, INT)\n%ignore WS\n");
     grammar
 }
+
+/// Random grammars and texts: the three algorithms report a wrong text at the same place, and with
+/// the same message.
+#[test]
+fn algorithms_agree_on_errors() {
+    let mut rng = Rng(0x1234_5678_9abc_def1);
+    let symbols = ["x", "y", "z", "\"a\"", "\"b\"", "\"c\"", "\"(\"", "\")\""];
+    let (mut errors, mut grammars) = (0, 0);
+    for _ in 0..1500 {
+        let mut grammar = String::new();
+        for name in ["start", "x", "y", "z"] {
+            let alternatives: Vec<String> = (0..1 + rng.below(3))
+                .map(|_| {
+                    let length = 1 + rng.below(3);
+                    let parts: Vec<&str> = (0..length).map(|_| rng.pick(&symbols)).collect();
+                    parts.join(" ")
+                })
+                .collect();
+            grammar += &format!("{name}: {}\n", alternatives.join(" | "));
+        }
+        // Some rules never end.
+        let Ok(swiftlet) = Swiftlet::from_str(&grammar) else {
+            continue;
+        };
+        let parsers = [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR]
+            .map(|algorithm| swiftlet.parser(ParserConfig::default().algorithm(algorithm)));
+        if parsers.iter().any(|parser| parser.check().is_err()) {
+            continue;
+        }
+        grammars += 1;
+        for _ in 0..40 {
+            let length = rng.below(7);
+            let text: String = (0..length)
+                .map(|_| rng.pick(&["a", "b", "c", "(", ")", "?"]))
+                .collect();
+            let [earley, clr, lalr] = parsers
+                .each_ref()
+                .map(|parser| parser.parse(&text).map_err(|error| error.to_string()));
+            assert_eq!(earley.is_ok(), clr.is_ok(), "{text:?}\n{grammar}");
+            assert_eq!(clr, lalr, "{text:?}\n{grammar}");
+            if let Err(error) = clr {
+                assert_eq!(earley.unwrap_err(), error, "{text:?}\n{grammar}");
+                errors += 1;
+            }
+        }
+    }
+    assert!(grammars > 100 && errors > 1000, "{grammars} {errors}");
+}
