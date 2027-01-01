@@ -163,17 +163,16 @@ SQL_COMMENT: /--[^\n]*/
 
 | Lark | Swiftlet |
 |---|---|
-| `A~3` | `A A A` |
-| `A~1..3` | `A (A A?)?` |
-| `/b/~2` in a terminal | `/b{2}/` |
 | `x: \| B` (an empty alternative) | `x: B?` |
 | `!rule: "a"` | `rule: "a"`, which keeps the token by default. With `keep_all_tokens=False`, give the string a name: `rule: A` and `A: "a"` |
 | `# comment` | `// comment` |
-| `sep{item, ","}` (a template) | write the rule out for each use |
 | `/(?<=a)b/` (looks behind the token) | not supported, change the grammar |
 
 These work as in Lark: `|`, `*`, `+`, `?`, `(...)`, `->`, `?rule`, `_rule`, `"a".."z"`, `"text"i`, the flags `imsux`,
 priorities such as `NAME.2` and `%ignore`.
+
+Since 0.10.1, counts such as `A~3` and `A~1..3` and templates such as `_sep{item, ","}` work as well. In older versions, write
+them out.
 
 `[...]` accepts the same text, but Lark puts `None` in the tree if the part is missing, and Swiftlet puts nothing. That
 is what Lark does with `maybe_placeholders=False`. If your code relies on positions, write the two cases as separate
@@ -238,12 +237,15 @@ compare the results for ambiguous grammars.
 | `token.value`, or the token itself | `token.get_word()` |
 | `token.start_pos`, `token.end_pos` | `token.get_start()`, `token.get_end()` |
 | `token.line` (starts at 1) | `token.get_line() + 1` |
+| `tree.meta.start_pos`, `tree.meta.end_pos` | `tree.get_start()`, `tree.get_end()`, see below |
 
 - **A token is not a string.** `token == "x"` is always false. Compare `token.get_word()`.
 - **Strings in a rule have other type names.** `"+"` has the type `+` in Swiftlet and `PLUS` in Lark. Keywords are the
   same in both: `"if"` has the type `IF`.
 - **There is no column.** Calculate it from the text, starting at 1 as in Lark:
   `token.get_start() - text.rfind("\n", 0, token.get_start())`
+- **The position of a tree comes from the tokens in it.** Strings that were left out do not count, and there is a
+  `RuntimeError` if the tree, or its first or last child, has no tokens.
 - **Trees are only equal to themselves.** To compare two, for example in a test, compare `str(tree)`.
 - **Trees and parsers cannot be pickled.** Create the parser again in each process.
 
@@ -259,8 +261,8 @@ compare the results for ambiguous grammars.
 
 - **Tokens arrive as plain strings,** without a type or a position. If you need those, work with the tree instead.
 - **`INT` and `DECIMAL` are converted** to `int` and `float` for you. This depends on the name of the terminal.
-- **The tree can change.** Rules without a method keep their node, and its children are replaced in the original tree.
-  Parse again if you still need the original.
+- **The tree can change in 0.10.2 and older.** Rules without a method keep their node, and its children are replaced in
+  the original tree. With these versions, parse again if you still need the original.
 - **Your exceptions are not wrapped.** Lark raises a `VisitError` around them, and Swiftlet raises them as they are.
 - **Visitors start at the top.** Lark's `Visitor` starts at the bottom. Lark's `visit_topdown` has the same order for
   parents and children.
