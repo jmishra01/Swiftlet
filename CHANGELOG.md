@@ -5,6 +5,9 @@
 ### Added
 - `%reserve NAME` keeps the keywords of a grammar out of names, so `DELETE FROM t WHERE` no longer parses with `WHERE` as an alias. `except` lists keywords that can still be names, and the error for a reserved word says that it is one. This takes the place of a lookahead with all keywords, such as `/(?!(select|from)\b)[a-z]+/`, and is about as fast. ([#182](https://github.com/jmishra01/Swiftlet/issues/182))
 
+### Performance
+- Python: trees are faster to build and to search. In our tests with a SQL query and a JSON text, `iter_subtree()` and `find_token()` take 60 to 70% less time, and `parse` 5 to 10% less. `find_data()` and `scan_values()` no longer run in Python either. A `Transformer` is faster on short texts if many rules have no method: 25 to 35% less time for the SQL query. ([#176](https://github.com/jmishra01/Swiftlet/issues/176))
+
 ### Fixed
 - npm: a text with about 14,000 or more nested levels, such as brackets, no longer crashes the package. After such a crash, no parser in the same page or process worked until it was restarted. If you parse texts that others send, please update.
 - CLR and LALR report the conflict of a broken grammar with `%left` or `%right` again, where 0.12.0 could panic. In Python, this was a `PanicException`. ([#187](https://github.com/jmishra01/Swiftlet/issues/187))

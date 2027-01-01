@@ -255,6 +255,50 @@ assert len(done) == 6
         names = [node.get_name() for node in tree.iter_subtree()]
         self.assertEqual(names, ["a", "b", "c", "d"])
 
+    def test_searches_find_the_same_nodes_in_order(self) -> None:
+        x, y, z = (Token(word, i, i + 1, 0, "XYX"[i]) for i, word in enumerate("xyz"))
+        inner = Tree("b", [y])
+        tree = Tree("a", [Tree("c", [x, inner]), z, Tree("b", [])])
+        self.assertEqual(list(tree.scan_values(lambda _: True)), [x, y, z])
+        self.assertEqual(list(tree.scan_values(pred=lambda t: t.get_word() != "y")), [x, z])
+        self.assertEqual(list(tree.find_token("X")), [x, z])
+        self.assertEqual([node.get_children() for node in tree.find_data("b")], [[], [y]])
+        self.assertEqual(list(tree.find_data("missing")), [])
+        self.assertIs(list(tree.find_data("b"))[1], inner)
+        self.assertEqual(list(tree.find_pred(lambda node: len(node) == 2)), [tree.get_children()[0]])
+
+        found = tree.find_token("X")
+        self.assertIs(iter(found), found)
+        self.assertEqual([next(found), next(found), next(found, None)], [x, z, None])
+
+    def test_trees_can_change_during_a_search(self) -> None:
+        tree = Tree("a", [Tree("b", [Tree("c", [])])])
+        names = []
+        for node in tree.iter_subtree():
+            names.append(node.get_name())
+            if node.get_name() == "b":
+                node.set_children([Tree("d", []), Tree("e", [])])
+        self.assertEqual(names, ["a", "b", "d", "e"])
+
+    def test_searches_with_other_values_in_the_tree(self) -> None:
+        token = Token("x", 0, 1, 0, "X")
+        tree = Tree("a", [1, token, None])
+        self.assertEqual(list(tree.scan_values(lambda _: True)), [1, token, None])
+        self.assertEqual(list(tree.iter_subtree()), [tree])
+        found = tree.find_token("X")
+        with self.assertRaises(AttributeError):
+            next(found)
+        # It ends with the error, as a generator does.
+        self.assertEqual(list(found), [])
+
+        def fail(_):
+            raise KeyError("no")
+
+        found = tree.scan_values(fail)
+        with self.assertRaises(KeyError):
+            next(found)
+        self.assertEqual(list(found), [])
+
     def test_precedence_directives(self) -> None:
         def grouping(node) -> str:
             if isinstance(node, Token):

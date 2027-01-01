@@ -2,7 +2,6 @@ from functools import update_wrapper
 from inspect import getattr_static
 from typing import Any, Callable, Dict, TypeVar
 from abc import ABC
-from collections import deque
 
 from ._swiftlet import ParseError, Swiftlet, Token, Tree, __version__, _transform
 
@@ -13,40 +12,9 @@ from ._swiftlet import ParseError, Swiftlet, Token, Tree, __version__, _transfor
 # Add few function in Tree class
 # ---------------------------------------------------------------------------------------------------------
 
-def _iter_subtree(self):
-    """Yield this tree and all descendant `Tree` nodes in breadth-first order."""
-    pending = deque([self])
-    while pending:
-        item = pending.popleft()
-        yield item
-        for tree in item.get_children():
-            if isinstance(tree, Tree):
-                pending.append(tree)
-
 def _find_pred(self, pred: Callable):
     """Return an iterator over subtree nodes that satisfy `pred`."""
     return filter(pred, self.iter_subtree())
-
-
-def _find_data(self, data: str):
-    """Return an iterator over subtree nodes whose name matches `data`."""
-    return self.find_pred(lambda x: x.get_name() == data)
-
-
-def _scan_values(self, pred: Callable):
-    """Yield descendant tokens for which `pred` returns `True`."""
-    pending = [self]
-    while pending:
-        node = pending.pop()
-        if isinstance(node, Tree):
-            pending.extend(reversed(node.get_children()))
-        elif pred(node):
-            yield node
-
-
-def _find_token(self, token_type: str):
-    """Yield descendant tokens whose terminal matches `token_type`."""
-    yield from self.scan_values(lambda t: t.get_terminal() == token_type)
 
 
 def _pretty_print(self, space: str = ""):
@@ -69,11 +37,7 @@ def _pretty_print(self, space: str = ""):
             child.pretty_print(space)
 
 Tree.pretty_print = _pretty_print
-Tree.iter_subtree = _iter_subtree
 Tree.find_pred = _find_pred
-Tree.find_data = _find_data
-Tree.scan_values = _scan_values
-Tree.find_token = _find_token
 
 # ---------------------------------------------------------------------------------------------------------
 
