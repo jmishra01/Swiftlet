@@ -277,3 +277,80 @@ fn long_expressions_with_priorities_group_like_with_lalr() {
         assert_eq!(grouping(&earley), grouping(&lalr), "{declarations}");
     }
 }
+
+/// `%left` can remove the only way to a state. Conflicts in that state are none.
+#[test]
+fn states_that_nothing_leads_to_have_no_conflicts() {
+    let grammar = "start: e\ne: e \"+\" e | \"-\" e \"+\" e | e | \"n\"\n%left \"+\"\n";
+    for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+        let config = ParserConfig::default().algorithm(algorithm);
+        let parser = Swiftlet::from_str(grammar).unwrap().parser(config);
+        let error = parser.check().unwrap_err().to_string();
+        assert!(error.contains("conflict: "), "{error}");
+    }
+}
+
+/// Random grammars with operators, most of them broken: nothing panics, and CLR and LALR accept
+/// only texts that fit the grammar.
+#[test]
+fn precedence_in_random_grammars_does_not_panic() {
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % limit
+    };
+    let mut texts = vec![String::new()];
+    for index in 0..121 {
+        texts.extend(["n", "+", "-"].map(|next| format!("{}{next}", texts[index])));
+    }
+    let (mut conflicts, mut parsed) = (0, 0);
+    for _ in 0..2000 {
+        let mut grammar = "start: e\n".to_string();
+        for name in ["e", "x"] {
+            let parts = [
+                "e",
+                "x",
+                "e \"+\" e",
+                "e \"-\" e",
+                "\"-\" e",
+                "\"+\"",
+                "e",
+                "\"n\"",
+            ];
+            let alternatives: Vec<String> = (0..1 + random(4))
+                .map(|_| {
+                    let parts = (0..1 + random(2)).map(|_| parts[random(parts.len())]);
+                    parts.collect::<Vec<_>>().join(" ")
+                })
+                .collect();
+            grammar += &format!("{name}: {} | \"n\"\n", alternatives.join(" | "));
+        }
+        for operator in ["+", "-"] {
+            if grammar.contains(operator) && random(3) > 0 {
+                let side = ["%left", "%right"][random(2)];
+                grammar += &format!("{side} \"{operator}\"\n");
+            }
+        }
+        // Nothing uses a rule in some of them, or the rule can never end.
+        if Swiftlet::from_str(&grammar).is_err() {
+            continue;
+        }
+        let earley = parser(&grammar, Algorithm::Earley);
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let tables = parser(&grammar, algorithm.clone());
+            if let Err(error) = tables.check() {
+                let error = error.to_string();
+                assert!(error.contains("conflict: "), "{error}\n{grammar}");
+                conflicts += 1;
+                continue;
+            }
+            for text in texts.iter().filter(|text| tables.parse(text).is_ok()) {
+                assert!(earley.parse(text).is_ok(), "{algorithm}: {text}\n{grammar}");
+                parsed += 1;
+            }
+        }
+    }
+    assert!(conflicts > 100 && parsed > 100, "{conflicts} {parsed}");
+}
