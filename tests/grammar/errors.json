@@ -23,6 +23,21 @@
     ]
   },
   {
+    "name": "a token that only fits elsewhere",
+    "grammar": [
+      "start: a \";\" | \"(\" a \")\"",
+      "a: \"x\" b | \"p\"",
+      "b: \"y\" a | \"q\""
+    ],
+    "texts": [
+      {"text": "p)", "error": {"line": 1, "column": 2, "unexpected": "\")\"", "expected": "\";\""}},
+      {"text": "xyp)", "error": {"line": 1, "column": 4, "unexpected": "\")\"", "expected": "\";\""}},
+      {"text": "(xq;", "error": {"line": 1, "column": 4, "unexpected": "\";\"", "expected": "\")\""}},
+      {"text": "p?", "error": {"line": 1, "column": 2, "unexpected": "\"?\"", "expected": "\";\""}},
+      {"text": "(p", "error": {"line": 1, "column": 3, "unexpected": "end of the text", "expected": "\")\""}}
+    ]
+  },
+  {
     "name": "a misspelled keyword",
     "grammar": [
       "start: \"select\" NAME \"from\" NAME",
