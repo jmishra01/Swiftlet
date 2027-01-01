@@ -2,9 +2,11 @@
 
 import contextlib
 import io
+import operator
 import unittest
+from typing import Any
 
-from swiftlet import Swiftlet, Transformer, Tree, Visitor
+from swiftlet import Discard, Swiftlet, Transformer, Tree, Visitor, v_args
 
 
 class TransformerTests(unittest.TestCase):
@@ -149,6 +151,126 @@ class TransformerTests(unittest.TestCase):
 
         parser = Swiftlet('start: item\nitem: "a"')
         self.assertEqual(parser.parse("a", transformer=Wrapped()), ["wrapped", "start"])
+
+    def both(self, parser: Swiftlet, text: str, transformer: Transformer) -> Any:
+        """Transforms a tree and while parsing, which must give the same result."""
+        result = transformer(parser.parse(text))
+        self.assertEqual(str(parser.parse(text, transformer=transformer)), str(result))
+        return result
+
+    def test_v_args_on_a_class(self) -> None:
+        @v_args(inline=True)
+        class Calculate(Transformer):
+            from operator import add, neg
+
+            number = float
+            sub = staticmethod(operator.sub)
+
+            @classmethod
+            def mul(cls, left, right):
+                return left * right
+
+            def div(self, left, right):
+                return self.checked(left, right)
+
+            def checked(self, left, right=1):
+                return left / right
+
+            @v_args()
+            def group(self, children):
+                return children[0]
+
+        grammar = r"""
+        ?start: sum
+        ?sum: product | sum "+" product -> add | sum "-" product -> sub
+        ?product: atom | product "*" atom -> mul | product "/" atom -> div
+        ?atom: NUMBER -> number | "-" atom -> neg | "(" sum ")" -> group
+        NUMBER: /\d+/
+        %ignore " "
+        """
+        for algorithm in ("earley", "clr", "lalr"):
+            parser = Swiftlet(grammar, algorithm=algorithm, keep_all_tokens=False)
+            self.assertEqual(self.both(parser, "2 * (3 + 4) - -1 / 4", Calculate()), 14.25)
+
+    def test_v_args_on_a_method(self) -> None:
+        class Base(Transformer):
+            @v_args(inline=True)
+            def start(self, first, *others):
+                """Joins."""
+                return first + "".join(others)
+
+            @v_args(tree=True)
+            def item(self, tree):
+                return f"<{tree.get_name()} {tree[0]}>"
+
+        class Calls(Base):
+            def start(self, children):
+                return "calls " + super().start(*children)
+
+        parser = Swiftlet("start: item+\nitem: LETTER\nLETTER: /[a-z]/")
+        self.assertEqual(self.both(parser, "ab", Base()), "<item a><item b>")
+        self.assertEqual(self.both(parser, "ab", Calls()), "calls <item a><item b>")
+        self.assertEqual(Base.start.__doc__, "Joins.")
+        self.assertEqual(Base().start("a", "b"), "ab")
+
+    def test_v_args_errors(self) -> None:
+        class TooFew(Transformer):
+            @v_args(inline=True)
+            def start(self):
+                return None
+
+        with self.assertRaises(TypeError):
+            Swiftlet('start: "a"').parse("a", transformer=TooFew())
+        with self.assertRaisesRegex(ValueError, "not both"):
+            v_args(inline=True, tree=True)
+
+    def test_discard_leaves_nodes_out(self) -> None:
+        class Clean(Transformer):
+            def comment(self, children):
+                return Discard
+
+            def SEMICOLON(self, word):
+                return Discard
+
+            def start(self, children):
+                return children
+
+        parser = Swiftlet('start: (item | comment)+\nitem: INT SEMICOLON\ncomment: "#"\nSEMICOLON: ";"\n%import INT')
+        result = self.both(parser, "#1;##2;#", Clean())
+        self.assertEqual([tree.get_children() for tree in result], [[1], [2]])
+        self.assertEqual(self.both(parser, "##", Clean()), [])
+        self.assertEqual(repr(Discard), "Discard")
+
+        class Nothing(Transformer):
+            def start(self, children):
+                return Discard
+
+        self.assertIsNone(self.both(parser, "1;", Nothing()))
+
+    def test_methods_for_terminals(self) -> None:
+        @v_args(inline=True)
+        class Terminals(Transformer):
+            WORD = "not a method"
+
+            def INT(self, word):
+                return -int(word)
+
+            def NAME(self, word):
+                return word.upper()
+
+            def PLUS(self, word):
+                raise AssertionError("the callback is used")
+
+            def start(self, *children):
+                return children
+
+        parser = Swiftlet('start: (INT | NAME | WORD | PLUS)+\nNAME: /[a-z]+/\nWORD: /[A-Z]+/\nPLUS: "+"\n%import INT')
+        transformer = Terminals({"PLUS": lambda word: "plus"})
+        self.assertEqual(self.both(parser, "12ab+CD3", transformer), (-12, "AB", "plus", "CD", -3))
+        # Conversions that were passed in are used, unless they are the default ones.
+        self.assertEqual(self.both(parser, "1", Terminals({"INT": float})), (1.0,))
+        transformer.token_callback = None
+        self.assertEqual(self.both(parser, "1", transformer), (-1,))
 
     def test_deep_trees_can_be_transformed(self) -> None:
         class Depth(Transformer):

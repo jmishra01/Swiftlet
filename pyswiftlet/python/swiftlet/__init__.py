@@ -1,4 +1,6 @@
-from typing import Callable, Dict
+from functools import update_wrapper
+from inspect import getattr_static
+from typing import Any, Callable, Dict, TypeVar
 from abc import ABC
 from collections import deque
 
@@ -79,13 +81,80 @@ class ExceptionTreeType(Exception):
     """Raised when a transformer or visitor receives a non-`Tree` value."""
     pass
 
+_T = TypeVar("_T")
+
+
+class _DiscardType:
+    """The type of `Discard`."""
+
+    def __repr__(self) -> str:
+        return "Discard"
+
+
+#: A `Transformer` method returns this to leave its node out of the parent.
+Discard = _DiscardType()
+
+
+class _VArgs:
+    """A method with the arguments that `v_args` chose. Calling it directly changes nothing."""
+
+    def __init__(self, function: Any, inline: bool, tree: bool):
+        update_wrapper(self, function)
+        self.function = function
+        self.inline = inline
+        self.tree = tree
+
+    def __get__(self, instance: Any, owner: Any = None) -> "_VArgs":
+        bind = getattr(type(self.function), "__get__", None)
+        # Classes and built-in functions are not bound to the transformer.
+        function = self.function if bind is None else bind(self.function, instance, owner)
+        return _VArgs(function, self.inline, self.tree)
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.function(*args, **kwargs)
+
+
+def v_args(inline: bool = False, tree: bool = False) -> Callable[[_T], _T]:
+    """
+    Choose what the methods of a `Transformer` are called with.
+
+    Use it on a method, or on a class for all of its methods. A method with its own `v_args`
+    keeps it. Without an option, a method gets a list of the children.
+
+    - `inline=True`: each child is an argument, as in `def add(self, left, right)`.
+    - `tree=True`: one `Tree`, with the children that were transformed already.
+
+    Methods for terminals always get the text of the token.
+    """
+    if inline and tree:
+        raise ValueError("v_args takes either inline or tree, not both")
+
+    def decorate(target: Any) -> Any:
+        if not (isinstance(target, type) and issubclass(target, Transformer)):
+            return _VArgs(target, inline, tree)
+        for name in dir(target):
+            if name.startswith("_") or hasattr(Transformer, name):
+                continue
+            method = getattr_static(target, name)
+            is_method = callable(method) or isinstance(method, classmethod)
+            if is_method and not isinstance(method, _VArgs):
+                setattr(target, name, _VArgs(method, inline, tree))
+        return target
+
+    return decorate
+
+
 class Transformer(ABC):
     """
     Transform a parse tree by mapping rule names to instance methods.
 
     Subclasses can implement methods whose names match grammar rule names.
     Each method receives a list of transformed children and should return the
-    replacement value for that node.
+    replacement value for that node, or `Discard` to leave it out. `v_args`
+    changes what the methods receive.
+
+    Methods whose names match a terminal, such as `INT`, receive the text of each
+    token. A callback for the same terminal is used instead of the method.
 
     Call the transformer with a tree, or pass it to `Swiftlet.parse`, which is faster.
     """
@@ -126,6 +195,7 @@ class Visitor(ABC):
 
 
 __all__ = [
+    "Discard",
     "Swiftlet",
     "Tree",
     "Token",
@@ -134,4 +204,5 @@ __all__ = [
     "ExceptionTreeType",
     "ParseError",
     "__version__",
+    "v_args",
 ]

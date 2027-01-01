@@ -246,9 +246,9 @@ compare the results for ambiguous grammars.
 |---|---|
 | `T().transform(tree)` | `T()(tree)` |
 | `V().visit(tree)` | `V()(tree)` |
-| `@v_args(inline=True)` | not available, the method gets a list |
-| a method for a terminal, such as `def INT(self, token)` | `T({"INT": function})` |
-| `Discard` | not available, filter the list in the parent rule |
+| `@v_args(inline=True)`, `@v_args(tree=True)` | the same, since 0.11.0. There is no `meta` or `wrapper` |
+| a method for a terminal, such as `def INT(self, token)` | the same, since 0.11.0. In older versions, `T({"INT": function})` |
+| `Discard` | the same, since 0.11.0. In older versions, filter the list in the parent rule |
 
 - **Tokens arrive as plain strings,** without a type or a position. If you need those, work with the tree instead.
 - **`INT` and `DECIMAL` are converted** to `int` and `float` for you. This depends on the name of the terminal.
@@ -257,6 +257,8 @@ compare the results for ambiguous grammars.
 - **Your exceptions are not wrapped.** Lark raises a `VisitError` around them, and Swiftlet raises them as they are.
 - **Visitors start at the top.** Lark's `Visitor` starts at the bottom. Lark's `visit_topdown` has the same order for
   parents and children.
+- **`Discard` also works while parsing.** Lark only leaves a rule out with `T().transform(tree)`, not with the
+  `transformer` option.
 
 Since 0.5.0, you can pass the transformer to `parse`, as with Lark's `transformer` option. This is faster,
 because no tree is built:

@@ -113,6 +113,44 @@ If you only need the result and not the tree, pass the transformer to `parse`. T
 result = parser.parse(text, transformer=Calculate())
 ```
 
+### More about transformers
+
+`v_args` changes what the methods get. With `inline=True`, each child is an argument, and with `tree=True`, the method gets a
+`Tree`. Use it on a class or on single methods. A method with the name of a terminal gets the text of each token, and a method
+that returns `Discard` leaves its node out:
+
+```python
+from swiftlet import Discard, Swiftlet, Transformer, v_args
+
+@v_args(inline=True)
+class Settings(Transformer):
+    def NAME(self, word):
+        return word.lower()
+
+    def comment(self, text):
+        return Discard
+
+    def setting(self, name, value):
+        return name, value
+
+    @v_args(tree=True)
+    def start(self, tree):
+        return dict(tree.get_children())
+
+parser = Swiftlet(r"""
+start: (setting | comment)+
+setting: NAME "=" INT
+comment: SH_COMMENT
+NAME: /[A-Z]+/
+%import (INT, SH_COMMENT, WS)
+%ignore WS
+""", keep_all_tokens=False)
+print(parser.parse("PORT = 80 # web\nRETRIES = 3", transformer=Settings()))  # {'port': 80, 'retries': 3}
+```
+
+`INT` and `DECIMAL` are converted to `int` and `float` unless the transformer has its own method or callback for them. Callbacks
+are passed as `Settings({"NAME": str.title})`, and are used instead of a method for the same terminal.
+
 
 ## Usage
 

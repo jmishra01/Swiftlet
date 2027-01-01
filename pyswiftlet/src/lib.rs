@@ -2,7 +2,7 @@ use pyo3::create_exception;
 use pyo3::exceptions::{PyIndexError, PyRuntimeError, PyTypeError, PyUserWarning, PyValueError};
 use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
-use pyo3::types::{PyDict, PyList, PyMapping, PyString, PyType};
+use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple, PyType};
 use std::collections::HashMap;
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -601,16 +601,16 @@ impl<'a> Names<'a> {
     }
 }
 
-/// Creates the Python objects for the nodes of a parse result.
+/// Creates the Python objects for the nodes of a parse result, or `None` to leave a node out.
 trait Builder<'a> {
-    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>>;
+    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Option<Py<PyAny>>>;
 
     fn tree(
         &mut self,
         py: Python<'_>,
         name: &'a str,
         children: Vec<Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>>;
+    ) -> PyResult<Option<Py<PyAny>>>;
 }
 
 /// Builds `Tree` and `Token` objects.
@@ -620,7 +620,7 @@ struct TreeBuilder<'a> {
 }
 
 impl<'a> Builder<'a> for TreeBuilder<'a> {
-    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>> {
+    fn token(&mut self, py: Python<'_>, token: &'a RustToken) -> PyResult<Option<Py<PyAny>>> {
         let token = Token {
             word: Word::Parsed(token.clone()),
             start: self.offsets.get(token.start()),
@@ -628,7 +628,7 @@ impl<'a> Builder<'a> for TreeBuilder<'a> {
             line: token.line(),
             terminal: self.names.get(py, token.terminal()),
         };
-        Ok(Py::new(py, token)?.into_any())
+        Ok(Some(Py::new(py, token)?.into_any()))
     }
 
     fn tree(
@@ -636,13 +636,14 @@ impl<'a> Builder<'a> for TreeBuilder<'a> {
         py: Python<'_>,
         name: &'a str,
         children: Vec<Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
+    ) -> PyResult<Option<Py<PyAny>>> {
         let name = self.names.get(py, name);
-        Ok(Py::new(py, Tree { name, children })?.into_any())
+        Ok(Some(Py::new(py, Tree { name, children })?.into_any()))
     }
 }
 
-/// Builds `ast` children first, and returns what `builder` made of its root.
+/// Builds `ast` children first, and returns what `builder` made of its root. This is `None` in
+/// Python if the root was left out.
 fn convert_to_py<'a>(
     py: Python<'_>,
     ast: &'a Ast,
@@ -650,7 +651,7 @@ fn convert_to_py<'a>(
 ) -> PyResult<Py<PyAny>> {
     enum Task<'a> {
         Visit(&'a Ast),
-        /// Build a tree from the last `usize` nodes.
+        /// Build a tree from the nodes that start at `usize`.
         Build(&'a str, usize),
     }
 
@@ -658,37 +659,75 @@ fn convert_to_py<'a>(
     let mut nodes: Vec<Py<PyAny>> = Vec::new();
     while let Some(task) = tasks.pop() {
         match task {
-            Task::Visit(Ast::Token(token)) => nodes.push(builder.token(py, token)?),
+            Task::Visit(Ast::Token(token)) => {
+                if let Some(node) = builder.token(py, token)? {
+                    nodes.push(node);
+                }
+            }
             Task::Visit(Ast::Tree(name, children)) => {
-                tasks.push(Task::Build(name, children.len()));
+                tasks.push(Task::Build(name, nodes.len()));
                 tasks.extend(children.iter().rev().map(Task::Visit));
             }
-            Task::Build(name, count) => {
-                let children = nodes.split_off(nodes.len() - count);
-                nodes.push(builder.tree(py, name, children)?);
+            Task::Build(name, first_node) => {
+                let children = nodes.split_off(first_node);
+                if let Some(node) = builder.tree(py, name, children)? {
+                    nodes.push(node);
+                }
             }
         }
     }
-    nodes
-        .pop()
-        .ok_or_else(|| PyRuntimeError::new_err("empty parse result"))
+    Ok(nodes.pop().unwrap_or_else(|| py.None()))
 }
 
 // ---------------------------------------------------------------------------
 // Transformer
 // ---------------------------------------------------------------------------
 
+/// What a method for a rule is called with. `v_args` in Python chooses it.
+#[derive(Clone, Copy)]
+enum Arguments {
+    /// One list of the children.
+    List,
+    /// Each child as an argument.
+    Inline,
+    /// A `Tree` with the children.
+    Tree,
+}
+
+/// Takes the function out of what `v_args` made of it, if it was used.
+fn unwrap_v_args<'py>(method: Bound<'py, PyAny>) -> PyResult<(Bound<'py, PyAny>, Arguments)> {
+    static WRAPPER: PyOnceLock<Py<PyType>> = PyOnceLock::new();
+    let class = WRAPPER.import(method.py(), "swiftlet", "_VArgs")?;
+    if !method.get_type().is(class) {
+        return Ok((method, Arguments::List));
+    }
+    let arguments = if method.getattr("inline")?.is_truthy()? {
+        Arguments::Inline
+    } else if method.getattr("tree")?.is_truthy()? {
+        Arguments::Tree
+    } else {
+        Arguments::List
+    };
+    Ok((method.getattr("function")?, arguments))
+}
+
 /// Looks up what a Python `Transformer` does with rules and tokens.
 struct Handlers<'t, 'py> {
     transformer: &'t Bound<'py, PyAny>,
     token_callbacks: Bound<'py, PyDict>,
+    /// The callback or method for each terminal seen so far, or `None` if there is none.
+    token_handlers: Bound<'py, PyDict>,
     /// The method for each rule name seen so far, or `None` if there is none.
-    methods: HashMap<String, Option<Bound<'py, PyAny>>>,
+    methods: HashMap<String, Option<(Bound<'py, PyAny>, Arguments)>>,
+    /// What a method returns to leave its node out.
+    discard: &'py Bound<'py, PyAny>,
 }
 
 impl<'t, 'py> Handlers<'t, 'py> {
     fn new(transformer: &'t Bound<'py, PyAny>) -> PyResult<Self> {
-        let token_callbacks = PyDict::new(transformer.py());
+        static DISCARD: PyOnceLock<Py<PyAny>> = PyOnceLock::new();
+        let py = transformer.py();
+        let token_callbacks = PyDict::new(py);
         let callbacks = transformer.getattr("token_callback")?;
         if !callbacks.is_none() {
             token_callbacks.update(callbacks.cast::<PyMapping>()?)?;
@@ -696,29 +735,90 @@ impl<'t, 'py> Handlers<'t, 'py> {
         Ok(Self {
             transformer,
             token_callbacks,
+            token_handlers: PyDict::new(py),
             methods: HashMap::new(),
+            discard: DISCARD.import(py, "swiftlet", "Discard")?,
         })
     }
 
-    /// Returns the value of a token: its text, converted if its terminal has a callback.
-    fn token(&self, word: &str, terminal: &Bound<'py, PyString>) -> PyResult<Py<PyAny>> {
+    /// Returns the value of a token: its text, converted if its terminal has a callback or method.
+    fn token(&self, word: &str, terminal: &Bound<'py, PyString>) -> PyResult<Option<Py<PyAny>>> {
+        let handler = match self.token_handlers.get_item(terminal)? {
+            Some(handler) => handler,
+            None => {
+                let handler = self.find_token_handler(terminal)?;
+                self.token_handlers.set_item(terminal, &handler)?;
+                handler.into_pyobject(terminal.py())?
+            }
+        };
         let word = PyString::new(terminal.py(), word);
-        match self.token_callbacks.get_item(terminal)? {
-            Some(callback) if !callback.is_none() => Ok(callback.call1((word,))?.unbind()),
-            _ => Ok(word.into_any().unbind()),
+        if handler.is_none() {
+            return Ok(Some(word.into_any().unbind()));
+        }
+        Ok(self.keep(handler.call1((word,))?))
+    }
+
+    /// A callback wins over a method, except for the conversions that every transformer has.
+    fn find_token_handler(
+        &self,
+        terminal: &Bound<'py, PyString>,
+    ) -> PyResult<Option<Bound<'py, PyAny>>> {
+        let py = terminal.py();
+        let callback = self
+            .token_callbacks
+            .get_item(terminal)?
+            .filter(|callback| !callback.is_none());
+        if let Some(callback) = &callback {
+            let is_default = match terminal.to_str()? {
+                "INT" => callback.is(py.get_type::<PyInt>()),
+                "DECIMAL" => callback.is(py.get_type::<PyFloat>()),
+                _ => false,
+            };
+            if !is_default {
+                return Ok(Some(callback.clone()));
+            }
+        }
+        match self.transformer.getattr_opt(terminal)? {
+            // Classes can have constants with such a name.
+            Some(method) if method.is_callable() => Ok(Some(unwrap_v_args(method)?.0)),
+            _ => Ok(callback),
         }
     }
 
-    fn method(&mut self, rule: &str) -> PyResult<Option<Bound<'py, PyAny>>> {
-        if let Some(method) = self.methods.get(rule) {
-            return Ok(method.clone());
-        }
-        let method = self
-            .transformer
-            .getattr_opt(rule)?
-            .filter(|method| !method.is_none());
-        self.methods.insert(rule.to_string(), method.clone());
-        Ok(method)
+    /// Returns what the method for `rule` makes of its children, or a tree if there is no method.
+    fn tree(
+        &mut self,
+        rule: &str,
+        children: Vec<Py<PyAny>>,
+        name: impl FnOnce() -> Py<PyString>,
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let py = self.transformer.py();
+        let method = match self.methods.get(rule) {
+            Some(method) => method,
+            None => {
+                let method = self.transformer.getattr_opt(rule)?;
+                let method = method.filter(|method| !method.is_none());
+                let method = method.map(unwrap_v_args).transpose()?;
+                self.methods.entry(rule.to_string()).or_insert(method)
+            }
+        };
+        let Some((method, arguments)) = method else {
+            let name = name();
+            return Ok(Some(Py::new(py, Tree { name, children })?.into_any()));
+        };
+        let value = match arguments {
+            Arguments::List => method.call1((PyList::new(py, children)?,)),
+            Arguments::Inline => method.call1(PyTuple::new(py, children)?),
+            Arguments::Tree => {
+                let name = name();
+                method.call1((Py::new(py, Tree { name, children })?,))
+            }
+        };
+        Ok(self.keep(value?))
+    }
+
+    fn keep(&self, value: Bound<'py, PyAny>) -> Option<Py<PyAny>> {
+        (!value.is(self.discard)).then(|| value.unbind())
     }
 }
 
@@ -729,7 +829,7 @@ struct ValueBuilder<'a, 't, 'py> {
 }
 
 impl<'a> Builder<'a> for ValueBuilder<'a, '_, '_> {
-    fn token(&mut self, _: Python<'_>, token: &'a RustToken) -> PyResult<Py<PyAny>> {
+    fn token(&mut self, _: Python<'_>, token: &'a RustToken) -> PyResult<Option<Py<PyAny>>> {
         let py = self.handlers.transformer.py();
         let terminal = self.names.get(py, token.terminal());
         self.handlers.token(token.word(), terminal.bind(py))
@@ -740,12 +840,9 @@ impl<'a> Builder<'a> for ValueBuilder<'a, '_, '_> {
         py: Python<'_>,
         name: &'a str,
         children: Vec<Py<PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        if let Some(method) = self.handlers.method(name)? {
-            return Ok(method.call1((PyList::new(py, children)?,))?.unbind());
-        }
-        let name = self.names.get(py, name);
-        Ok(Py::new(py, Tree { name, children })?.into_any())
+    ) -> PyResult<Option<Py<PyAny>>> {
+        let names = &mut self.names;
+        self.handlers.tree(name, children, || names.get(py, name))
     }
 }
 
@@ -794,8 +891,7 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
             let child = child.into_bound(py);
             if let Ok(token) = child.cast::<Token>() {
                 let token = token.get();
-                let value = handlers.token(token.word.as_str(), token.terminal.bind(py))?;
-                values.push(value);
+                values.extend(handlers.token(token.word.as_str(), token.terminal.bind(py))?);
             } else {
                 match child.cast_into::<Tree>() {
                     Ok(tree) => frames.push(open(tree, values.len())),
@@ -812,15 +908,9 @@ fn _transform<'py>(tree: Bound<'py, Tree>, transformer: &Bound<'py, PyAny>) -> P
             break;
         };
         let children = values.split_off(first_value);
-        let value = match handlers.method(name.to_str(py)?)? {
-            Some(method) => method.call1((PyList::new(py, children)?,))?.unbind(),
-            None => Py::new(py, Tree { name, children })?.into_any(),
-        };
-        values.push(value);
+        values.extend(handlers.tree(name.to_str(py)?, children, || name.clone_ref(py))?);
     }
-    values
-        .pop()
-        .ok_or_else(|| PyRuntimeError::new_err("empty tree"))
+    Ok(values.pop().unwrap_or_else(|| py.None()))
 }
 
 // ---------------------------------------------------------------------------
