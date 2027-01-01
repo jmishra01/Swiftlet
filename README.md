@@ -57,10 +57,10 @@ Another library is a better fit if
 
 How much faster than [Lark](https://github.com/lark-parser/lark) Swiftlet parses in Python, for arithmetic, JSON and SQL:
 
-| Algorithm | Text | Swiftlet 0.9.0 |
+| Algorithm | Text | Swiftlet, after 0.10.2 |
 |---|---|--:|
 | LALR | 25 KB | 9.1x to 10.5x |
-| Earley | 4 KB | 135x to 149x |
+| Earley | 4 KB | 143x to 158x |
 
 These numbers are from one computer, an Apple M1 Pro. The
 [benchmarks](https://github.com/jmishra01/Swiftlet/blob/main/benchmarks/README.md) show all results, how they were
