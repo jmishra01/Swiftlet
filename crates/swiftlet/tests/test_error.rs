@@ -264,8 +264,8 @@ fn hints_fit_the_kind_of_conflict() {
             .check()
             .is_ok()
     );
-    let lalr = hint(same, Algorithm::LALR).unwrap();
-    assert!(lalr.starts_with("try CLR"), "{lalr}");
+    // CLR has this conflict too.
+    assert_eq!(hint(same, Algorithm::LALR).unwrap(), clr);
 
     let two = "start: e\ne: e \"+\" e | e \"*\" e | \"1\"\n%left \"+\"";
     let clr = hint(two, Algorithm::CLR).unwrap();
@@ -278,6 +278,71 @@ fn hints_fit_the_kind_of_conflict() {
     for grammar in ["start: e\ne: e e | \"1\"", "start: \"a\" -> p | \"a\" -> q"] {
         let clr = hint(grammar, Algorithm::CLR).unwrap();
         assert!(clr.starts_with("change the rules"), "{clr}");
+    }
+}
+
+/// LALR has some conflicts only because it merges states. What a hint suggests must not make it
+/// reject texts that the grammar allows.
+#[test]
+fn hints_for_lalr_keep_valid_texts() {
+    const RULES: &str = "\ne: \"x\"\nf: \"x\"";
+    for (start, hint, rule, algorithm) in [
+        // Only one rule ever fits.
+        (
+            "\"a\" e \"c\" | \"a\" f \"d\" | \"b\" f \"c\" | \"b\" e \"d\"",
+            "try CLR, which does not have this conflict.",
+            None,
+            Algorithm::CLR,
+        ),
+        // Both rules always fit.
+        (
+            "\"a\" e \"c\" | \"a\" f \"c\"",
+            "give the rule to prefer a priority, such as `e.2: …`.",
+            Some("e"),
+            Algorithm::LALR,
+        ),
+        // Both fit after "a", but only `f` after "b".
+        (
+            "\"a\" e \"c\" | \"a\" f \"c\" | \"b\" f \"c\" | \"b\" e \"d\"",
+            "give `f` a priority, as in `f.2: …`. With LALR,",
+            Some("f"),
+            Algorithm::LALR,
+        ),
+        // Both fit after "a", only `f` after "b", and only `e` after "g".
+        (
+            "\"a\" e \"c\" | \"a\" f \"c\" | \"b\" f \"c\" | \"b\" e \"d\" | \"g\" e \"c\" | \"g\" f \"d\"",
+            "use CLR and give the rule to prefer a priority, such as `e.2: …`.",
+            Some("e"),
+            Algorithm::CLR,
+        ),
+        // Both fit in the conflict that is reported, but not in another one.
+        (
+            "\"g\" e \"c\" | \"g\" f \"d\" | \"b\" f \"c\" | \"b\" e \"d\" | \"a\" h \"d\" | \"a\" f \"c\" \
+             | \"a\" e \"c\"\nh: \"x\"",
+            "use CLR and give the rule to prefer a priority, such as `e.2: …`.",
+            Some("e"),
+            Algorithm::CLR,
+        ),
+    ] {
+        let grammar = format!("start: {start}{RULES}");
+        let error = parser(&grammar, Algorithm::LALR).check().unwrap_err();
+        let found = error.hint().unwrap();
+        assert!(found.starts_with(hint), "{found}\n{grammar}");
+
+        let fixed = match rule {
+            Some(rule) => grammar.replace(&format!("\n{rule}:"), &format!("\n{rule}.2:")),
+            None => grammar.clone(),
+        };
+        let fixed = parser(&fixed, algorithm);
+        assert!(fixed.check().is_ok(), "{grammar}");
+        let earley = parser(&grammar, Algorithm::Earley);
+        for first in ["a", "b", "g"] {
+            for last in ["c", "d"] {
+                let text = format!("{first}x{last}");
+                let is_valid = earley.parse(&text).is_ok();
+                assert_eq!(fixed.parse(&text).is_ok(), is_valid, "{text}\n{grammar}");
+            }
+        }
     }
 }
 

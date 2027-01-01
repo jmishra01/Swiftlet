@@ -20,7 +20,7 @@ use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::sync::Arc;
 
 /// An LR(0) item: a rule index and the position of the dot.
-type Item = (usize, usize);
+pub(crate) type Item = (usize, usize);
 
 /// LALR(1) parser with precomputed ACTION and GOTO tables.
 pub struct LalrParser {
@@ -95,15 +95,14 @@ struct State {
 }
 
 /// The LR(0) automaton of a grammar.
-struct Automaton {
+pub(crate) struct Automaton {
     /// The kernel items that identify each state.
-    #[cfg_attr(not(any(test, feature = "debug")), allow(dead_code))]
-    kernels: IndexSet<Vec<Item>, FxBuildHasher>,
+    pub(crate) kernels: IndexSet<Vec<Item>, FxBuildHasher>,
     states: Vec<State>,
 }
 
 impl Automaton {
-    fn new(grammar: &LrGrammar) -> Self {
+    pub(crate) fn new(grammar: &LrGrammar) -> Self {
         let start = vec![(grammar.rules.len() - 1, 0)];
         let mut kernels: IndexSet<Vec<Item>, FxBuildHasher> = IndexSet::from_iter([start]);
         let mut states = Vec::new();
