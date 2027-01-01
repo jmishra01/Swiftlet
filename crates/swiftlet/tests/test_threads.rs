@@ -31,12 +31,12 @@ fn check_shared(grammar: &str, config: ParserConfig, text: &str, invalid: &str) 
 
 #[test]
 fn threads_can_share_a_parser() {
-    // `NAME` needs the regex engine, because of its lookahead.
+    // `NAME` needs the regex engine, because its lookahead is in the middle.
     let grammar = r#"
     start: "let" NAME "=" sum
     ?sum: sum "+" item -> add | item
     item: NAME | NUMBER
-    NAME: /(?!let\b)[a-z]+/
+    NAME: /[a-z](?!et\b)[a-z]*/
     NUMBER: /[0-9]+/
     %import WS
     %ignore WS

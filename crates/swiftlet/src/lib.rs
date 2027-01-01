@@ -57,6 +57,7 @@ pub mod grammar;
 mod lexer;
 #[doc(hidden)]
 pub mod load_grammar;
+mod lookahead;
 mod macros;
 mod node_names;
 mod parser;

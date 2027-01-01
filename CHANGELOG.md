@@ -9,6 +9,7 @@
 
 ### Changed
 - Rust: `grammar!` also puts parsers for Earley into the program, so the grammar is no longer loaded when the program runs. In our tests with three small grammars, the first call of `parser()` takes about a fifth of the time or less. If the grammar has no conflicts, Earley uses its LALR tables from the first text on. ([#131](https://github.com/jmishra01/Swiftlet/issues/131))
+- Terminals with a simple lookahead at the start or end are faster, such as names that leave out keywords: `/(?!(select|from)\b)[a-z]+/`. They no longer need the slower regex engine for most texts. ([#172](https://github.com/jmishra01/Swiftlet/issues/172))
 
 ### Fixed
 - Python: `get_start()` and `get_end()` of a `Tree` no longer fail if its first or last child has no tokens, such as the node of a rule that matched nothing. They use the first and last token that is there. A tree without any token still raises a `RuntimeError`. ([#145](https://github.com/jmishra01/Swiftlet/issues/145))

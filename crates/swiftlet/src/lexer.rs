@@ -1,6 +1,7 @@
 use crate::ast::NodeName;
 use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
+use crate::lookahead::{Lookahead, Split};
 use crate::scanner::{Scan, Scanner};
 use fancy_regex::{Match, Regex, RegexBuilder};
 use regex_syntax::hir::{Class, Hir, HirKind};
@@ -398,6 +399,44 @@ pub struct TerminalDef {
     has_newlines: bool,
     /// A faster way to match the regex, if it is simple enough.
     scanner: Option<Scanner>,
+    /// The lookaheads at the start and the end of the regex. The fields above are about the part in
+    /// between then.
+    lookaheads: Lookaheads,
+}
+
+#[derive(Debug, Clone, Default)]
+struct Lookaheads {
+    before: Option<Lookahead>,
+    after: Option<Lookahead>,
+}
+
+/// Parses a regex with a simple lookahead at its start or end, and returns the rest apart. `None`
+/// if it has none or is not simple enough.
+fn parse_lookaheads(value: &str, flag: &RegexFlag) -> Option<(Hir, Lookaheads)> {
+    // A verbose pattern can have brackets in comments.
+    if flag.x {
+        return None;
+    }
+    let split = Split::new(value)?;
+    let parse = |text: &str| {
+        let text = if split.flags.is_empty() {
+            format!("(?:{text})")
+        } else {
+            format!("(?{}:{text})", split.flags)
+        };
+        parse_regex(&text, flag)
+    };
+    let lookahead = |lookahead: Option<(&str, bool)>| {
+        Some(match lookahead {
+            Some((text, is_negative)) => Some(Lookahead::new(&parse(text)?, is_negative)?),
+            None => None,
+        })
+    };
+    let lookaheads = Lookaheads {
+        before: lookahead(split.before)?,
+        after: lookahead(split.after)?,
+    };
+    Some((parse(split.body)?, lookaheads))
 }
 
 impl TerminalDef {
@@ -433,6 +472,7 @@ impl TerminalDef {
             first_bytes: FirstBytes::of_literal(value),
             has_newlines: value.contains('\n'),
             scanner: None,
+            lookaheads: Lookaheads::default(),
         }
     }
 
@@ -455,12 +495,18 @@ impl TerminalDef {
         priority: isize,
     ) -> Result<Self, SwiftletError> {
         let name = Arc::new(Symbol::Terminal(name.to_string()));
-        let (pattern, hir, min_width, max_width) = {
+        let (pattern, hir, lookaheads, min_width, max_width) = {
             // The group anchors every alternative of `a|b`, not just the first. The newline ends
             // a trailing `# comment` in a verbose pattern.
             let end = if regex_flag.x { "\n" } else { "" };
             let anchored = format!("^(?:{value}{end})");
-            let hir = parse_regex(&anchored, &regex_flag);
+            let (hir, lookaheads) = match parse_regex(&anchored, &regex_flag) {
+                Some(hir) => (Some(hir), Lookaheads::default()),
+                None => parse_lookaheads(value, &regex_flag).map_or_else(
+                    || (None, Lookaheads::default()),
+                    |(hir, lookaheads)| (Some(hir), lookaheads),
+                ),
+            };
             let regex = LazyRegex::new(anchored, regex_flag);
             // Reports an invalid pattern now rather than later.
             let compiled = regex.compile().map_err(|err| {
@@ -479,7 +525,7 @@ impl TerminalDef {
                     }
                 }
             };
-            (pr, hir, min, max)
+            (pr, hir, lookaheads, min, max)
         };
 
         Ok(Self {
@@ -495,6 +541,7 @@ impl TerminalDef {
             first_bytes: hir.as_ref().and_then(FirstBytes::of_regex),
             has_newlines: hir.as_ref().is_none_or(may_contain_newline),
             scanner: hir.as_ref().and_then(Scanner::new),
+            lookaheads,
         })
     }
 
@@ -546,6 +593,11 @@ impl TerminalDef {
         writer.option(self.scanner.as_ref(), |writer, scanner| {
             scanner.write(writer);
         });
+        for lookahead in [&self.lookaheads.before, &self.lookaheads.after] {
+            writer.option(lookahead.as_ref(), |writer, lookahead| {
+                lookahead.write(writer);
+            });
+        }
     }
 
     pub(crate) fn read(reader: &mut Reader, name: Arc<Symbol>) -> Option<Self> {
@@ -582,6 +634,10 @@ impl TerminalDef {
             })?,
             has_newlines: reader.flag()?,
             scanner: reader.option(Scanner::read)?,
+            lookaheads: Lookaheads {
+                before: reader.option(Lookahead::read)?,
+                after: reader.option(Lookahead::read)?,
+            },
         })
     }
 
@@ -645,10 +701,41 @@ impl TerminalDef {
             return Some((1, 1));
         }
         match self.scanner.as_ref().map(|scanner| scanner.scan(text)) {
-            Some(Scan::Match(length)) => Some((length, length)),
+            Some(Scan::Match(length))
+                if self.lookaheads.before.is_none() && self.lookaheads.after.is_none() =>
+            {
+                Some((length, length))
+            }
             Some(Scan::NoMatch) => None,
-            Some(Scan::Unknown) | None => self.pattern.capture(text, thread),
+            Some(Scan::Match(length)) => self.look_ahead(text, Some(length), thread),
+            Some(Scan::Unknown) | None => self.look_ahead(text, None, thread),
         }
+    }
+
+    /// Checks the lookaheads for a match of `length`, or uses the regex if that is unknown.
+    fn look_ahead(
+        &self,
+        text: &str,
+        length: Option<usize>,
+        thread: ThreadKey,
+    ) -> Option<(usize, usize)> {
+        let Lookaheads { before, after } = &self.lookaheads;
+        let allows = |lookahead: &Option<Lookahead>, at: usize| match lookahead {
+            Some(lookahead) => lookahead.allows(text.as_bytes(), at),
+            None => Some(true),
+        };
+        let starts = allows(before, 0);
+        if starts == Some(false) {
+            return None;
+        }
+        // Without the second lookahead here, a shorter match may still have it.
+        if let Some(length) = length
+            && starts == Some(true)
+            && allows(after, length) == Some(true)
+        {
+            return Some((length, length));
+        }
+        self.pattern.capture(text, thread)
     }
 }
 
@@ -1283,6 +1370,86 @@ mod tests {
                     "/{pattern}/{flag} on {text:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn lookaheads_agree_with_the_regex() {
+        let patterns = [
+            (r"(?!(if|i|fa)\b)[a-z_]+", ""),
+            (r"(?!(if|i|fa)\b)[a-z_]+", "i"),
+            (r"(?!if)[a-z]+", ""),
+            (r"(?!if\b)\w+", ""),
+            (r"(?=i)[a-z]+", ""),
+            (r"(?=[^i])\w+", ""),
+            (r"[a-z]+(?![a-z_])", ""),
+            (r"[a-z]+(?!f)", ""),
+            (r"[fi]+(?=a)", ""),
+            (r"[fi]+(?= ?a)", ""),
+            (r"[fi]+(?=\b)", ""),
+            (r"i(?=\b|f)", ""),
+            (r"i(?=f\b)", ""),
+            (r"(?!if)[fi]+(?!a)", ""),
+            (r"(?!i)(?!f)[a-z]+", ""),
+            (r"(?!fi|[^i])(i|f)*", ""),
+            (r"(?!if\b)[a-z]+|f", ""),
+            (r"f|i(?!f)", ""),
+            (r"(?i)(?!if)[a-z]+", ""),
+            (r"i(?i)f?(?!a)", ""),
+            (r"(?!é)\w+", ""),
+            (r"(?i:(?!(if|s)\b)[a-z]+)", ""),
+            (r"(?i:(?!if)[a-z]+)(?!a)", ""),
+            (r"(?s:(?! )(.|\n)(?!a))", ""),
+            (r"(?i:(?!if))[a-z]+", ""),
+            (r"(?:(?!if)[a-z]+)?f", ""),
+            (r"(?! i f )[a-z]+", "x"),
+            (r"(?!i$)[a-z]+", "m"),
+            (r"(?!s)[a-zſ]+", "i"),
+        ];
+        // All texts of up to five of these characters.
+        let mut texts = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..5 {
+            let to = texts.len();
+            for index in from..to {
+                for ch in "ifa_ éS".chars() {
+                    texts.push(format!("{}{ch}", texts[index]));
+                }
+            }
+            from = to;
+        }
+        texts.extend(["ſ", "sſ", "ifſ", "i\n", "if\nf"].map(str::to_string));
+
+        for (pattern, flag) in patterns {
+            let flags = RegexFlag {
+                i: flag == "i",
+                m: flag == "m",
+                x: flag == "x",
+                ..RegexFlag::default()
+            };
+            let terminal = TerminalDef::with_regex("T", pattern, flags, 0);
+            for text in &texts {
+                assert_eq!(
+                    terminal.capture(text, ThreadKey::current()),
+                    terminal.pattern.capture(text, ThreadKey::current()),
+                    "/{pattern}/{flag} on {text:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn names_that_are_not_keywords_do_not_need_the_regex() {
+        for pattern in [
+            r"(?!(if|else)\b)[a-z]+",
+            r"(?i:(?!(if|else)\b)[a-z]+)",
+            "[a-z]+(?![a-z0-9_])",
+        ] {
+            let terminal = TerminalDef::with_regex("NAME", pattern, RegexFlag::default(), 0);
+            assert!(terminal.scanner.is_some(), "{pattern}");
+            let Lookaheads { before, after } = &terminal.lookaheads;
+            assert!(before.is_some() || after.is_some(), "{pattern}");
+            assert!(!terminal.can_start_with(Some(b'1')), "{pattern}");
         }
     }
 
