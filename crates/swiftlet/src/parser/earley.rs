@@ -289,8 +289,26 @@ pub struct EarleyParser {
     parsed: AtomicUsize,
 }
 
+/// What is known about the LR tables of a grammar before an Earley parser is created.
+pub(crate) enum Prepared {
+    Nothing,
+    /// They have conflicts that make them useless.
+    Conflicts,
+    Tables(Box<LrParser>),
+}
+
 impl EarleyParser {
     pub fn new(parser_frontend: Arc<GrammarRuntime>, parser_config: Arc<ParserConfig>) -> Self {
+        Self::with_prepared(parser_frontend, parser_config, Prepared::Nothing)
+    }
+
+    /// Creates a parser that does not have to create its LR tables. They must be those that
+    /// `prepare` returns for a parser of the same grammar.
+    pub(crate) fn with_prepared(
+        parser_frontend: Arc<GrammarRuntime>,
+        parser_config: Arc<ParserConfig>,
+        prepared: Prepared,
+    ) -> Self {
         let start_rule = Arc::new(Rule::new(
             Arc::new(Symbol::NonTerminal(ROOT_RULE.into())),
             vec![non_terms!(parser_config.start)],
@@ -309,11 +327,21 @@ impl EarleyParser {
             .iter()
             .any(|rule| rule.rule_option.declared_priority() > 0);
         let has_preferences = grammar.uses_precedence() || has_priorities;
+        let mut tables = OnceLock::new();
+        let mut shortcut_tables = None;
+        match prepared {
+            Prepared::Nothing => {}
+            Prepared::Conflicts => tables = OnceLock::from(None),
+            Prepared::Tables(known) if grammar.uses_precedence() => shortcut_tables = Some(*known),
+            Prepared::Tables(known) => tables = OnceLock::from(Some(*known)),
+        }
         let shortcut = Self::allows_shortcut(grammar, &parser_config).then(|| {
             let frontend = parser_frontend.clone();
             // `%left` and `%right` decide before rule priorities do. Conflicts that they do not
             // settle stay conflicts, so priorities never matter where the tables find a tree.
-            let tables = LalrParser::table_parser(frontend, parser_config.clone(), false);
+            let tables = shortcut_tables.unwrap_or_else(|| {
+                LalrParser::table_parser(frontend, parser_config.clone(), false)
+            });
             let expect_all = || tables.table().expect_all(parser_frontend.get_lexer());
             Shortcut {
                 all_terminals: has_priorities.then(expect_all),
@@ -332,7 +360,7 @@ impl EarleyParser {
             has_preferences,
             kept_terminals,
             shortcut,
-            tables: OnceLock::new(),
+            tables,
             parsed: AtomicUsize::new(0),
         }
     }
@@ -343,14 +371,7 @@ impl EarleyParser {
     /// hundreds of rules. So this waits until the texts were long enough for the tables to have
     /// saved about as much time.
     fn tables(&self, text: &str) -> Option<&LrParser> {
-        let config = &self.parser_config;
-        // Precedence settles conflicts, but the grammar is still ambiguous. The debug output is
-        // about Earley items, and the two parsers write the root of a hidden start rule
-        // differently.
-        if self.parser_frontend.get_parser().uses_precedence()
-            || config.debug
-            || config.start.starts_with('_')
-        {
+        if !self.allows_tables() {
             return None;
         }
         if let Some(tables) = self.tables.get() {
@@ -360,12 +381,48 @@ impl EarleyParser {
         if parsed.saturating_add(text.len()) < self.table_cost() {
             return None;
         }
+        self.create_tables()
+    }
+
+    /// Returns whether LR tables without conflicts can take the place of the chart.
+    fn allows_tables(&self) -> bool {
+        // Precedence settles conflicts, but the grammar is still ambiguous. The debug output is
+        // about Earley items, and the two parsers write the root of a hidden start rule
+        // differently.
+        !self.parser_frontend.get_parser().uses_precedence()
+            && !self.parser_config.debug
+            && !self.parser_config.start.starts_with('_')
+    }
+
+    /// Returns the LR tables, which are created if that was not done yet, or `None` if they have
+    /// conflicts.
+    fn create_tables(&self) -> Option<&LrParser> {
         let create = || {
             let frontend = self.parser_frontend.clone();
-            let tables = LalrParser::table_parser(frontend, config.clone(), false);
+            let config = self.parser_config.clone();
+            let tables = LalrParser::table_parser(frontend, config, false);
             tables.is_free_of_conflicts().then_some(tables)
         };
         self.tables.get_or_init(create).as_ref()
+    }
+
+    /// Returns what a parser for the same grammar can be created with. `Ok` has the tables, if
+    /// there are any without conflicts, and `Err` says that there is nothing to know about them.
+    pub(crate) fn prepare(&self) -> Result<Option<&LrParser>, ()> {
+        if let Some(shortcut) = &self.shortcut {
+            let tables = &shortcut.tables;
+            // With conflicts, they are still useful, but cannot be written.
+            return if tables.is_free_of_conflicts() {
+                Ok(Some(tables))
+            } else {
+                Err(())
+            };
+        }
+        if self.allows_tables() {
+            Ok(self.create_tables())
+        } else {
+            Err(())
+        }
     }
 
     /// Estimates how many bytes of text take as much longer without LR tables as it takes to
