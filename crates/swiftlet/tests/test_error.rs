@@ -346,6 +346,162 @@ fn hints_for_lalr_keep_valid_texts() {
     }
 }
 
+/// Gives rules the priorities that a hint suggests, such as `x.2: …`.
+fn with_priorities(grammar: &str, hint: &str) -> Option<String> {
+    let mut lines: Vec<String> = grammar.lines().map(str::to_string).collect();
+    let mut is_changed = false;
+    for part in hint.split('`').filter_map(|part| part.strip_suffix(": …")) {
+        let (name, _) = part.split_once('.')?;
+        let has_name = |line: &&mut String| {
+            let end = line.find(['.', ':']).unwrap_or(line.len());
+            line[..end] == *name
+        };
+        let line = lines.iter_mut().find(has_name)?;
+        let (_, rest) = line.split_once(':')?;
+        *line = format!("{part}:{rest}");
+        is_changed = true;
+    }
+    is_changed.then(|| lines.join("\n"))
+}
+
+#[test]
+fn hints_settle_conflicts_between_several_rules() {
+    for (grammar, expected) in [
+        (
+            "start: x | y | z\nx: \"a\"\ny: \"a\"\nz: \"a\"",
+            "give each of the rules a different priority, with the highest for the one to prefer, \
+             such as `x.3: …`, `y.2: …`, `z.1: …`. Earley",
+        ),
+        // One of them already has the suggested priority.
+        (
+            "start: x | y\nx.2: \"a\"\ny.2: \"a\"",
+            "give the rule to prefer a priority, such as `x.3: …`. Earley",
+        ),
+    ] {
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let error = parser(grammar, algorithm.clone()).check().unwrap_err();
+            let hint = error.hint().unwrap();
+            assert!(hint.starts_with(expected), "{hint}");
+            let fixed = with_priorities(grammar, &hint).unwrap();
+            assert!(parser(&fixed, algorithm).check().is_ok(), "{fixed}");
+        }
+    }
+}
+
+/// A priority chooses a rule before the parser sees what comes later.
+#[test]
+fn hints_warn_if_a_later_token_decides() {
+    for (grammar, expected) in [
+        (
+            "start: x \"b\" \"c\" | y \"b\" \"d\"\nx: \"a\"\ny: \"a\"",
+            "change the rules so that the next token decides. A priority for `x` would reject valid \
+             texts that start with `\"a\" \"b\" \"d\"`. Earley",
+        ),
+        (
+            "start: x \"b\" | y \"b\" \"d\"?\nx: \"a\"\ny: \"a\"",
+            "give `y` a priority, as in `y.2: …`. Preferring `x` would reject valid texts that \
+             start with `\"a\" \"b\" \"d\"`. Earley",
+        ),
+        (
+            "start: x \"b\" \"d\" | y \"b\" \"d\"?\nx: \"a\"\ny: \"a\"",
+            "give `y` a priority, as in `y.2: …`. Preferring `x` would reject the valid text \
+             `\"a\" \"b\"`. Earley",
+        ),
+        // The stacks differ forever, so the search has to give up.
+        (
+            "start: x s | y s\ns: \"(\" s \")\" | \"b\"\nx: \"a\"\ny: \"a\"",
+            "give the rule to prefer a priority, such as `x.2: …`. This is only right if all of \
+             these rules fit the same texts. Earley",
+        ),
+    ] {
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let error = parser(grammar, algorithm).check().unwrap_err();
+            let hint = error.hint().unwrap();
+            assert!(hint.starts_with(expected), "{hint}\n{grammar}");
+        }
+    }
+}
+
+/// Random grammars: a suggested priority settles the conflict and keeps all valid texts, and a text that a hint says gets
+/// lost is valid and gets lost.
+#[test]
+fn hints_are_right_for_random_grammars() {
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let mut random = move |limit: usize| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 33) as usize % limit
+    };
+    let mut texts = vec![String::new()];
+    for index in 0..121 {
+        texts.extend(["a", "b", "c"].map(|next| format!("{}{next}", texts[index])));
+    }
+    let (mut settled, mut lost) = (0, 0);
+    for _ in 0..3000 {
+        let mut grammar = String::new();
+        for name in ["start", "x", "y", "z"] {
+            // The rules often match the same words, and `start` has several of them.
+            let (count, length, symbols) = if name == "start" {
+                (4, 3, &["x", "y", "z", "\"b\"", "\"c\""][..])
+            } else {
+                (1, 1, &["\"a\"", "\"a\"", "\"b\""][..])
+            };
+            let alternatives: Vec<String> = (0..1 + random(count))
+                .map(|_| {
+                    let parts = (0..1 + random(length)).map(|_| symbols[random(symbols.len())]);
+                    parts.collect::<Vec<_>>().join(" ")
+                })
+                .collect();
+            grammar += &format!("{name}: {}\n", alternatives.join(" | "));
+        }
+        if Swiftlet::from_str(&grammar).is_err() {
+            continue;
+        }
+        for algorithm in [Algorithm::CLR, Algorithm::LALR] {
+            let Err(error) = parser(&grammar, algorithm.clone()).check() else {
+                continue;
+            };
+            let (hint, message) = (error.hint().unwrap(), error.to_string());
+            let place = message.split(", the parser can").next().unwrap();
+            if let Some(fixed) = with_priorities(&grammar, &hint) {
+                let used = if hint.contains("use CLR") {
+                    Algorithm::CLR
+                } else {
+                    algorithm
+                };
+                let fixed = parser(&fixed, used);
+                match fixed.check() {
+                    // The grammar can have more conflicts, but not this one.
+                    Err(other) => {
+                        assert!(!other.to_string().starts_with(place), "{hint}\n{grammar}");
+                    }
+                    Ok(()) => {
+                        let earley = parser(&grammar, Algorithm::Earley);
+                        for text in &texts {
+                            let is_valid = earley.parse(text).is_ok();
+                            let is_kept = fixed.parse(text).is_ok();
+                            assert_eq!(is_kept, is_valid, "{text}\n{hint}\n{grammar}");
+                        }
+                    }
+                }
+                settled += 1;
+            }
+            // Only strings can be read as a text.
+            let text = hint.split("would reject the valid text `").nth(1);
+            if let Some(text) = text.and_then(|text| text.split('`').next())
+                && text.split(' ').all(|part| part.starts_with('"'))
+            {
+                let text: String = text.split(['"', ' ']).collect();
+                let earley = parser(&grammar, Algorithm::Earley);
+                assert!(earley.parse(&text).is_ok(), "{text}\n{hint}\n{grammar}");
+                lost += 1;
+            }
+        }
+    }
+    assert!(settled > 100 && lost > 10, "{settled} {lost}");
+}
+
 #[test]
 fn conflicts_show_how_to_get_there() {
     for (grammar, expected) in [

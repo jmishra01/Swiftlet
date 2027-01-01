@@ -367,8 +367,13 @@ reduce-reduce conflicts:
     y.5: "a"
 
 LALR can also report such a conflict where only one rule fits, because it does not keep apart what
-came before. A priority would then make it reject valid texts, so use CLR instead. The hint in the
-error says which of the two it is.
+came before. A priority would then make it reject valid texts, so use CLR instead.
+
+With CLR and LALR, a priority chooses a rule before the parser sees what comes after the next token.
+If a later token needs the other rule, valid texts are rejected, so change the rules instead. The
+hint in the error says what helps, and names a text that a priority would reject.
+
+If more than two rules fit, give each of them a different priority. One is not enough.
 
 ------------------------------------------------------------------------
 

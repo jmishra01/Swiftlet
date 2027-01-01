@@ -16,6 +16,7 @@ use crate::{
     non_terms,
     parser::ParserBackend,
     parser::lalr_conflicts::SplitConflicts,
+    parser::lost_texts::{LostTexts, Preference},
     parser::memory::{self, Memory},
     parser::utils::{ROOT_RULE, seq_in_rule_alias},
     parser_frontends::GrammarRuntime,
@@ -281,6 +282,10 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
     }
 }
 
+/// A conflict between reductions: the symbols that lead there, each with the state after it, the
+/// next terminal and the possible actions.
+type PriorityConflict<'p> = (Vec<(Arc<Symbol>, usize)>, usize, &'p [ParseAction]);
+
 /// Runs an LR automaton described by ACTION and GOTO tables. State 0 is the initial state.
 pub(crate) struct LrParser {
     parser_frontend: Arc<GrammarRuntime>,
@@ -531,9 +536,6 @@ impl LrParser {
         terminal: &Arc<Symbol>,
         actions: &[ParseAction],
     ) -> String {
-        /// Only the last symbols matter.
-        const MAX_SYMBOLS: usize = 10;
-
         let mut choices: Vec<String> = actions
             .iter()
             .map(|action| match action {
@@ -543,14 +545,12 @@ impl LrParser {
             })
             .collect();
         choices.sort();
-        let path = self.table.path_to(state, &self.rules);
-        let before = match path.len() {
-            0 => "at the start".to_string(),
-            length => {
-                let skipped = length.saturating_sub(MAX_SYMBOLS);
-                let dots = if skipped > 0 { "… " } else { "" };
-                format!("after `{dots}{}`", self.expansion_text(&path[skipped..]))
-            }
+        let path = self.table.path_to(state, &self.rules).into_iter();
+        let path: Vec<Arc<Symbol>> = path.map(|(symbol, _)| symbol).collect();
+        let before = if path.is_empty() {
+            "at the start".to_string()
+        } else {
+            format!("after `{}`", self.path_text(&path))
         };
         let next = if *terminal == get_last_symbol() {
             "at the end of the text".to_string()
@@ -622,15 +622,10 @@ grammar. Later lines bind tighter. {EARLEY}"
         names.sort();
         names.dedup();
         if !can_shift && names.len() == actions.len() {
-            let hint = if is_lalr {
-                self.lalr_priority_hint(conflict, &names)
-            } else {
-                format!(
-                    "give the rule to prefer a priority, such as `{}.2: …`.",
-                    names[0]
-                )
-            };
-            return format!("{hint} {EARLEY}");
+            return format!(
+                "{} {EARLEY}",
+                self.priority_hint(conflict, &names, &reduced)
+            );
         }
         let clr = if !can_shift && is_lalr {
             "try CLR, which accepts a few more grammars than LALR. Or "
@@ -640,47 +635,189 @@ grammar. Later lines bind tighter. {EARLEY}"
         format!("{clr}change the rules so that the next token decides. {EARLEY}")
     }
 
-    /// Suggests how to settle a conflict of LALR between the rules in `names`, which could all
-    /// get a priority.
+    /// Suggests how to settle a conflict between the `reduced` rules, which could all get a
+    /// priority. `names` has their names.
     ///
     /// LALR can have the conflict only because it merges states. A priority then makes it reject
-    /// valid texts.
-    fn lalr_priority_hint(&self, (state, terminal): (usize, usize), names: &[String]) -> String {
+    /// valid texts. With both algorithms, it also does if only a later token decides.
+    fn priority_hint(
+        &self,
+        (state, terminal): (usize, usize),
+        names: &[String],
+        reduced: &[&Arc<Rule>],
+    ) -> String {
+        match self.parser_conf.algorithm {
+            Algorithm::LALR => {}
+            Algorithm::CLR => {
+                return self.safe_priority_hint((state, terminal), names, reduced, names);
+            }
+            // It never shows a hint.
+            Algorithm::Earley => return String::new(),
+        }
         let split = self.split_conflicts.get_or_init(|| {
             let start = non_terms!(self.parser_conf.start);
             SplitConflicts::new(&self.parser_frontend, start, &self.table)
         });
-        let any = &names[0];
         let Some(split) = split else {
             return format!(
                 "try CLR, which accepts a few more grammars than LALR. If CLR has this conflict \
-too, give the rule to prefer a priority there, such as `{any}.2: …`."
+too, {} there.",
+                Self::priorities(&names[0], false, names, reduced)
             );
         };
         if !split.is_in_clr(state, terminal) {
             return "try CLR, which does not have this conflict.".to_string();
         }
-        let safe: Vec<&String> = names
-            .iter()
-            .filter(|name| {
-                split.can_prefer(&self.table, |rule| {
-                    self.rules[rule].origin.as_str() == name.as_str()
-                })
+        let can_prefer = |name: &&String| {
+            split.can_prefer(&self.table, |rule| {
+                self.rules[rule].origin.as_str() == name.as_str()
             })
-            .collect();
-        match safe.as_slice() {
-            [] => format!(
-                "use CLR and give the rule to prefer a priority, such as `{any}.2: …`. With LALR, \
-a priority would reject valid texts."
-            ),
-            [name, ..] if safe.len() == names.len() => {
-                format!("give the rule to prefer a priority, such as `{name}.2: …`.")
+        };
+        let in_lalr: Vec<String> = names.iter().filter(can_prefer).cloned().collect();
+        self.safe_priority_hint((state, terminal), names, reduced, &in_lalr)
+    }
+
+    /// Suggests a priority for one of the rules in `names` that loses no texts because of a later
+    /// token. Those in `in_lalr` lose none with LALR either, and CLR has all of them there.
+    fn safe_priority_hint(
+        &self,
+        (state, terminal): (usize, usize),
+        names: &[String],
+        reduced: &[&Arc<Rule>],
+        in_lalr: &[String],
+    ) -> String {
+        let mut search = LostTexts::new(&self.table, &self.rules);
+        let conflicts = self.priority_conflicts((state, terminal));
+        let mut safe: Vec<&String> = Vec::new();
+        let mut lost = None;
+        let mut is_sure = true;
+        for name in names {
+            let mut is_safe = true;
+            for (index, (path, terminal, actions)) in conflicts.iter().enumerate() {
+                let is_named = |rule: usize| self.rules[rule].origin.as_str() == name.as_str();
+                let rule = actions.iter().find_map(|action| match action {
+                    ParseAction::Reduce(rule) if is_named(*rule) => Some(*rule),
+                    _ => None,
+                });
+                let Some(rule) = rule else { continue };
+                let states = path.iter().map(|(_, state)| *state);
+                match search.prefer(states, *terminal, rule) {
+                    Preference::Loses(text) => {
+                        lost = lost.or_else(|| Some((name, self.lost_text(path, &text))));
+                        is_safe = false;
+                        break;
+                    }
+                    // The hint is about the first one.
+                    Preference::Unknown => is_sure &= index > 0,
+                    Preference::Fine => {}
+                }
             }
-            [name, ..] => format!(
-                "give `{name}` a priority, as in `{name}.2: …`. With LALR, preferring another rule \
-here would reject valid texts."
-            ),
+            if is_safe {
+                safe.push(name);
+            }
         }
+        let Some(best) = safe
+            .iter()
+            .find(|name| in_lalr.contains(name))
+            .or(safe.first())
+        else {
+            let reason = lost.map_or(String::new(), |(name, lost)| {
+                format!(" A priority for `{name}` would reject {lost}.")
+            });
+            return format!("change the rules so that the next token decides.{reason}");
+        };
+        // Whether one of the others would be as good.
+        let is_only = lost.is_some() || (in_lalr.contains(best) && in_lalr.len() < names.len());
+        let one = Self::priorities(best, is_only, names, reduced);
+        let hint = if !in_lalr.contains(best) {
+            format!("use CLR and {one}. With LALR, a priority would reject valid texts.")
+        } else if let Some((name, lost)) = lost {
+            format!("{one}. Preferring `{name}` would reject {lost}.")
+        } else if in_lalr.len() < names.len() {
+            format!(
+                "{one}. With LALR, preferring another rule here would reject \
+valid texts."
+            )
+        } else {
+            format!("{one}.")
+        };
+        if is_sure {
+            hint
+        } else {
+            format!("{hint} This is only right if all of these rules fit the same texts.")
+        }
+    }
+
+    /// Returns the conflicts that priorities settle, starting with `first`: the fewest symbols that
+    /// lead there, the next terminal and the possible actions. Large grammars can have thousands of
+    /// them, so this is not always all of them.
+    fn priority_conflicts(&self, first: (usize, usize)) -> Vec<PriorityConflict<'_>> {
+        const MAX_CONFLICTS: usize = 50;
+
+        let is_shift = |action: &ParseAction| matches!(action, ParseAction::Shift(_));
+        let conflicts = self.table.conflicts().iter();
+        let mut places: Vec<(usize, usize)> = conflicts
+            .filter(|(place, conflict)| **place != first && !conflict.actions.iter().any(is_shift))
+            .map(|(place, _)| *place)
+            .collect();
+        // The same grammar always gets the same hint.
+        places.sort_unstable();
+        std::iter::once(first)
+            .chain(places)
+            .take(MAX_CONFLICTS)
+            .map(|(state, terminal)| {
+                let path = self.table.path_to(state, &self.rules);
+                let actions = self.table.conflict(state, terminal).actions.as_slice();
+                (path, terminal, actions)
+            })
+            .collect()
+    }
+
+    /// Describes the texts that go on with the terminals in `text` after `path`.
+    fn lost_text(&self, path: &[(Arc<Symbol>, usize)], text: &[usize]) -> String {
+        let kind = if text.last() == Some(&END) {
+            "the valid text"
+        } else {
+            "valid texts that start with"
+        };
+        let text = text.iter().filter(|terminal| **terminal != END);
+        let text = text.map(|terminal| self.table.symbol(*terminal));
+        let symbols = path.iter().map(|(symbol, _)| symbol).chain(text);
+        let symbols: Vec<Arc<Symbol>> = symbols.cloned().collect();
+        format!("{kind} `{}`", self.path_text(&symbols))
+    }
+
+    /// Tells which priorities make `best` win against the other rules in `names`. They only count
+    /// if they all differ. Without `is_only`, `best` is just an example.
+    fn priorities(
+        best: &String,
+        is_only: bool,
+        names: &[String],
+        reduced: &[&Arc<Rule>],
+    ) -> String {
+        if names.len() == 2 {
+            let highest = reduced.iter().map(|rule| rule.priority()).max();
+            let priority = highest.map_or(2, |highest| (highest + 1).max(2));
+            return if is_only {
+                format!("give `{best}` a priority, as in `{best}.{priority}: …`")
+            } else {
+                format!("give the rule to prefer a priority, such as `{best}.{priority}: …`")
+            };
+        }
+        let others = names.iter().filter(|name| *name != best);
+        let all = std::iter::once(best).chain(others).enumerate();
+        let all: Vec<String> = all
+            .map(|(index, name)| format!("`{name}.{}: …`", names.len() - index))
+            .collect();
+        let winner = if is_only {
+            format!("`{best}`")
+        } else {
+            "the one to prefer".to_string()
+        };
+        format!(
+            "give each of the rules a different priority, with the highest for {winner}, such as {}",
+            all.join(", ")
+        )
     }
 
     /// Returns whether `rule` ends with an operand that the operator `next` can also follow, as in
@@ -780,6 +917,15 @@ here would reject valid texts."
         } else {
             format!("`{expansion}` in `{origin}`")
         }
+    }
+
+    /// Writes the last symbols of a text. The others do not matter.
+    fn path_text(&self, path: &[Arc<Symbol>]) -> String {
+        const MAX_SYMBOLS: usize = 10;
+
+        let skipped = path.len().saturating_sub(MAX_SYMBOLS);
+        let dots = if skipped > 0 { "… " } else { "" };
+        format!("{dots}{}", self.expansion_text(&path[skipped..]))
     }
 
     fn expansion_text(&self, expansion: &[Arc<Symbol>]) -> String {

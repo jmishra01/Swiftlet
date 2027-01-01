@@ -445,8 +445,8 @@ impl LrTable {
         conflicts.min_by_key(|(state, terminal)| (*state, self.symbol(*terminal).as_str()))
     }
 
-    /// Returns the fewest symbols that lead from the start to `state`.
-    pub(crate) fn path_to(&self, state: usize, rules: &[Arc<Rule>]) -> Vec<Arc<Symbol>> {
+    /// Returns the fewest symbols that lead from the start to `state`, each with the state after it.
+    pub(crate) fn path_to(&self, state: usize, rules: &[Arc<Rule>]) -> Vec<(Arc<Symbol>, usize)> {
         let mut names: Vec<Option<&Arc<Symbol>>> = vec![None; self.non_terminals];
         for (rule, origin) in rules.iter().zip(&self.origins) {
             names[*origin] = Some(&rule.origin);
@@ -486,7 +486,10 @@ impl LrTable {
             }
         }
         let steps = std::iter::successors(reached.get(&state), |(from, _)| reached.get(from));
-        let mut path: Vec<Arc<Symbol>> = steps.map(|(_, symbol)| (*symbol).clone()).collect();
+        let mut after = state;
+        let mut path: Vec<_> = steps
+            .map(|(from, symbol)| ((*symbol).clone(), std::mem::replace(&mut after, *from)))
+            .collect();
         path.reverse();
         path
     }
