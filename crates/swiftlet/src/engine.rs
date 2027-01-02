@@ -13,6 +13,7 @@ use crate::parser::{
     lalr::LalrParser,
 };
 use crate::parser_frontends::GrammarRuntime;
+use crate::transform::grammar_error;
 use std::sync::Arc;
 
 /// The parser for each algorithm.
@@ -138,9 +139,22 @@ impl ParserEngine {
     /// Reports a missing start rule, or a grammar that does not suit the algorithm.
     pub(crate) fn check(&self) -> Result<(), SwiftletError> {
         match &self.parser {
-            Some(parser) => parser.as_parser().check(),
+            Some(parser) => {
+                self.check_indent()?;
+                parser.as_parser().check()
+            }
             None => Err(ParseError::RuleNotFound(self.config.start.clone()).into()),
         }
+    }
+
+    /// Returns an error if the grammar uses `%indent`, which only the tables support, with Earley.
+    fn check_indent(&self) -> Result<(), SwiftletError> {
+        if self.frontend.get_parser().indent().is_some() && self.earley().is_some() {
+            return grammar_error(
+                "`%indent` needs the algorithm CLR or LALR, but this parser uses Earley.",
+            );
+        }
+        Ok(())
     }
 
     /// Returns the names that the nodes of a tree can have, sorted.
@@ -163,6 +177,7 @@ impl ParserEngine {
         let Some(parser) = &self.parser else {
             return Err(ParseError::RuleNotFound(self.config.start.clone()).into());
         };
+        self.check_indent()?;
         let mut tokens = self.tokenize(text);
         let mut ast = parser.as_parser().parse(&mut tokens)?;
         if self.has_alias_suffixes {
@@ -186,6 +201,7 @@ impl ParserEngine {
             Backend::Clr(parser) => parser.tables(),
             Backend::Lalr(parser) => parser.tables(),
             Backend::Earley(parser) => {
+                self.check_indent()?;
                 return parser.parse_with(text, actions);
             }
         };

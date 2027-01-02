@@ -4,6 +4,7 @@
 
 ### Added
 - A grammar can take rules and terminals from others: `%import numbers (INT, expr)` reads `numbers.g` or `numbers.gmr` next to the grammar, with everything that the two use. For a grammar in a string, give the texts by name: `Swiftlet::from_str_with_imports` in Rust, and the option `imports` in Python and JavaScript. `grammar!` reads the files when the program is compiled. An import with a dot, as in Lark, gets an error that shows how to write it. ([#193](https://github.com/jmishra01/Swiftlet/issues/193))
+- `%indent _NL _INDENT _DEDENT` parses languages with indented blocks, like Python, in Rust, `grammar!`, Python and JavaScript. Blank lines and comments do not count, and neither do line breaks between the brackets listed after `inside`. A line that goes back to an indentation that no block has gives an error of its own, in Rust `ParseError::Unindent`. It works with CLR and LALR. ([#202](https://github.com/jmishra01/Swiftlet/issues/202))
 
 ### Rust: v0.13.0 & Python: v0.13.0 & npm: v0.13.0 - 2027-01-01
 

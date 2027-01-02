@@ -6,6 +6,7 @@ use crate::engine::ParserEngine;
 use crate::error::{GrammarError, LexerError, ParseError, SwiftletError, source_line};
 use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
 use crate::imports::{Merged, Source, merge, unknown_built_in, unknown_grammar};
+use crate::indent::Indent;
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
@@ -35,6 +36,7 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
     let string = format!(r#""(\\\\|\\"|\\|[^"\n])*?"(i{WORD_END})?"#);
     let regex = format!(r"/(?!/)(\\/|\\\\|[^/])*?/[{_RE_FLAGS}]*{WORD_END}");
     let except = format!("except{WORD_END}");
+    let inside = format!("inside{WORD_END}");
     let terminals = vec![
         terminal_def!("_COLON", ":", 27),
         terminal_def!("_OR", r"|", 26),
@@ -69,6 +71,9 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
             13
         ),
         terminal_def!("_RESERVE", r"%reserve(?![a-z])", RegexFlag::default(), 13),
+        terminal_def!("_INDENT", r"%indent(?![a-z])", RegexFlag::default(), 13),
+        // Only expected after the names in `%indent`, so it can still be the name of a rule.
+        terminal_def!("_INSIDE", inside.as_str(), RegexFlag::default(), 13),
         // Only expected after `%reserve NAME`, so it can still be the name of a rule.
         terminal_def!("_EXCEPT", except.as_str(), RegexFlag::default(), 13),
         terminal_def!("NUMBER", r"[+-]?\d+", RegexFlag::default(), 12),
@@ -102,6 +107,7 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
                 "grammar_import",
                 "precedence",
                 "reserve",
+                "indent",
             ],
         ),
         (
@@ -209,6 +215,14 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             ],
         ),
         (
+            "indent",
+            vec![
+                "_INDENT terminal terminal terminal _NL",
+                "_INDENT terminal terminal terminal _INSIDE _operators _NL",
+                "_INDENT terminal terminal terminal _INSIDE _LPAR _terminal _RPAR _NL",
+            ],
+        ),
+        (
             "precedence",
             vec![
                 "ASSOCIATIVITY _operators _NL",
@@ -254,8 +268,10 @@ const TERMINAL_LABELS: &[(&str, &str)] = &[
     ("_IGNORE", "%ignore"),
     ("_IMPORT", "%import"),
     ("_RESERVE", "%reserve"),
+    ("_INDENT", "%indent"),
     ("ASSOCIATIVITY", "%left, %right"),
     ("_EXCEPT", "`except`"),
+    ("_INSIDE", "`inside`"),
     ("_NL", "the end of the line"),
 ];
 
@@ -430,6 +446,9 @@ pub(crate) fn load_grammar_with(
         }
     }
 
+    let indent_lines: Vec<_> = tree.iter_trees("indent").collect();
+    let mut indent = Indent::declare(&indent_lines, &mut terminals)?;
+
     let rules: Vec<_> = tree.iter_trees("rule").collect();
     if rules.is_empty() {
         return Err(GrammarError::Parse(
@@ -458,6 +477,9 @@ pub(crate) fn load_grammar_with(
     }
 
     let precedence = compiler.precedence(&declarations)?;
+    if let Some(indent) = &mut indent {
+        indent.add_brackets(indent_lines[0], &mut compiler)?;
+    }
 
     let rules = compiler.get_grammar()?;
     terminals.extend(compiler.get_terminal());
@@ -473,6 +495,9 @@ pub(crate) fn load_grammar_with(
     }
 
     check_precedence(&precedence, &rules, &defined)?;
+    if let Some(indent) = &indent {
+        indent.check(&rules, &ignores, &terminals, &compiler)?;
+    }
 
     let declarations: Vec<_> = tree.iter_trees("reserve").collect();
     reserve(
@@ -499,7 +524,10 @@ pub(crate) fn load_grammar_with(
             && first.min_width == second.min_width
     });
 
-    let parser_conf = Arc::new(GrammarRules::new(rules, ignores).with_precedence(precedence));
+    let parser_conf = GrammarRules::new(rules, ignores)
+        .with_precedence(precedence)
+        .with_indent(indent);
+    let parser_conf = Arc::new(parser_conf);
     let lexer_conf = Arc::new(LexerConf::new(terminals));
 
     Ok(Arc::new(GrammarRuntime::new(lexer_conf, parser_conf)))

@@ -174,3 +174,26 @@ fn reserved_words_work() {
     ];
     check(Names::parser(), Names::GRAMMAR, Algorithm::LALR, &pieces, 5);
 }
+
+grammar! { Outline, algorithm = LALR, r#"
+    start: item+
+    item: NAME list? _NL [_INDENT item+ _DEDENT]
+    list: "(" NAME ("," NAME)* ")"
+    NAME: /[a-z]+/
+    COMMENT: /#[^\n]*/
+    _NL: /(\r?\n[\t ]*)+/
+    %indent _NL _INDENT _DEDENT inside "(" ")"
+    %ignore (" ", COMMENT)
+"# }
+
+#[test]
+fn indentation_works() {
+    let pieces = ["a", "b(", ")", ",", "\n", "\n  ", "\n\t", " #c"];
+    check(
+        Outline::parser(),
+        Outline::GRAMMAR,
+        Algorithm::LALR,
+        &pieces,
+        5,
+    );
+}
