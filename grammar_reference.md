@@ -605,6 +605,28 @@ If it is a string, give the other grammars by name:
 | Python | `Swiftlet(grammar, imports={"numbers": numbers})` |
 | JavaScript | `Swiftlet.create(grammar, { imports: { numbers } })` |
 
+The list can have rules, terminals and templates. To import from several grammars, write one line for each:
+
+    start: setting+
+    setting: NAME "=" (sum | date) ";"
+    NAME: /[a-z]+/
+
+    %import numbers (sum)
+    %import dates (date, YEAR)
+    %import WS
+    %ignore WS
+
+Here, `dates.lark` could be:
+
+    date: YEAR "-" value "-" value
+    value: /[0-9]{2}/
+    YEAR: /[0-9]{4}/
+
+Both grammars have a rule `value`. That is fine, because neither list has it: they are called `numbers__value` and
+`dates__value`. For a grammar in a string, give both texts, as in `imports={"numbers": numbers, "dates": dates}`.
+
+A name that is in both lists is an error. Imports cannot be renamed, so rename it in one of the grammars.
+
 Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
 [`grammar!`](crates/swiftlet-macros/examples/import_from_grammars.rs),
 [Python](pyswiftlet/examples/import_from_grammars.py) and
