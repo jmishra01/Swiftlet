@@ -1,4 +1,5 @@
 use crate::grammar::{Precedence, Rule};
+use crate::indent::{Indent, LineRules};
 use crate::lexer::{LexerConf, Symbol, TerminalDef, Tokenizer};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ pub struct GrammarRules {
     all_expansions: Vec<Arc<Rule>>,
     /// Terminals listed by `%left` and `%right`.
     precedence: HashMap<Arc<Symbol>, Precedence>,
+    indent: Option<Indent>,
 }
 
 impl GrammarRules {
@@ -33,6 +35,7 @@ impl GrammarRules {
             ignore_symbols: Arc::new(ignore_symbols),
             all_expansions,
             precedence: HashMap::new(),
+            indent: None,
         }
     }
 
@@ -56,6 +59,17 @@ impl GrammarRules {
     pub(crate) fn with_precedence(mut self, precedence: HashMap<Arc<Symbol>, Precedence>) -> Self {
         self.precedence = precedence;
         self
+    }
+
+    /// Sets what the `%indent` line says.
+    pub(crate) fn with_indent(mut self, indent: Option<Indent>) -> Self {
+        self.indent = indent;
+        self
+    }
+
+    /// Returns what the `%indent` line says, if there is one.
+    pub(crate) fn indent(&self) -> Option<&Indent> {
+        self.indent.as_ref()
     }
 
     /// Returns the precedence of every terminal that has one.
@@ -121,12 +135,14 @@ pub struct GrammarRuntime {
     lexer: Arc<LexerConf>,
     parser: Arc<GrammarRules>,
     ignore_terminals: Arc<[Arc<TerminalDef>]>,
+    /// How to follow the lines of a text, if the grammar uses `%indent`.
+    line_rules: Option<Arc<LineRules>>,
 }
 
 impl GrammarRuntime {
     /// Creates a parser frontend with lexer and parser configurations.
     pub(crate) fn new(lexer: Arc<LexerConf>, parser: Arc<GrammarRules>) -> Self {
-        let ignore_terminals = Arc::from(
+        let ignore_terminals: Arc<[_]> = Arc::from(
             parser
                 .get_ignore_symbols()
                 .iter()
@@ -134,16 +150,26 @@ impl GrammarRuntime {
                 .collect::<Vec<_>>(),
         );
 
+        let line_rules = parser
+            .indent()
+            .and_then(|indent| LineRules::new(indent, &lexer, &ignore_terminals))
+            .map(Arc::new);
+
         Self {
             lexer,
             parser,
             ignore_terminals,
+            line_rules,
         }
     }
 
     /// Returns a tokenizer for `text` using cached ignored terminal symbols.
     pub(crate) fn tokenizer(&self, text: &str) -> Tokenizer {
-        self.lexer.tokenize(text, self.ignore_terminals.clone())
+        let tokenizer = self.lexer.tokenize(text, self.ignore_terminals.clone());
+        match &self.line_rules {
+            Some(rules) => tokenizer.with_lines(rules),
+            None => tokenizer,
+        }
     }
 
     /// Returns a reference to the lexer configuration (avoids Arc clone at call site).

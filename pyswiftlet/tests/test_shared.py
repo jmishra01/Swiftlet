@@ -66,11 +66,11 @@ class SharedTests(unittest.TestCase):
             parser.parse(text)
         message, _, hint = str(caught.exception).partition("\nHint: ")
         error = case["error"]
-        self.assertIn(
-            f"(line {error['line']}, column {error['column']}): "
-            f"unexpected {error['unexpected']}. Expected {error['expected']}.\n",
-            message,
-        )
+        problem = error.get("problem")
+        if problem is None:
+            problem = f"unexpected {error['unexpected']}. Expected {error['expected']}"
+        place = f"(line {error['line']}, column {error['column']})"
+        self.assertIn(f"{place}: {problem}.\n", message)
         self.assertEqual(hint, error.get("hint", ""))
         raised = caught.exception
         self.assertEqual((raised.line, raised.column), (error["line"], error["column"]))

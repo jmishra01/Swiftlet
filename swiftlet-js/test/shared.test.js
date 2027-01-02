@@ -32,8 +32,11 @@ function checkText(parser, { text, tree, positions: expectedPositions, error }) 
 		if (expectedPositions) assert.deepEqual(positions(node, text), expectedPositions, text);
 		return;
 	}
-	const { line, column, unexpected, expected, hint } = error;
-	const message = `Unexpected ${unexpected} at line ${line}, column ${column}. Expected ${expected}`;
+	const { line, column, unexpected, expected, problem, hint } = error;
+	const place = `at line ${line}, column ${column}`;
+	const message = problem
+		? `${problem[0].toUpperCase()}${problem.slice(1)} ${place}`
+		: `Unexpected ${unexpected} ${place}. Expected ${expected}`;
 	assert.throws(() => parser.parse(text), {
 		kind: 'syntax',
 		line,

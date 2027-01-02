@@ -55,6 +55,7 @@ mod engine;
 pub mod error;
 pub mod grammar;
 mod imports;
+mod indent;
 mod lexer;
 #[doc(hidden)]
 pub mod load_grammar;

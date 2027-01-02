@@ -246,6 +246,13 @@ impl Grammars<'_, '_> {
 Move them to the one that imports from it.",
             );
         }
+        if name != MAIN && items.iter().any(|item| item.tree_name() == Some("indent")) {
+            return grammar_error(
+                start_of_message(name)
+                    + "%indent only counts for the grammar that it is in. \
+Move it, and the rules for blocks, to the one that imports from it.",
+            );
+        }
         for target in items.iter().filter(|item| is_import(item)).map(leaf_text) {
             if target.starts_with(['?', '!']) {
                 let message = format!("'{target}' is not the name of a grammar.");

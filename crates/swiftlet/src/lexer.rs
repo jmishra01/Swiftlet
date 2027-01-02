@@ -1,6 +1,7 @@
 use crate::ast::NodeName;
 use crate::compiled::{self, Reader, Writer};
 use crate::error::{GrammarError, SwiftletError};
+use crate::indent::{LineRules, Lines, Place, column_after, count_blanks};
 use crate::lookahead::{Lookahead, Split};
 use crate::reserved::Reserved;
 use crate::scanner::{Scan, Scanner};
@@ -351,7 +352,7 @@ impl FirstBytes {
         }
     }
 
-    fn union(&self, other: &Self) -> Self {
+    pub(crate) fn union(&self, other: &Self) -> Self {
         Self(std::array::from_fn(|word| self.0[word] | other.0[word]))
     }
 
@@ -665,6 +666,11 @@ impl TerminalDef {
 
     /// Returns the bytes that a match may start with, as a set of 256 bits. `None` if a match may be
     /// empty, or if that is unknown. Then it may start with any byte and at the end of the text.
+    pub(crate) fn first_byte_set(&self) -> Option<&FirstBytes> {
+        self.first_bytes.as_ref()
+    }
+
+    /// The bits of the bytes that a match can start with. `None` if that is unknown.
     pub(crate) fn first_bytes(&self) -> Option<&[u64; 4]> {
         self.first_bytes.as_ref().map(|bytes| &bytes.0)
     }
@@ -693,7 +699,7 @@ impl TerminalDef {
     }
 
     /// Attempts to match this terminal at the beginning of `text`.
-    fn capture(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
+    pub(crate) fn capture(&self, text: &str, thread: ThreadKey) -> Option<(usize, usize)> {
         if !self.can_start_with(text.as_bytes().first().copied()) {
             return None;
         }
@@ -988,6 +994,8 @@ pub struct Tokenizer {
     skip_cache: RefCell<Vec<(usize, usize)>>,
     /// Number of consecutive commits that did not move the cursor.
     empty_matches: usize,
+    /// Where the cursor is in its line, if the grammar uses `%indent`.
+    lines: Option<Box<Lines>>,
     /// The thread that created this.
     thread: ThreadKey,
 }
@@ -1011,7 +1019,99 @@ impl Tokenizer {
             ignored_bytes,
             skip_cache: RefCell::new(Vec::new()),
             empty_matches: 0,
+            lines: None,
             thread: ThreadKey::current(),
+        }
+    }
+
+    /// Makes the tokenizer follow the lines of the text. It must be at the start.
+    pub(crate) fn with_lines(mut self, rules: &Arc<LineRules>) -> Self {
+        self.lines = Some(Box::new(Lines::new(rules.clone())));
+        self
+    }
+
+    /// Returns where the cursor is in its line, if the grammar uses `%indent`.
+    pub(crate) fn lines(&self) -> Option<&Lines> {
+        self.lines.as_deref()
+    }
+
+    /// Like `lines`, to change the state. Use `set_brackets` for the number of brackets.
+    pub(crate) fn lines_mut(&mut self) -> Option<&mut Lines> {
+        self.lines.as_deref_mut()
+    }
+
+    /// Goes back to an earlier state of the lines. The cursor has to be set as well.
+    pub(crate) fn set_lines(&mut self, lines: Option<Box<Lines>>) {
+        let brackets = lines.as_ref().map_or(0, |lines| lines.brackets);
+        self.set_brackets(brackets);
+        self.lines = lines;
+    }
+
+    /// Sets how many brackets are open. Line breaks are only skipped between brackets.
+    pub(crate) fn set_brackets(&mut self, brackets: usize) {
+        let Some(lines) = &mut self.lines else {
+            return;
+        };
+        if (lines.brackets == 0) != (brackets == 0) {
+            let ignored = if brackets == 0 {
+                &lines.rules.outside
+            } else {
+                &lines.rules.in_brackets
+            };
+            self.ignore_terminals = ignored.terminals.clone();
+            self.ignored_bytes = ignored.bytes.clone();
+            self.skip_cache.get_mut().clear();
+        }
+        lines.brackets = brackets;
+    }
+
+    /// Goes to the first token of a line that has just started. Lines without any are skipped.
+    pub(crate) fn start_line(&mut self) {
+        let Some(lines) = self.lines.as_deref() else {
+            return;
+        };
+        let Place::Start(mut line_start) = lines.place else {
+            return;
+        };
+        let newline = lines.rules.newline.clone();
+        let (mut start, mut line) = (self.start, self.line);
+        let place = loop {
+            let blanks = count_blanks(&self.text[line_start..]);
+            // The line break may have matched more than the blanks, such as a comment.
+            let content = start.max(line_start + blanks);
+            let mut next = content;
+            loop {
+                let skipped = self.ignored_at(next);
+                if skipped == 0 {
+                    break;
+                }
+                next += skipped;
+            }
+            if next == self.len {
+                start = content;
+                break Place::After;
+            }
+            match newline.capture(&self.text[next..], self.thread) {
+                Some((length, _)) if length > 0 => {
+                    let end = next + length;
+                    line += count_newlines(&self.text[start..end]);
+                    if let Some(at) = self.text[next..end].rfind('\n') {
+                        line_start = next + at + 1;
+                    }
+                    start = end;
+                }
+                _ => {
+                    start = content;
+                    let blanks = &self.text[line_start..line_start + blanks];
+                    break Place::Indented(column_after(blanks));
+                }
+            }
+        };
+        if start != self.start {
+            self.commit_position(start, line);
+        }
+        if let Some(lines) = self.lines_mut() {
+            lines.place = place;
         }
     }
 
