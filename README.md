@@ -81,6 +81,7 @@ measured and how to run them yourself.
 * Reserved words with `%reserve`, so that keywords are never read as names.
 * Grammars can import rules and terminals from others, such as `%import numbers (INT, expr)`.
 * Languages with indented blocks, like Python, with `%indent` (CLR and LALR).
+* Finds all syntax errors of a text, not only the first, with `%recover` (CLR and LALR).
 * Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 * Builds a parse-tree (AST) based on the grammar.
 * Display each step of parser, when debug set true.

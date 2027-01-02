@@ -26,24 +26,31 @@ function positions(node, text) {
 	return [found, ...node.children.flatMap((child) => positions(child, text))];
 }
 
-function checkText(parser, { text, tree, positions: expectedPositions, error }) {
+/** Returns what an error should have. */
+function wanted({ line, column, unexpected, expected, problem, hint }) {
+	const place = `at line ${line}, column ${column}`;
+	const message = problem
+		? `${problem[0].toUpperCase()}${problem.slice(1)} ${place}`
+		: `Unexpected ${unexpected} ${place}. Expected ${expected}`;
+	return { kind: 'syntax', line, column, message: hint ? `${message}\nHint: ${hint}` : message };
+}
+
+function checkText(parser, { text, tree, positions: expectedPositions, error, errors }) {
+	if (errors) {
+		const found = parser.parseAllErrors(text);
+		assert.deepEqual(toCase(found.tree, text), tree, text);
+		if (expectedPositions) assert.deepEqual(positions(found.tree, text), expectedPositions, text);
+		const places = found.errors.map(({ kind, line, column, message }) => ({ kind, line, column, message }));
+		assert.deepEqual(places, errors.map(wanted), text);
+		return;
+	}
 	if (tree) {
 		const node = parser.parse(text);
 		assert.deepEqual(toCase(node, text), tree, text);
 		if (expectedPositions) assert.deepEqual(positions(node, text), expectedPositions, text);
 		return;
 	}
-	const { line, column, unexpected, expected, problem, hint } = error;
-	const place = `at line ${line}, column ${column}`;
-	const message = problem
-		? `${problem[0].toUpperCase()}${problem.slice(1)} ${place}`
-		: `Unexpected ${unexpected} ${place}. Expected ${expected}`;
-	assert.throws(() => parser.parse(text), {
-		kind: 'syntax',
-		line,
-		column,
-		message: hint ? `${message}\nHint: ${hint}` : message
-	});
+	assert.throws(() => parser.parse(text), wanted(error));
 }
 
 async function run(shared, algorithm) {

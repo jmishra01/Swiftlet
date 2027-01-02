@@ -10,6 +10,7 @@ use crate::indent::Indent;
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
+use crate::recover;
 use crate::reserved::reserve;
 use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals, undefined_terminal};
 use crate::{ParserConfig, normalize_grammar, terminal_def};
@@ -72,6 +73,7 @@ pub fn grammar_terminals() -> Vec<Arc<TerminalDef>> {
         ),
         terminal_def!("_RESERVE", r"%reserve(?![a-z])", RegexFlag::default(), 13),
         terminal_def!("_INDENT", r"%indent(?![a-z])", RegexFlag::default(), 13),
+        terminal_def!("_RECOVER", r"%recover(?![a-z])", RegexFlag::default(), 13),
         // Only expected after the names in `%indent`, so it can still be the name of a rule.
         terminal_def!("_INSIDE", inside.as_str(), RegexFlag::default(), 13),
         // Only expected after `%reserve NAME`, so it can still be the name of a rule.
@@ -108,6 +110,7 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
                 "precedence",
                 "reserve",
                 "indent",
+                "recover",
             ],
         ),
         (
@@ -223,6 +226,13 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             ],
         ),
         (
+            "recover",
+            vec![
+                "_RECOVER _operators _NL",
+                "_RECOVER _LPAR _terminal _RPAR _NL",
+            ],
+        ),
+        (
             "precedence",
             vec![
                 "ASSOCIATIVITY _operators _NL",
@@ -269,6 +279,7 @@ const TERMINAL_LABELS: &[(&str, &str)] = &[
     ("_IMPORT", "%import"),
     ("_RESERVE", "%reserve"),
     ("_INDENT", "%indent"),
+    ("_RECOVER", "%recover"),
     ("ASSOCIATIVITY", "%left, %right"),
     ("_EXCEPT", "`except`"),
     ("_INSIDE", "`inside`"),
@@ -488,6 +499,8 @@ pub(crate) fn compile_grammar(
     if let Some(indent) = &mut indent {
         indent.add_brackets(indent_lines[0], &mut compiler)?;
     }
+    let recover_lines: Vec<_> = tree.iter_trees("recover").collect();
+    let recover = recover::read(&recover_lines, &mut compiler)?;
 
     let rules = compiler.get_grammar()?;
     terminals.extend(compiler.get_terminal());
@@ -506,6 +519,7 @@ pub(crate) fn compile_grammar(
     if let Some(indent) = &indent {
         indent.check(&rules, &ignores, &terminals, &compiler)?;
     }
+    recover::check(&recover, &rules, &terminals, &compiler)?;
 
     let declarations: Vec<_> = tree.iter_trees("reserve").collect();
     reserve(
@@ -534,7 +548,8 @@ pub(crate) fn compile_grammar(
 
     let parser_conf = GrammarRules::new(rules, ignores)
         .with_precedence(precedence)
-        .with_indent(indent);
+        .with_indent(indent)
+        .with_recover(recover);
     let parser_conf = Arc::new(parser_conf);
     let lexer_conf = Arc::new(LexerConf::new(terminals));
 

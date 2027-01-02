@@ -42,6 +42,13 @@ struct Failure {
     place: Option<Place>,
 }
 
+/// A tree and all errors of its text.
+#[derive(Debug, Serialize)]
+struct Found<'a> {
+    nodes: Vec<Node<'a>>,
+    errors: Vec<Failure>,
+}
+
 #[derive(Debug, Serialize, PartialEq)]
 struct Place {
     offset: usize,
@@ -120,6 +127,17 @@ impl Parser {
         Ok(json.expect("nodes contain only strings and numbers"))
     }
 
+    /// Like `parse`, but goes on after errors. Returns an object with the nodes and the errors.
+    pub fn parse_all_errors(&self, text: &str, max_errors: usize) -> Result<String, JsValue> {
+        let (ast, errors) = self.run_all(text, max_errors)?;
+        let json = serde_json::to_string(&Found {
+            nodes: flatten(&ast, &Positions::new(text)),
+            errors,
+        });
+        ast.drop_deep();
+        Ok(json.expect("nodes and failures contain only strings and numbers"))
+    }
+
     /// Throws if the grammar has a conflict that the algorithm cannot settle.
     pub fn check(&self) -> Result<(), JsValue> {
         Ok(self.conflict()?)
@@ -177,6 +195,13 @@ impl Parser {
 
     fn run(&self, text: &str) -> Result<Ast, Failure> {
         self.inner.parse(text).map_err(|error| failure(error, text))
+    }
+
+    fn run_all(&self, text: &str, max_errors: usize) -> Result<(Ast, Vec<Failure>), Failure> {
+        let found = self.inner.parse_all_errors(text, max_errors);
+        let (ast, errors) = found.map_err(|error| failure(error, text))?;
+        let errors = errors.into_iter().map(|error| failure(error, text));
+        Ok((ast, errors.collect()))
     }
 
     fn conflict(&self) -> Result<(), Failure> {

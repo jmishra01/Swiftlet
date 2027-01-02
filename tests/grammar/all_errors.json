@@ -1,0 +1,499 @@
+[
+  {
+    "name": "all errors with tokens that end a part",
+    "grammar": [
+      "start: assign+",
+      "assign: NAME \"=\" NUMBER \";\"",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "%import WS",
+      "%ignore WS",
+      "%recover \";\""
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a = 1;\nb = ;\nc = 3;\nd 4;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}],
+          ["_error", {"NAME": "b"}, {"=": "="}, {";": ";"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}, {";": ";"}],
+          ["_error", {"NAME": "d"}, {"NUMBER": "4"}, {";": ";"}]
+        ],
+        "errors": [
+          {"line": 2, "column": 5, "unexpected": "\";\"", "expected": "NUMBER"},
+          {"line": 4, "column": 3, "unexpected": "\"4\"", "expected": "\"=\""}
+        ],
+        "positions": [
+          ["start", "a = 1;\nb = ;\nc = 3;\nd 4;", 1, 1],
+          ["assign", "a = 1;", 1, 1],
+          ["_error", "b = ;", 2, 1],
+          ["assign", "c = 3;", 3, 1],
+          ["_error", "d 4;", 4, 1]
+        ]
+      },
+      {"text": "a = 1;", "tree": ["start", ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}]], "errors": []},
+      {
+        "text": "a = 1; ) b = 2; c = 3;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}],
+          ["_error", {"NAME": "b"}, {"=": "="}, {"NUMBER": "2"}, {";": ";"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 8, "unexpected": "\")\"", "expected": "NAME"}]
+      },
+      {
+        "text": "a = 1; b =",
+        "tree": ["start", ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}], ["_error", {"NAME": "b"}, {"=": "="}]],
+        "errors": [{"line": 1, "column": 11, "unexpected": "end of the text", "expected": "NUMBER"}]
+      },
+      {
+        "text": "",
+        "tree": ["start", ["_error"]],
+        "errors": [{"line": 1, "column": 1, "unexpected": "end of the text", "expected": "NAME"}],
+        "positions": [["start", null], ["_error", null]]
+      }
+    ]
+  },
+  {
+    "name": "text that is no token is part of the position",
+    "grammar": [
+      "start: assign+",
+      "assign: NAME \"=\" NUMBER \";\"",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "%import WS",
+      "%ignore WS",
+      "%recover \";\""
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "?? a = 1;\nb = 2;",
+        "tree": [
+          "start",
+          ["_error", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}],
+          ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "2"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 1, "unexpected": "\"?\"", "expected": "NAME"}],
+        "positions": [["start", "?? a = 1;\nb = 2;", 1, 1], ["_error", "?? a = 1;", 1, 1], ["assign", "b = 2;", 2, 1]]
+      },
+      {
+        "text": "a = é;",
+        "tree": ["start", ["_error", {"NAME": "a"}, {"=": "="}, {";": ";"}]],
+        "errors": [{"line": 1, "column": 5, "unexpected": "\"é\"", "expected": "NUMBER"}]
+      }
+    ]
+  },
+  {
+    "name": "without %recover there is one error",
+    "grammar": ["start: assign+", "assign: NAME \"=\" NUMBER \";\"", "NAME: /[a-z]+/", "NUMBER: /[0-9]+/", "%import WS", "%ignore WS"],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a = 1; b = ; c = ; d = 4;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}],
+          [
+            "_error",
+            {"NAME": "b"},
+            {"=": "="},
+            {";": ";"},
+            {"NAME": "c"},
+            {"=": "="},
+            {";": ";"},
+            {"NAME": "d"},
+            {"=": "="},
+            {"NUMBER": "4"},
+            {";": ";"}
+          ]
+        ],
+        "errors": [{"line": 1, "column": 12, "unexpected": "\";\"", "expected": "NUMBER"}]
+      }
+    ]
+  },
+  {
+    "name": "the smallest part is wrong",
+    "grammar": [
+      "start: statement*",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum \";\"",
+      "block: \"{\" statement* \"}\"",
+      "?sum: sum \"+\" value | value",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "%recover \";\" \"}\"",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a = 1 + ; b = (1 2); c = 3;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, ["sum", {"NUMBER": "1"}, {"+": "+"}, ["_error"]], {";": ";"}],
+          ["assign", {"NAME": "b"}, {"=": "="}, ["_error", {"(": "("}, {"NUMBER": "1"}, {"NUMBER": "2"}, {")": ")"}], {";": ";"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}, {";": ";"}]
+        ],
+        "errors": [
+          {"line": 1, "column": 9, "unexpected": "\";\"", "expected": "\"(\", NAME or NUMBER"},
+          {"line": 1, "column": 18, "unexpected": "\"2\"", "expected": "\")\" or \"+\""}
+        ]
+      },
+      {
+        "text": "{ a = } b = 1;",
+        "tree": [
+          "start",
+          ["block", {"{": "{"}, ["_error", {"NAME": "a"}, {"=": "="}], {"}": "}"}],
+          ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 7, "unexpected": "\"}\"", "expected": "\"(\", NAME or NUMBER"}]
+      },
+      {
+        "text": "a = ? { b = 1; c = 2; } d = 3;",
+        "tree": [
+          "start",
+          [
+            "_error",
+            {"NAME": "a"},
+            {"=": "="},
+            {"{": "{"},
+            {"NAME": "b"},
+            {"=": "="},
+            {"NUMBER": "1"},
+            {";": ";"},
+            {"NAME": "c"},
+            {"=": "="},
+            {"NUMBER": "2"},
+            {";": ";"},
+            {"}": "}"}
+          ],
+          ["assign", {"NAME": "d"}, {"=": "="}, {"NUMBER": "3"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 5, "unexpected": "\"?\"", "expected": "\"(\", NAME or NUMBER"}]
+      },
+      {
+        "text": "a = (1; b = ; c = 3;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, ["_error", {"(": "("}, {"NUMBER": "1"}], {";": ";"}],
+          ["assign", {"NAME": "b"}, {"=": "="}, ["_error"], {";": ";"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}, {";": ";"}]
+        ],
+        "errors": [
+          {"line": 1, "column": 7, "unexpected": "\";\"", "expected": "\")\" or \"+\""},
+          {"line": 1, "column": 13, "unexpected": "\";\"", "expected": "\"(\", NAME or NUMBER"}
+        ]
+      },
+      {
+        "text": "a = 1; } b = 2;",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}, {";": ";"}],
+          ["_error", {"}": "}"}],
+          ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "2"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 8, "unexpected": "\"}\"", "expected": "\"{\" or NAME"}]
+      }
+    ]
+  },
+  {
+    "name": "parts that are separated",
+    "grammar": [
+      "start: list",
+      "list: \"[\" [value (\",\" value)*] \"]\"",
+      "?value: NUMBER | list",
+      "NUMBER: /[0-9]+/",
+      "%recover (\",\", \"]\")",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "[1, , 3 4, 5]",
+        "tree": [
+          "start",
+          [
+            "list",
+            {"[": "["},
+            {"NUMBER": "1"},
+            {",": ","},
+            ["_error"],
+            {",": ","},
+            ["_error", {"NUMBER": "3"}, {"NUMBER": "4"}],
+            {",": ","},
+            {"NUMBER": "5"},
+            {"]": "]"}
+          ]
+        ],
+        "errors": [
+          {"line": 1, "column": 5, "unexpected": "\",\"", "expected": "\"[\" or NUMBER"},
+          {"line": 1, "column": 9, "unexpected": "\"4\"", "expected": "\",\" or \"]\""}
+        ]
+      },
+      {
+        "text": "[1, 2]] 3",
+        "tree": [
+          "start",
+          ["list", {"[": "["}, {"NUMBER": "1"}, {",": ","}, {"NUMBER": "2"}, {"]": "]"}],
+          ["_error", {"]": "]"}, {"NUMBER": "3"}]
+        ],
+        "errors": [{"line": 1, "column": 7, "unexpected": "\"]\"", "expected": "the end of the text"}],
+        "positions": [["start", "[1, 2]] 3", 1, 1], ["list", "[1, 2]", 1, 1], ["_error", "] 3", 1, 7]]
+      }
+    ]
+  },
+  {
+    "name": "all errors with indented blocks",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" value _NL",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "?value: NUMBER | \"(\" NUMBER (\"+\" NUMBER)* \")\"",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%recover _NL",
+      "%ignore \" \""
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a = \nif b:\n  c = ?\n  d = 1\ne = 2\n",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, ["_error"]],
+          [
+            "block",
+            {"IF": "if"},
+            {"NAME": "b"},
+            {":": ":"},
+            ["assign", {"NAME": "c"}, {"=": "="}, ["_error"]],
+            ["assign", {"NAME": "d"}, {"=": "="}, {"NUMBER": "1"}]
+          ],
+          ["assign", {"NAME": "e"}, {"=": "="}, {"NUMBER": "2"}]
+        ],
+        "errors": [
+          {"line": 1, "column": 5, "unexpected": "\"\\n\"", "expected": "\"(\" or NUMBER"},
+          {"line": 3, "column": 7, "unexpected": "\"?\"", "expected": "\"(\" or NUMBER"}
+        ]
+      },
+      {
+        "text": "if a\n  b = 1\n  c = 2\nd = 3\n",
+        "tree": [
+          "start",
+          [
+            "_error",
+            {"IF": "if"},
+            {"NAME": "a"},
+            {"NAME": "b"},
+            {"=": "="},
+            {"NUMBER": "1"},
+            {"NAME": "c"},
+            {"=": "="},
+            {"NUMBER": "2"}
+          ],
+          ["assign", {"NAME": "d"}, {"=": "="}, {"NUMBER": "3"}]
+        ],
+        "errors": [{"line": 1, "column": 5, "unexpected": "\"\\n\"", "expected": "\":\""}]
+      },
+      {
+        "text": "if a:\nb = 1\n",
+        "tree": ["start", ["_error", {"IF": "if"}, {"NAME": "a"}, {":": ":"}], ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "1"}]],
+        "errors": [
+          {
+            "line": 2,
+            "column": 1,
+            "unexpected": "\"b\"",
+            "expected": "_INDENT",
+            "hint": "a block has to start here, with a line that is indented more than the one before."
+          }
+        ]
+      },
+      {
+        "text": "a = 1\n    b = 2\nc = 3\n",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, {"NUMBER": "1"}],
+          ["_error", {"NAME": "b"}, {"=": "="}, {"NUMBER": "2"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}]
+        ],
+        "errors": [
+          {
+            "line": 2,
+            "column": 5,
+            "unexpected": "\"_INDENT\"",
+            "expected": "\"if\" or NAME",
+            "hint": "this line is indented too far, because no block can start here."
+          }
+        ]
+      },
+      {
+        "text": "if a:\n    b = 1\n  c = 2\nd = 3\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {"IF": "if"},
+            {"NAME": "a"},
+            {":": ":"},
+            ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "1"}],
+            ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "2"}]
+          ],
+          ["assign", {"NAME": "d"}, {"=": "="}, {"NUMBER": "3"}]
+        ],
+        "errors": [
+          {
+            "line": 3,
+            "column": 3,
+            "problem": "unindent does not match any outer level",
+            "hint": "this line has to start in the same column as an earlier line whose block has not ended."
+          }
+        ]
+      },
+      {
+        "text": "a = (1\nb = 2\nc = 3",
+        "tree": [
+          "start",
+          ["assign", {"NAME": "a"}, {"=": "="}, ["_error", {"(": "("}, {"NUMBER": "1"}]],
+          ["assign", {"NAME": "b"}, {"=": "="}, {"NUMBER": "2"}],
+          ["assign", {"NAME": "c"}, {"=": "="}, {"NUMBER": "3"}]
+        ],
+        "errors": [{"line": 2, "column": 1, "unexpected": "\"b\"", "expected": "\")\" or \"+\""}]
+      }
+    ]
+  },
+  {
+    "name": "strings are left out of what is wrong as well",
+    "grammar": [
+      "start: assign+",
+      "assign: NAME \"=\" NUMBER \";\"",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "%import WS",
+      "%ignore WS",
+      "%recover \";\""
+    ],
+    "keep_all_tokens": false,
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a = ; b = 2;",
+        "tree": ["start", ["_error", {"NAME": "a"}], ["assign", {"NAME": "b"}, {"NUMBER": "2"}]],
+        "errors": [{"line": 1, "column": 5, "unexpected": "\";\"", "expected": "NUMBER"}],
+        "positions": [["start", "a = ; b = 2;", 1, 1], ["_error", "a = ;", 1, 1], ["assign", "b = 2;", 1, 7]]
+      }
+    ]
+  },
+  {
+    "name": "missing parts next to an error",
+    "grammar": [
+      "start: item+",
+      "item: NAME [\"=\" value] [NUMBER] \";\"",
+      "value: NUMBER",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "%recover \";\"",
+      "%ignore \" \""
+    ],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a; b = 1; c = ? 2; d 3;",
+        "tree": [
+          "start",
+          ["item", {"NAME": "a"}, null, null],
+          ["item", {"NAME": "b"}, ["value", {"NUMBER": "1"}], null],
+          ["item", {"NAME": "c"}, ["_error", {"NUMBER": "2"}], null],
+          ["item", {"NAME": "d"}, null, {"NUMBER": "3"}]
+        ],
+        "errors": [{"line": 1, "column": 15, "unexpected": "\"?\"", "expected": "NUMBER"}]
+      }
+    ]
+  },
+  {
+    "name": "an alias does not hide what is wrong",
+    "grammar": [
+      "start: line+",
+      "line: NAME \";\" -> use | \"let\" NAME \";\" -> define",
+      "NAME: /[a-z]+/",
+      "%reserve NAME",
+      "%recover \";\"",
+      "%ignore \" \""
+    ],
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a; let ; let b;",
+        "tree": [
+          "start",
+          ["use", {"NAME": "a"}, {";": ";"}],
+          ["_error", {"LET": "let"}, {";": ";"}],
+          ["define", {"LET": "let"}, {"NAME": "b"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 8, "unexpected": "\";\"", "expected": "NAME"}]
+      }
+    ]
+  },
+  {
+    "name": "%recover of an imported grammar does not come along",
+    "grammar": ["%import lines (line)", "start: line+", "%ignore \" \""],
+    "imports": {"lines": ["line: NAME \";\"", "NAME: /[a-z]+/", "%recover \";\""]},
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a; ; b; ;",
+        "tree": [
+          "start",
+          ["line", {"lines__NAME": "a"}, {";": ";"}],
+          ["_error", {";": ";"}, {"lines__NAME": "b"}, {";": ";"}, {";": ";"}]
+        ],
+        "errors": [{"line": 1, "column": 4, "unexpected": "\";\"", "expected": "lines__NAME"}]
+      }
+    ]
+  },
+  {
+    "name": "%recover can name the strings of imported rules",
+    "grammar": ["%import lines (line)", "start: line+", "%recover \";\"", "%ignore \" \""],
+    "imports": {"lines": ["line: NAME \";\"", "NAME: /[a-z]+/"]},
+    "algorithms": ["clr", "lalr"],
+    "texts": [
+      {
+        "text": "a; ; b; ;",
+        "tree": [
+          "start",
+          ["line", {"lines__NAME": "a"}, {";": ";"}],
+          ["_error", {";": ";"}],
+          ["line", {"lines__NAME": "b"}, {";": ";"}],
+          ["_error", {";": ";"}]
+        ],
+        "errors": [
+          {"line": 1, "column": 4, "unexpected": "\";\"", "expected": "lines__NAME"},
+          {"line": 1, "column": 9, "unexpected": "\";\"", "expected": "lines__NAME"}
+        ]
+      }
+    ]
+  },
+  {"name": "%recover with a name that no terminal has", "grammar": ["start: \"a\"", "%recover NOPE"], "grammar_error": "NOPE"},
+  {
+    "name": "%recover with a terminal that no rule uses",
+    "grammar": ["start: \"a\"", "B: \"b\"", "%recover B"],
+    "grammar_error": "`%recover` has 'B', but no rule uses it."
+  },
+  {
+    "name": "%recover with a string that no rule uses",
+    "grammar": ["start: \"a\"", "%recover \";\""],
+    "grammar_error": "`%recover` has \";\", but no rule uses it."
+  }
+]

@@ -100,15 +100,16 @@ start of a block and one for its end."
             };
             symbols.push(symbol);
         }
-        let pairs = symbols.chunks_exact(2);
-        if !pairs.remainder().is_empty() {
+        let (pairs, rest) = symbols.as_chunks();
+        if !rest.is_empty() {
             return grammar_error(
                 "`%indent` needs brackets in pairs: one that opens, then the one that closes."
                     .to_string(),
             );
         }
         self.brackets = pairs
-            .map(|pair| (pair[0].clone(), pair[1].clone()))
+            .iter()
+            .map(|[open, close]| (open.clone(), close.clone()))
             .collect();
         if let Some((open, _)) = self.brackets.iter().find(|(open, close)| open == close) {
             return grammar_error(format!(
@@ -195,7 +196,7 @@ start of a block and one for its end."
 }
 
 /// Returns a terminal as the grammar writes it.
-fn written(symbol: &Arc<Symbol>, compiler: &RuleCompiler) -> String {
+pub(crate) fn written(symbol: &Arc<Symbol>, compiler: &RuleCompiler) -> String {
     let mut strings = compiler.strings();
     let text = strings.find(|(name, ..)| *name == symbol);
     text.map_or_else(
@@ -329,6 +330,22 @@ impl Lines {
             self.place = Place::Inside;
         }
         self.change
+    }
+
+    /// Returns whether the line that has just started is indented more than the one before.
+    pub(crate) fn is_deeper(&self) -> bool {
+        let level = self.levels.last().copied().unwrap_or(0);
+        matches!(self.place, Place::Indented(column) if column > level)
+    }
+
+    /// Gives the closest block that the line can belong to its indentation, after
+    /// `Change::NoSuchLevel`.
+    pub(crate) fn accept_level(&mut self) {
+        if let Place::Indented(column) = self.place
+            && let Some(level) = self.levels.iter_mut().find(|level| **level > column)
+        {
+            *level = column;
+        }
     }
 
     /// Ends the last block at the end of the text.

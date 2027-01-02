@@ -89,6 +89,7 @@ fn value(expr: &Ast, variables: &HashMap<String, i64>) -> i64 {
                 left - right
             }
         }
+        Ast::Missing => unreachable!("the parser does not use `maybe_placeholders`"),
     }
 }
 

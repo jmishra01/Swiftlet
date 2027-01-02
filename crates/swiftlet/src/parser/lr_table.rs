@@ -359,6 +359,11 @@ impl LrTable {
         })
     }
 
+    /// Returns the number of states.
+    pub(crate) fn states(&self) -> usize {
+        self.expected_in.len()
+    }
+
     pub(crate) fn action(&self, state: usize, terminal: usize) -> Cell {
         self.actions[state * self.terminals.len() + terminal]
     }

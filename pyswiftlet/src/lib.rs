@@ -1435,6 +1435,46 @@ impl Swiftlet {
             _ => result,
         }
     }
+
+    /// Parses *text* and goes on after an error, to find all of them.
+    ///
+    /// Returns the tree and a list of ``ParseError``, at most *max_errors* of them. The grammar
+    /// lists the tokens that end a part, such as ``%recover ";"``. After an error, the parser skips
+    /// to the next one, and the tree has a node ``_error`` with the tokens of the wrong part.
+    ///
+    /// Only ``clr`` and ``lalr`` can do this.
+    #[pyo3(signature = (text, max_errors=100))]
+    fn parse_all_errors<'py>(
+        &self,
+        py: Python<'py>,
+        text: &str,
+        max_errors: usize,
+    ) -> PyResult<(Py<PyAny>, Vec<Bound<'py, PyAny>>)> {
+        if max_errors == 0 {
+            return Err(PyValueError::new_err("max_errors must be at least 1"));
+        }
+        let parser = &self.inner;
+        let source = Arc::new(Source::new(text));
+        let parsed = source.clone();
+        let result = py.detach(move || {
+            catch_unwind(AssertUnwindSafe(|| {
+                parser.parse_all_errors(&parsed.text, max_errors)
+            }))
+            .map_err(panic_payload_to_string)
+        });
+        let (ast, errors) = result
+            .map_err(PyRuntimeError::new_err)?
+            .map_err(|error| to_py_err(py, &error, text))?;
+        let builder = TreeBuilder {
+            source,
+            offsets: CharOffsets::new(text),
+            names: Names::default(),
+        };
+        let tree = convert_to_py(py, ast, builder)?;
+        let errors = errors.iter().map(|error| to_py_err(py, error, text));
+        let errors = errors.map(|error| error.into_value(py).into_bound(py).into_any());
+        Ok((tree, errors.collect()))
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -67,6 +67,7 @@ mod node_names;
 mod parser;
 mod parser_frontends;
 pub mod preclude;
+mod recover;
 mod reserved;
 mod scanner;
 mod span;
@@ -391,6 +392,45 @@ impl Parser {
         self.parser_engine.parse(text)
     }
 
+    /// Parses `text` and goes on after an error, to find all of them. Returns the tree and the
+    /// errors in the order of the text, at most `max_errors` of them.
+    ///
+    /// The grammar lists the tokens that end a part, such as `%recover ";"`. After an error, the
+    /// parser skips to the next one. The tree has a node `_error` for each part that is wrong, with
+    /// the tokens of this part. Without `%recover`, there is at most one error.
+    ///
+    /// For a text without errors, this returns the same tree as [`parse`](Self::parse). It fails
+    /// only if something else is wrong: the parser uses Earley, the text runs into a conflict of
+    /// the grammar, or the parse needs too much memory.
+    ///
+    /// ```
+    /// use swiftlet::preclude::*;
+    ///
+    /// let grammar = Swiftlet::from_str(
+    ///     r#"start: statement+
+    ///        statement: NAME "=" NUMBER ";"
+    ///        NAME: /[a-z]+/
+    ///        NUMBER: /[0-9]+/
+    ///        %recover ";"
+    ///        %import WS
+    ///        %ignore WS"#,
+    /// ).unwrap();
+    /// let parser = grammar.parser(ParserConfig::default().algorithm(Algorithm::LALR));
+    ///
+    /// let text = "a = 1; b = ; c = 3; d 4;";
+    /// let (tree, errors) = parser.parse_all_errors(text, 100).unwrap();
+    /// assert_eq!(errors.len(), 2);
+    /// let names: Vec<_> = tree.children().unwrap().iter().filter_map(Ast::tree_name).collect();
+    /// assert_eq!(names, ["statement", "_error", "statement", "_error"]);
+    /// ```
+    pub fn parse_all_errors(
+        &self,
+        text: &str,
+        max_errors: usize,
+    ) -> Result<(Ast, Vec<SwiftletError>), SwiftletError> {
+        self.parser_engine.parse_all_errors(text, max_errors)
+    }
+
     /// Parses `text` into the value that `actions` builds, without a tree in between.
     ///
     /// The actions run while the text is parsed. For grammars with conflicts, Earley runs them
@@ -437,7 +477,8 @@ impl Parser {
     /// Returns the names that the nodes of a tree can have, sorted.
     ///
     /// These are also the names that [`Actions::rule`] can be called with. Rules that never get a
-    /// node are left out, such as a `?rule` that always has a single child.
+    /// node are left out, such as a `?rule` that always has a single child. So is `_error`, which
+    /// only [`parse_all_errors`](Self::parse_all_errors) uses.
     ///
     /// ```
     /// use swiftlet::{ParserConfig, Swiftlet};
