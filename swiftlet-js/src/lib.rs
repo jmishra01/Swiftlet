@@ -81,8 +81,10 @@ pub struct Parser {
 
 #[wasm_bindgen]
 impl Parser {
-    /// Loads a grammar. `algorithm` is "earley", "clr" or "lalr".
+    /// Loads a grammar. `algorithm` is "earley", "clr" or "lalr". `imports` has the name and the
+    /// text of each grammar that it can import from, one after the other.
     #[wasm_bindgen(constructor)]
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         grammar: &str,
         start: &str,
@@ -90,6 +92,7 @@ impl Parser {
         explicit: bool,
         max_memory: Option<f64>,
         keep_all_tokens: bool,
+        imports: Vec<String>,
     ) -> Result<Parser, JsValue> {
         // This is a whole number. If it does not fit, the largest one is used instead.
         let max_memory = max_memory.map(|bytes| bytes as usize);
@@ -100,6 +103,7 @@ impl Parser {
             explicit,
             max_memory,
             keep_all_tokens,
+            &imports,
         )?)
     }
 
@@ -126,7 +130,13 @@ impl Parser {
         explicit: bool,
         max_memory: Option<usize>,
         keep_all_tokens: bool,
+        imports: &[String],
     ) -> Result<Self, Failure> {
+        let imports = imports
+            .as_chunks()
+            .0
+            .iter()
+            .map(|[name, text]| (name, text));
         let config = ParserConfig::default()
             .start(start.to_string())
             .algorithm(match algorithm {
@@ -144,7 +154,7 @@ impl Parser {
             .max_memory(max_memory)
             .keep_all_tokens(keep_all_tokens);
         // Whatever fails while loading is about the grammar, even if it has a position.
-        let inner = Swiftlet::from_str(grammar)
+        let inner = Swiftlet::from_str_with_imports(grammar, imports)
             .map_err(|error| in_grammar(error.to_string()))?
             .parser(config);
         // A parser with a conflict still parses the texts that avoid it, so only a missing start
@@ -299,7 +309,7 @@ mod tests {
     const GRAMMAR: &str = "start: WORD+\nWORD: /[^\\s!]+/\n%import WS\n%ignore WS";
 
     fn load(grammar: &str, algorithm: &str) -> Parser {
-        Parser::load(grammar, "start", algorithm, false, None, true).unwrap()
+        Parser::load(grammar, "start", algorithm, false, None, true, &[]).unwrap()
     }
 
     #[test]
@@ -335,7 +345,7 @@ mod tests {
             ("start: x", "start"),
             (GRAMMAR, "no"),
         ] {
-            let error = Parser::load(grammar, start, "earley", false, None, true)
+            let error = Parser::load(grammar, start, "earley", false, None, true, &[])
                 .err()
                 .unwrap();
             assert_eq!(error.kind, Kind::Grammar);

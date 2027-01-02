@@ -4,7 +4,7 @@ Keep in step with ``src/lib.rs``. The ``Tree`` methods from ``pretty_print`` to
 ``find_token`` are added in ``__init__.py`` and are listed here too.
 """
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from typing import Any, final
 
 from . import Transformer
@@ -143,6 +143,8 @@ class Swiftlet:
         debug: Print internal parse tables.
         max_memory: About how many bytes one parse may use.
         keep_all_tokens: Whether strings written in a rule are part of the tree.
+        imports: The names and texts of the grammars that this one imports from, such as
+            ``{"numbers": "..."}`` for ``%import numbers (INT, expr)``.
     """
 
     def __new__(
@@ -154,6 +156,7 @@ class Swiftlet:
         debug: bool = False,
         max_memory: int | None = None,
         keep_all_tokens: bool = True,
+        imports: Mapping[str, str] | None = None,
     ) -> Swiftlet: ...
     @staticmethod
     def from_file(
@@ -165,7 +168,11 @@ class Swiftlet:
         max_memory: int | None = None,
         keep_all_tokens: bool = True,
     ) -> Swiftlet:
-        """Construct a parser from a grammar file path."""
+        """Construct a parser from a grammar file path.
+
+        ``%import numbers (INT, expr)`` reads ``numbers.g`` or ``numbers.gmr`` in the
+        same folder.
+        """
 
     def parse(self, text: str, transformer: Transformer | None = None) -> Tree | Any:
         """Parse ``text`` and return a ``Tree`` or ``Token``.

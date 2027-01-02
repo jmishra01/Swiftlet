@@ -1,5 +1,10 @@
 # Changelog
 
+### Unreleased
+
+### Added
+- A grammar can take rules and terminals from others: `%import numbers (INT, expr)` reads `numbers.g` or `numbers.gmr` next to the grammar, with everything that the two use. For a grammar in a string, give the texts by name: `Swiftlet::from_str_with_imports` in Rust, and the option `imports` in Python and JavaScript. `grammar!` reads the files when the program is compiled. An import with a dot, as in Lark, gets an error that shows how to write it. ([#193](https://github.com/jmishra01/Swiftlet/issues/193))
+
 ### Rust: v0.13.0 & Python: v0.13.0 & npm: v0.13.0 - 2027-01-01
 
 Changes in `v0.12.1..v0.13.0`

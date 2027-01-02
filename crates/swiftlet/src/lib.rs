@@ -54,6 +54,7 @@ pub mod compiled;
 mod engine;
 pub mod error;
 pub mod grammar;
+mod imports;
 mod lexer;
 #[doc(hidden)]
 pub mod load_grammar;
@@ -75,11 +76,13 @@ pub use crate::span::line_column;
 
 use crate::actions::Actions;
 use crate::engine::ParserEngine;
+use crate::imports::{Source, find_file, unknown_grammar};
 use crate::lexer::TerminalDef;
-use crate::load_grammar::load_grammar;
+use crate::load_grammar::load_grammar_with;
 use crate::parser_frontends::GrammarRuntime;
 use error::SwiftletError;
 use std::fmt::{Display, Formatter};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Controls how the Earley parser handles ambiguous grammars.
@@ -210,6 +213,13 @@ fn normalize_grammar(grammar: &str) -> String {
     )
 }
 
+fn read_file(path: &str) -> Result<String, SwiftletError> {
+    std::fs::read_to_string(path).map_err(|source| SwiftletError::GrammarFileReadError {
+        path: path.to_string(),
+        source,
+    })
+}
+
 /// Reusable loaded grammar that can build multiple parser instances.
 pub struct Swiftlet {
     frontend: Arc<GrammarRuntime>,
@@ -217,8 +227,12 @@ pub struct Swiftlet {
 
 impl Swiftlet {
     fn load_from_str(grammar: &str) -> Result<Self, SwiftletError> {
+        Self::load_with(grammar, &mut |name| Err(unknown_grammar(name)))
+    }
+
+    pub(crate) fn load_with(grammar: &str, source: &mut Source) -> Result<Self, SwiftletError> {
         let grammar = normalize_grammar(grammar);
-        let frontend = load_grammar(&grammar)?;
+        let frontend = load_grammar_with(&grammar, source)?;
         Ok(Self { frontend })
     }
 
@@ -228,16 +242,39 @@ impl Swiftlet {
         Self::load_from_str(grammar)
     }
 
-    /// Loads and validates a grammar from a file path.
-    pub fn from_file(path: &str) -> Result<Self, SwiftletError> {
-        let content = std::fs::read_to_string(path).map_err(|source| {
-            SwiftletError::GrammarFileReadError {
-                path: path.to_string(),
-                source,
-            }
-        })?;
+    /// Loads a grammar that imports rules or terminals from other grammars, as in
+    /// `%import numbers (INT, expr)`. `imports` has the names and the texts of these grammars.
+    ///
+    /// ```
+    /// use swiftlet::preclude::*;
+    ///
+    /// let numbers = "sum: INT (\"+\" INT)*\n%import INT";
+    /// let grammar = "start: \"print\" sum\n%import numbers (sum)";
+    /// let swiftlet = Swiftlet::from_str_with_imports(grammar, [("numbers", numbers)]).unwrap();
+    /// assert!(swiftlet.parser(ParserConfig::default()).parse("print1+2").is_ok());
+    /// ```
+    pub fn from_str_with_imports<N: AsRef<str>, G: AsRef<str>>(
+        grammar: &str,
+        imports: impl IntoIterator<Item = (N, G)>,
+    ) -> Result<Self, SwiftletError> {
+        let imports: Vec<(N, G)> = imports.into_iter().collect();
+        Self::load_with(grammar, &mut |name| {
+            let mut imports = imports.iter();
+            let found = imports.find(|(other, _)| other.as_ref() == name);
+            let (_, text) = found.ok_or_else(|| unknown_grammar(name))?;
+            Ok(text.as_ref().to_string())
+        })
+    }
 
-        Self::from_str(&content)
+    /// Loads and validates a grammar from a file path.
+    ///
+    /// A grammar that it imports from, as in `%import numbers (INT, expr)`, is read from the file
+    /// `numbers.g` or `numbers.gmr` in the same folder. The file at `path` can have any name.
+    pub fn from_file(path: &str) -> Result<Self, SwiftletError> {
+        let folder = Path::new(path).parent().unwrap_or(Path::new(""));
+        Self::load_with(&read_file(path)?, &mut |name| {
+            read_file(&find_file(folder, name)?.to_string_lossy())
+        })
     }
 
     /// Builds a parser instance for the given configuration.

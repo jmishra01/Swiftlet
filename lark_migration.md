@@ -11,7 +11,7 @@ Stay with Lark if you depend on one of these, because Swiftlet has no equivalent
 
 - Indentation-based languages, through `Indenter` or `postlex`
 - Custom lexers, `lexer_callbacks` or parsing something other than text
-- `%import` from other grammar files, `%extend`, `%override` or `%declare`
+- `%extend`, `%override` or `%declare`
 - The interactive parser, or carrying on after a syntax error with `on_error`
 - Stand-alone generated parsers, or the CYK algorithm
 - More than one start rule in the same parser
@@ -138,6 +138,22 @@ Built-in terminals have no `common.` in front, and cannot be renamed with `->`:
 | `%import common.INT` | `%import INT` |
 | `%import common (INT, WS)` | `%import (INT, WS)` |
 | `%import common.INT -> NUM` | `%import INT` and `NUM: INT` |
+
+Since 0.14.0, rules and terminals can come from other grammar files, without the dot in front. They cannot be renamed:
+
+| Lark | Swiftlet |
+|---|---|
+| `%import .numbers (INT, expr)` | `%import numbers (INT, expr)` |
+| `%import .numbers.expr` | `%import numbers (expr)` |
+
+Swiftlet reads `numbers.g` or `numbers.gmr` in the folder of the grammar, so rename the files that end in `.lark`. For a
+grammar in a string, pass the others with `imports={"numbers": ...}`. As in Lark, rules and terminals that are not in the
+list get a prefix, such as `numbers__digit`. Two things differ:
+
+- Names after `->` and built-in terminals get no prefix: `-> add` stays `add`, where Lark has `numbers__add`.
+- If `numbers` itself imports from `digits`, the prefix is `digits__`, where Lark has `numbers__digits__`.
+
+Paths with several parts, such as `.folder.numbers`, are not supported.
 
 `CNAME`, `WORD`, `LCASE_LETTER`, `UCASE_LETTER`, `WS`, `WS_INLINE`, `NEWLINE`, `CR`, `LF` and
 `SH_COMMENT` have the same names. Be careful with these, which have the same name and a different meaning:

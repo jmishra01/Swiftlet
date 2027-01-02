@@ -579,11 +579,75 @@ Or
 
     %import (INT, WS)
 
-It cannot import rules or terminals from other grammar files.
-
 See [Common Terminals](#13-common-terminals) for the names you can import.
 
 Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
+
+### From other grammars
+
+With the name of a grammar in front, `%import` takes rules and terminals from that one. It needs 0.14.0.
+
+    start: "print" sum
+    %import numbers (sum, INT)
+
+If the grammar is in a file, this reads `numbers.g` or `numbers.gmr` in the same folder:
+
+    sum: value ("+" value)*
+    value: INT | "(" sum ")"
+    %import INT
+
+If it is a string, give the other grammars by name:
+
+| | |
+|---|---|
+| Rust | `Swiftlet::from_str_with_imports(grammar, [("numbers", numbers)])` |
+| Rust, `grammar!` | nothing to do: it reads `numbers.g` or `numbers.gmr` in the folder of the Rust file when the program is compiled |
+| Python | `Swiftlet(grammar, imports={"numbers": numbers})` |
+| JavaScript | `Swiftlet.create(grammar, { imports: { numbers } })` |
+
+The list can have rules, terminals and templates. To import from several grammars, write one line for each:
+
+    start: setting+
+    setting: NAME "=" (sum | date) ";"
+    NAME: /[a-z]+/
+
+    %import numbers (sum)
+    %import dates (date, YEAR)
+    %import WS
+    %ignore WS
+
+Here, `dates.gmr` could be:
+
+    date: YEAR "-" value "-" value
+    value: /[0-9]{2}/
+    YEAR: /[0-9]{4}/
+
+Both grammars have a rule `value`. That is fine, because neither list has it: they are called `numbers__value` and
+`dates__value`. For a grammar in a string, give both texts, as in `imports={"numbers": numbers, "dates": dates}`.
+
+An imported rule always uses the rules of its own grammar. If `numbers` has `value` in its list and `dates` does not, `value`
+is the one of `numbers`, and `date` still uses `dates__value`.
+
+A name that is in both lists is an error, and so is one that your grammar defines as well. Imports cannot be renamed, so
+rename it in one of the grammars.
+
+Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
+[`grammar!`](crates/swiftlet-macros/examples/import_from_grammars.rs),
+[Python](pyswiftlet/examples/import_from_grammars.py) and
+[JavaScript](swiftlet-js/examples/import_from_grammars.js)
+
+- Everything that `sum` uses comes along. What is not in the list gets a prefix, so that it cannot clash with your own names:
+  `value` is called `numbers__value` in the tree, and `_sep` would be called `_numbers__sep`. Names after `->` and built-in
+  terminals keep their names.
+- To use a name in your own rules, put it in the list. `numbers__value` cannot be written in a grammar.
+- Strings in rules are shared. `%left`, `%right` and `%reserve` in your grammar also count for imported rules.
+- `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
+  could be different without them.
+- The other grammar can import from more grammars. If two of them use the same rule or terminal, there is only one of it.
+- Grammars that import each other in a circle are an error.
+- Files are only found in the same folder. There are no paths such as `folder.numbers`.
+- If a folder has both `numbers.g` and `numbers.gmr`, that is an error. The main grammar in `from_file` can have any extension.
+- Names of grammars have only lowercase letters, digits and `_`.
 
 ------------------------------------------------------------------------
 

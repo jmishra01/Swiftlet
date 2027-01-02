@@ -51,6 +51,15 @@ mod lexer;
 /// | `max_memory` | a constant expression: the number of bytes |
 /// | `actions` | the name of a trait to generate, see below |
 ///
+/// # Importing from other grammars
+///
+/// `%import numbers (INT, expr)` reads the file `numbers.g` or `numbers.gmr` in the folder of the
+/// Rust file when the program is compiled, and again when it changes. The program does not need the
+/// file later on.
+///
+/// What `expr` uses comes along. With `actions`, these rules have methods too, such as
+/// `numbers__value` for the rule `value`, which is not in the list.
+///
 /// # Actions
 ///
 /// `actions` generates a trait like [`Actions`](swiftlet::actions::Actions), but with a method for
