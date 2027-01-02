@@ -1,0 +1,10 @@
+// Settings such as `width = 2 * (3 + 4);`.
+
+start: setting+
+setting: NAME "=" sum ";"
+NAME: /[a-z]+/
+
+// Reads `arithmetic.lark` in the same folder.
+%import arithmetic (sum)
+%import WS
+%ignore WS

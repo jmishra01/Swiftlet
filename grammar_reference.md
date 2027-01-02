@@ -605,6 +605,11 @@ If it is a string, give the other grammars by name:
 | Python | `Swiftlet(grammar, imports={"numbers": numbers})` |
 | JavaScript | `Swiftlet.create(grammar, { imports: { numbers } })` |
 
+Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
+[`grammar!`](crates/swiftlet-macros/examples/import_from_grammars.rs),
+[Python](pyswiftlet/examples/import_from_grammars.py) and
+[JavaScript](swiftlet-js/examples/import_from_grammars.js)
+
 - Everything that `sum` uses comes along. What is not in the list gets a prefix, so that it cannot clash with your own names:
   `value` is called `numbers__value` in the tree, and `_sep` would be called `_numbers__sep`. Names after `->` and built-in
   terminals keep their names.

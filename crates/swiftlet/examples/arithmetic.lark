@@ -1,0 +1,11 @@
+// Calculations such as `2 * (3 + 4)`. Other grammars import `sum` from here.
+
+?sum: sum "+" product -> add
+    | sum "-" product -> sub
+    | product
+?product: product "*" atom -> mul
+    | atom
+?atom: NUMBER -> number
+    | "(" sum ")"
+
+%import NUMBER

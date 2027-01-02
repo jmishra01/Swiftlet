@@ -81,6 +81,8 @@ await Swiftlet.create(grammar, { start: 'start', algorithm: 'earley', ambiguity:
 | `keepAllTokens` | `false` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. Default: `true` |
 | `imports` | The names and texts of other grammars, such as `{ numbers: '...' }` for `%import numbers (INT, expr)` |
 
+[An example](https://github.com/jmishra01/Swiftlet/blob/main/swiftlet-js/examples/import_from_grammars.js) shows how two grammars share rules with `imports`.
+
 `parser.check()` throws if the grammar has a conflict that `'clr'` or `'lalr'` cannot settle.
 `parser.free()` releases memory early; otherwise that happens on garbage collection.
 

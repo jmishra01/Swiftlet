@@ -163,8 +163,9 @@ These articles build something complete, step by step:
 * [A small language](https://jmishra01.github.io/Swiftlet/blog/a-small-language-in-rust/) with variables, `if` and `while`, in Rust
 * [A search filter](https://jmishra01.github.io/Swiftlet/blog/search-filters-in-javascript/) in JavaScript
 
-There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples) and
-[Python](pyswiftlet/examples).
+There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples),
+[Python](pyswiftlet/examples) and [JavaScript](swiftlet-js/examples). `import_from_grammars` is there for each of them, and
+shows how grammars can share rules.
 
 ## Checking grammars at compile time
 

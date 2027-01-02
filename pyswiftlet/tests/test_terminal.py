@@ -1,3 +1,6 @@
+import contextlib
+import io
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +152,13 @@ class TerminalTests(unittest.TestCase):
             ast = parser.parse("10")
 
         self.assertEqual(ast.get_name(), "start")
+
+    def test_example_of_imports(self) -> None:
+        example = Path(__file__).parents[1] / "examples" / "import_from_grammars.py"
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runpy.run_path(str(example), run_name="__main__")
+        self.assertEqual(output.getvalue(), "width = 14\nheight = 10.5\n7\n")
 
     def test_imports_come_from_files_or_texts(self) -> None:
         grammar = "start: x\n%import other (x)"
