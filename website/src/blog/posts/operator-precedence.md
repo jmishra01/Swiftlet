@@ -115,6 +115,7 @@ fn calculate(ast: &Ast) -> f64 {
             ("pow", [left, _, right]) => calculate(left).powf(calculate(right)),
             _ => unreachable!("unexpected node: {name}"),
         },
+        _ => unreachable!("only with `maybe_placeholders`"),
     }
 }
 

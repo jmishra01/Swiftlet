@@ -299,6 +299,7 @@ fn start(mut node: &Ast) -> usize {
     loop {
         match node {
             Ast::Token(token) => return token.start(),
+            Ast::Missing => unreachable!("only with `maybe_placeholders`"),
             Ast::Tree(_, children) => node = &children[0],
         }
     }
@@ -308,6 +309,7 @@ fn end(mut node: &Ast) -> usize {
     loop {
         match node {
             Ast::Token(token) => return token.end(),
+            Ast::Missing => unreachable!("only with `maybe_placeholders`"),
             Ast::Tree(_, children) => node = &children[children.len() - 1],
         }
     }

@@ -115,6 +115,17 @@ test('keepAllTokens: false leaves out strings in rules', async () => {
 	await assert.rejects(Swiftlet.create(grammar, { keepAllTokens: 0 }), TypeError);
 });
 
+test('maybePlaceholders: true puts null where a part is missing', async () => {
+	const grammar = 'start: NAME [":" TYPE] "=" VALUE\nTYPE: "int"\nNAME: /[a-z]+/\nVALUE: /[0-9]+/';
+	const words = (parser) => parser.parse('x=5').children.map((node) => node && node.text);
+	const options = { keepAllTokens: false };
+	assert.deepEqual(words(await Swiftlet.create(grammar, options)), ['x', '5']);
+	assert.deepEqual(words(await Swiftlet.create(grammar, { ...options, maybePlaceholders: true })), ['x', null, '5']);
+	const empty = await Swiftlet.create('?start: ["a"]', { maybePlaceholders: true });
+	assert.equal(empty.parse(''), null);
+	await assert.rejects(Swiftlet.create(grammar, { maybePlaceholders: 1 }), TypeError);
+});
+
 test('offsets work with emoji', async () => {
 	const text = '😀 é';
 	const parser = await Swiftlet.create('start: WORD+\nWORD: /[^ ]+/\n%ignore " "');

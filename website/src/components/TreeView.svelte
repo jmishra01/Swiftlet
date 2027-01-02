@@ -86,6 +86,8 @@
 			<span class={['fold', folded.has(index) && 'folded']}>{parent ? '▾' : ''}</span>
 			{#if row.kind === 'tree'}
 				<span class="name">{row.name}</span>
+			{:else if row.kind === 'missing'}
+				<span class="missing">None</span>
 			{:else}
 				<span class="text">{row.text}</span>
 				<span class="terminal">{terminalName(row)}</span>
@@ -143,6 +145,12 @@
 		border-radius: 5px;
 		background: var(--token);
 		color: var(--token-ink);
+	}
+	.missing {
+		padding: 0 7px;
+		border: 1px dashed var(--muted);
+		border-radius: 5px;
+		color: var(--muted);
 	}
 	.terminal {
 		color: var(--muted);

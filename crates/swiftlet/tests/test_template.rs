@@ -6,6 +6,7 @@ const ALGORITHMS: [Algorithm; 3] = [Algorithm::Earley, Algorithm::CLR, Algorithm
 fn shape(tree: &Ast) -> String {
     match tree {
         Ast::Token(token) => token.word().to_string(),
+        Ast::Missing => "None".to_string(),
         Ast::Tree(name, children) => {
             let children: Vec<_> = children.iter().map(shape).collect();
             format!("{}({})", name.as_str(), children.join(" "))

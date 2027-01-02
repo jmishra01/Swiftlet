@@ -79,6 +79,26 @@ await Swiftlet.create(grammar, { start: 'start', algorithm: 'earley', ambiguity:
 | `ambiguity` | For Earley: `'resolve'` (default) picks one tree, `'explicit'` lists all of them under `_ambiguity` |
 | `maxMemory` | About how many bytes one parse may use, such as `256 * 1024 * 1024`. Default: no limit. Set it if you do not trust the text or the grammar |
 | `keepAllTokens` | `false` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. Default: `true` |
+| `maybePlaceholders` | `true` puts a `null` in the tree for each symbol of a `[...]` that the text does not have, so the other children keep their place. Default: `false` |
+
+With `maybePlaceholders`, you can unpack the children without checking how many there are:
+
+```js
+const parser = await Swiftlet.create(
+  `start: NAME [":" TYPE] "=" VALUE
+   TYPE: "int" | "str"
+   NAME: /[a-z]+/
+   VALUE: /[0-9]+/
+   %import WS
+   %ignore WS`,
+  { keepAllTokens: false, maybePlaceholders: true }
+);
+const [name, type, value] = parser.parse('x = 5').children;
+type; // null, and for 'x: int = 4' the token `int`
+```
+
+The [grammar reference](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md#parts-that-are-missing) explains how
+many `null` a part leaves.
 
 `parser.check()` throws if the grammar has a conflict that `'clr'` or `'lalr'` cannot settle.
 `parser.free()` releases memory early; otherwise that happens on garbage collection.

@@ -5,12 +5,13 @@ use std::path::Path;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::{Algorithm, Ambiguity, Ast, Parser, ParserConfig, Swiftlet, line_column};
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "name",
     "grammar",
     "start",
     "ambiguity",
     "keep_all_tokens",
+    "maybe_placeholders",
     "algorithms",
     "conflicts",
     "texts",
@@ -77,6 +78,9 @@ fn create(grammar: &str, algorithm: &str, case: &Value) -> Result<Parser, Swiftl
     if let Some(keeps) = case["keep_all_tokens"].as_bool() {
         config = config.keep_all_tokens(keeps);
     }
+    if let Some(placeholders) = case["maybe_placeholders"].as_bool() {
+        config = config.maybe_placeholders(placeholders);
+    }
     let parser = Swiftlet::from_str(grammar)?.parser(config);
     match parser.check() {
         // The texts that avoid it still parse.
@@ -135,6 +139,7 @@ fn to_json(ast: &Ast, text: &str) -> Value {
             assert_eq!(text[..token.start()].matches('\n').count(), token.line());
             json!({ token.terminal(): token.word() })
         }
+        Ast::Missing => Value::Null,
         Ast::Tree(name, children) => {
             let children = children.iter().map(|child| to_json(child, text));
             std::iter::once(json!(name.as_str()))

@@ -11,11 +11,11 @@ These items are part of the public API. Changing or removing them is a breaking 
 - `Parser::parse`, `Parser::parse_with`
 
 **Configuration**
-- `ParserConfig`: `new`, `Default`, and the setters `start`, `algorithm`, `ambiguity`, `debug`, `max_memory`, `keep_all_tokens`. Its fields are private, so set options only through the setters; a struct literal is not allowed.
+- `ParserConfig`: `new`, `Default`, and the setters `start`, `algorithm`, `ambiguity`, `debug`, `max_memory`, `keep_all_tokens`, `maybe_placeholders`. Its fields are private, so set options only through the setters; a struct literal is not allowed.
 - `Algorithm` (Earley, CLR, LALR), `Ambiguity` (resolve, explicit). `Algorithm` and `Ambiguity` are `#[non_exhaustive]`: match them with a `_` arm.
 
 **Results**
-- `Ast`: the variants `Tree` and `Token`, and the methods `tree_name`, `as_tree`, `as_token`, `children`, `tree`, `trees_named`, `iter_trees`, `last_child`, `contains_tree`, `inline_text`, `tokens`, `find_tokens`, `find_pred`, `scan_values`, `iter_all`, `iter_subtree`, `pretty_print`, `print`, `drop_deep`, `is_anonymous`, `is_suppressed`, `span`
+- `Ast`: the variants `Tree`, `Token` and `Missing`, and the methods `tree_name`, `as_tree`, `as_token`, `children`, `tree`, `trees_named`, `iter_trees`, `last_child`, `contains_tree`, `inline_text`, `tokens`, `find_tokens`, `find_pred`, `scan_values`, `iter_all`, `iter_subtree`, `pretty_print`, `print`, `drop_deep`, `is_anonymous`, `is_suppressed`, `is_missing`, `span`
 - `Token` (re-exported at `swiftlet::Token`): `word`, `terminal`, `start`, `end`, `line`, and its public fields
 - `NodeName`: `as_str`, `span`
 - `line_column`
@@ -57,7 +57,7 @@ These are not promises. Modules marked "private" are no longer reachable from ou
 
 A change to the following is treated as a breaking change, even if the signature is the same:
 
-- The tree that a grammar produces for a text, including node names, token order and suppressed (`keep_all_tokens` set to false) tokens
+- The tree that a grammar produces for a text, including node names, token order and suppressed (`keep_all_tokens` set to false) tokens, and where `Ast::Missing` stands with `maybe_placeholders` set to true
 - Which texts are accepted and rejected
 - The default values of `ParserConfig`
 

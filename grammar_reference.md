@@ -203,7 +203,7 @@ Grammar expressions support repetition operators.
 | `*`      | zero or more |
 | `+`      | one or more  |
 | `?`      | optional     |
-| `[...]`  | optional     |
+| `[...]`  | optional, and can [leave a `None`](#parts-that-are-missing) in the tree |
 
 Example:
 
@@ -216,6 +216,79 @@ Matches:
     1,2,3
 
 Example: [gr_repetition_operators.rs](crates/swiftlet/examples/gr_repetition_operators.rs)
+
+## Parts that are missing
+
+`x?` and `[x]` accept the same texts. If the text does not have the part, both leave nothing in the tree, so the children
+after it move forward:
+
+    start: NAME [":" TYPE] "=" VALUE
+    TYPE: "int" | "str"
+    NAME: /[a-z]+/
+    VALUE: /[0-9]+/
+    %import WS
+    %ignore WS
+
+Here `VALUE` is the third child for `x: int = 4`, but the second one for `x = 5`. Your code has to look which of the two it
+got. To keep every child in its place, set `maybe_placeholders` to true in the parser configuration. A missing `[...]` then
+leaves a `None` for each symbol in it. With `keep_all_tokens` set to false as well, which is the usual choice, `start` has
+these children:
+
+| Text | Without the option | With `maybe_placeholders` |
+|---|---|---|
+| `x: int = 4` | `["x", "int", "4"]` | `["x", "int", "4"]` |
+| `x = 5` | `["x", "5"]` | `["x", None, "5"]` |
+
+The name is now always the first child, the type the second, and the value the third.
+
+The option is off by default, and this needs 0.14.0. `None` is called `Ast::Missing` in Rust, `None` in Python and `null` in
+JavaScript:
+
+| Language | Option | A child is missing if |
+|---|---|---|
+| Rust: `ParserConfig` | `.maybe_placeholders(true)` | `child.is_missing()` |
+| Rust: `grammar!` | `maybe_placeholders = true` | `child.is_missing()` |
+| Python | `maybe_placeholders=True` | `child is None` |
+| JavaScript | `maybePlaceholders: true` | `child === null` |
+
+### How many `None`
+
+There is one `None` for each symbol that would be in the tree if the text had the part. Strings such as `":"` only count if
+they are part of the tree. So the number depends on `keep_all_tokens`, which is false in the rows where strings are left out.
+The table compares the grammar above with the same grammar that has `[":" "int"]`, without a named terminal in the brackets:
+
+| Part | Strings are | `x: int = 4` | `x = 5` |
+|---|---|---|---|
+| `[":" TYPE]` | left out | `["x", "int", "4"]` | `["x", None, "5"]` |
+| `[":" TYPE]` | kept | `["x", ":", "int", "=", "4"]` | `["x", None, None, "=", "5"]` |
+| `[":" "int"]` | left out | `["x", "4"]` | `["x", "5"]` |
+| `[":" "int"]` | kept | `["x", ":", "int", "=", "4"]` | `["x", None, None, "=", "5"]` |
+
+In the third row, the strings are never in the tree, so there is nothing to hold a place for. To see whether the text had the
+part, give it a name, as `TYPE` does.
+
+| Part that is missing | Number of `None` | Why |
+|---|---|---|
+| `[A]` | 1 | |
+| `[A B]` | 2 | One for each symbol |
+| `[A \| B C]` | 2 | The longest alternative counts |
+| `[A [B]]` | 2 | Parts in the brackets count too. If the text has only `A`, there is one `None` for `B` |
+| `[A~3]` | 3 | The same as `[A A A]` |
+| `[A+]`, `[A*]`, `[(A B)+]` | 0 | A repetition has no fixed number of children |
+| `[_rule]`, `[_TOKEN]` | 0 | They have no node of their own |
+
+- Only `[...]` leaves a `None`. `x?`, `x*` and an empty alternative leave nothing, so you can choose for each part.
+- In a rule marked with `!`, strings are part of the tree, so they count.
+- `None` is a child like any other. With `?rule: A [B]`, a missing `B` leaves two children, so the node stays. With
+  `?start: [A]`, the result of an empty text is only `None`.
+- If several parts can match the same text, as in `[A] [A]`, the first one gets it: `a` gives `a`, `None`.
+- Transformers and [actions](https://docs.rs/swiftlet/latest/swiftlet/actions/trait.Actions.html) get the `None` among the
+  children. In Rust, actions need a method `missing` that returns the value for it.
+
+You can try this in the [playground](https://jmishra01.github.io/Swiftlet/playground/): choose "Show None" for
+"Missing [parts]".
+
+Example: [gr_missing_parts.rs](crates/swiftlet/examples/gr_missing_parts.rs)
 
 ## Counted repetition
 
@@ -669,7 +742,8 @@ Parse tree:
      └─ term
          └─ NUMBER(5)
 
-Each rule becomes a **node in the parse tree**.
+Each rule becomes a **node in the parse tree**. An optional part that the text does not have leaves nothing, or a `None` if
+you [ask for it](#parts-that-are-missing).
 
 ## Aliases
 

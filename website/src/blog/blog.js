@@ -95,7 +95,7 @@ function example(code, options, root) {
 	initSync({ module: readFileSync('src/wasm/swiftlet_playground_bg.wasm') });
 	/** @type {{ rows?: Row[], error?: Failure }} */
 	const { rows, error } = JSON.parse(
-		parse(grammar, text, input.start, input.algorithm, input.ambiguity === 'explicit', true)
+		parse(grammar, text, input.start, input.algorithm, input.ambiguity === 'explicit', true, false)
 	);
 	if (options.includes('error') !== Boolean(error)) {
 		throw new Error(`An example ${error ? `failed: ${error.message}` : 'was meant to fail'}\n${code}`);

@@ -1,5 +1,15 @@
 # Changelog
 
+### Unreleased
+
+With the new option `maybe_placeholders`, a part in `[...]` that the text does not have leaves a `None` in the tree. It is off by default, so grammars need no changes and give the same trees. Rust programs that `match` on `Ast` need one more arm, see **Changed**.
+
+### Added
+- The option `maybe_placeholders` puts a `None` in the tree for each symbol of a `[...]` that is missing in the text, so the other children keep their place, as in Lark. For `start: NAME [":" TYPE] "=" VALUE`, the value is then always the third child. It is `Ast::Missing` in Rust, `None` in Python and `null` in JavaScript, where the option is called `maybePlaceholders`. Actions in Rust return a value for it with the new method `missing`. The [grammar reference](grammar_reference.md#parts-that-are-missing) explains how many `None` a part leaves, and the playground can show them. ([#201](https://github.com/jmishra01/Swiftlet/issues/201))
+
+### Changed
+- Rust: `Ast` has a third variant, `Missing`. A `match` that lists only `Tree` and `Token` no longer compiles: add `Ast::Missing => ...` or a `_` arm. Without `maybe_placeholders`, no tree has this variant, so the arm can be `unreachable!()`. ([#201](https://github.com/jmishra01/Swiftlet/issues/201))
+
 ### Rust: v0.13.0 & Python: v0.13.0 & npm: v0.13.0 - 2027-01-01
 
 Changes in `v0.12.1..v0.13.0`

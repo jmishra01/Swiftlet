@@ -172,6 +172,7 @@ parser = Swiftlet(
     debug=False,
     max_memory=None,
     keep_all_tokens=True,
+    maybe_placeholders=False,
 )
 ```
 
@@ -190,6 +191,27 @@ tree = parser.parse("42")
 print(tree.get_name())
 print(tree.get_children()[0].get_children()[0].get_word())
 ```
+
+With `maybe_placeholders=True`, an optional part `[...]` that the text does not have leaves a `None` for each symbol in it. The
+other children keep their place, so you can unpack them:
+
+```python
+parser = Swiftlet(r"""
+start: NAME [":" TYPE] "=" VALUE
+TYPE: "int" | "str"
+NAME: /[a-z]+/
+VALUE: /[0-9]+/
+%import WS
+%ignore WS
+""", keep_all_tokens=False, maybe_placeholders=True)
+
+for text in ("x: int = 4", "x = 5"):
+    name, kind, value = parser.parse(text).get_children()
+    print(name.get_word(), kind and kind.get_word(), value.get_word())  # x int 4, then x None 5
+```
+
+The [grammar reference](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md#parts-that-are-missing) explains how
+many `None` a part leaves.
 
 Trees and tokens know where they are, so that you can point at a part of the text:
 
@@ -229,6 +251,7 @@ except ParseError as error:
 - `ambiguity` accepts `resolve` or `explicit`.
 - `max_memory` is about how many bytes one parse may use, such as `512 * 1024 * 1024`. A parse that needs more raises `ValueError`. Set it if you do not trust the text or the grammar: with `ambiguity="explicit"`, a short text can have billions of trees. It covers the parser and its tree, but not the Python objects made from it.
 - `keep_all_tokens=False` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. This is what Lark does by default.
+- `maybe_placeholders=True` puts a `None` in the tree for each symbol of a `[...]` that the text does not have. Methods of a transformer get it among the children, and so does the function that you pass to `scan_values`. Lark does this by default.
 - `parse()` returns a `Tree` on success. It raises `ParseError` if the text does not match, and a plain `ValueError` if it runs into a conflict of the grammar or needs more than `max_memory`.
 
 **Coming from Lark?** The [migration guide](https://github.com/jmishra01/Swiftlet/blob/main/lark_migration.md) shows what to change in your grammar and your code.

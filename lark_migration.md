@@ -169,9 +169,11 @@ Since 0.12.0, `# comment`, empty alternatives such as `x: | B` and `!rule` work 
 Since 0.10.1, counts such as `A~3` and `A~1..3` and templates such as `_sep{item, ","}` work as well. In older versions, write
 them out.
 
-`[...]` accepts the same text, but Lark puts `None` in the tree if the part is missing, and Swiftlet puts nothing. That
-is what Lark does with `maybe_placeholders=False`. If your code relies on positions, write the two cases as separate
-alternatives with their own `->` name.
+`[...]` accepts the same text. If the part is missing, Lark puts `None` in the tree, and Swiftlet does so with
+`maybe_placeholders=True`. Without this option, which needs 0.14.0, it puts nothing. The
+[grammar reference](grammar_reference.md#parts-that-are-missing) shows what the trees look like. In older versions, write the
+two cases as separate alternatives with their own `->` name. Lark rejects grammars such as `[A] [A]`, where two parts can
+match the same text, and Swiftlet gives the text to the first one.
 
 ### Keywords and names
 
@@ -209,6 +211,7 @@ this line.
 | `start="rule"` | `start="rule"` |
 | `ambiguity="resolve"` or `"explicit"` | the same |
 | `keep_all_tokens=False` (the default) | `keep_all_tokens=False` (the default is `True`) |
+| `maybe_placeholders=True` (the default) | `maybe_placeholders=True` (the default is `False`) |
 
 There are no options for the lexer. All algorithms only look for tokens that can come next, much like Lark's
 `contextual` lexer.

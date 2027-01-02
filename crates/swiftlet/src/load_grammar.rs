@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
+use crate::ast::Ast;
 use crate::common::get_common_terminals;
 use crate::engine::ParserEngine;
 use crate::error::{GrammarError, LexerError, ParseError, SwiftletError, source_line};
@@ -323,8 +324,20 @@ fn check_precedence(
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
 pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError> {
-    let tree = GRAMMAR_PARSER.parse(grammar).map_err(syntax_error)?;
+    compile_grammar(&parse_grammar(grammar)?, None)
+}
 
+/// Returns the syntax tree of a grammar.
+pub(crate) fn parse_grammar(grammar: &str) -> Result<Ast, SwiftletError> {
+    GRAMMAR_PARSER.parse(grammar).map_err(syntax_error)
+}
+
+/// Creates the rules and terminals of a grammar from its syntax tree. `placeholders` is for parsers
+/// with `maybe_placeholders`, and tells whether they keep all tokens.
+pub(crate) fn compile_grammar(
+    tree: &Ast,
+    placeholders: Option<bool>,
+) -> Result<Arc<GrammarRuntime>, SwiftletError> {
     let common_terminals = get_common_terminals();
     let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
     let mut imported = Vec::new();
@@ -370,7 +383,7 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
     }
 
     let declarations: Vec<_> = tree.iter_trees("precedence").collect();
-    let mut compiler = RuleCompiler::new(&terminals);
+    let mut compiler = RuleCompiler::new(&terminals).with_placeholders(placeholders);
     if !declarations.is_empty() {
         compiler.expect_precedence();
     }

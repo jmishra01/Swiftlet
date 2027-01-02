@@ -24,6 +24,7 @@ struct Options {
     start: Option<LitStr>,
     ambiguity: Option<Ident>,
     keep_all_tokens: Option<LitBool>,
+    maybe_placeholders: Option<LitBool>,
     max_memory: Option<Expr>,
     /// Name of the trait to generate.
     actions: Option<Ident>,
@@ -63,13 +64,14 @@ impl Options {
             "start" => set(&mut self.start, &name, input),
             "ambiguity" => set(&mut self.ambiguity, &name, input),
             "keep_all_tokens" => set(&mut self.keep_all_tokens, &name, input),
+            "maybe_placeholders" => set(&mut self.maybe_placeholders, &name, input),
             "max_memory" => set(&mut self.max_memory, &name, input),
             "actions" => set(&mut self.actions, &name, input),
             _ => Err(Error::new(
                 name.span(),
                 format!(
                     "unknown option `{name}`, expected `algorithm`, `start`, `ambiguity`, \
-                     `keep_all_tokens`, `max_memory` or `actions`"
+                     `keep_all_tokens`, `maybe_placeholders`, `max_memory` or `actions`"
                 ),
             )),
         }
@@ -111,7 +113,14 @@ impl Options {
         if let Some(keep_all_tokens) = &self.keep_all_tokens {
             config = config.keep_all_tokens(keep_all_tokens.value);
         }
+        config = config.maybe_placeholders(self.has_placeholders());
         Ok(config)
+    }
+
+    fn has_placeholders(&self) -> bool {
+        self.maybe_placeholders
+            .as_ref()
+            .is_some_and(|option| option.value)
     }
 
     /// Returns the setter calls that the generated code makes on `ParserConfig::default()`.
@@ -120,12 +129,14 @@ impl Options {
         let start = self.start.iter();
         let ambiguity = self.ambiguity.iter();
         let keep_all_tokens = self.keep_all_tokens.iter();
+        let maybe_placeholders = self.maybe_placeholders.iter();
         let max_memory = self.max_memory.iter();
         quote! {
             #(.algorithm(::swiftlet::grammar::Algorithm::#algorithm))*
             #(.start(::std::string::String::from(#start)))*
             #(.ambiguity(::swiftlet::Ambiguity::#ambiguity))*
             #(.keep_all_tokens(#keep_all_tokens))*
+            #(.maybe_placeholders(#maybe_placeholders))*
             #(.max_memory(::std::option::Option::Some(#max_memory)))*
         }
     }
@@ -179,6 +190,9 @@ impl Grammar {
 /// Name of the method for tokens in the generated trait.
 const TOKEN_METHOD: &str = "token";
 
+/// Name of the method for what is missing in a text. It only exists with `maybe_placeholders`.
+const MISSING_METHOD: &str = "missing";
+
 /// Returns the trait called `actions` with a method for each rule that can have a node, and the function of the
 /// type called `name` that parses with it.
 fn expand_actions(
@@ -186,6 +200,7 @@ fn expand_actions(
     name: &Ident,
     actions: &Ident,
     parser: &Parser,
+    has_placeholders: bool,
 ) -> Result<TokenStream> {
     let rules = parser.node_names();
     let methods = rules
@@ -196,6 +211,13 @@ fn expand_actions(
                     actions.span(),
                     "the rule `token` needs another name, because the trait has a method `token` \
                      for tokens",
+                ));
+            }
+            if has_placeholders && rule == MISSING_METHOD {
+                return Err(Error::new(
+                    actions.span(),
+                    "the rule `missing` needs another name, because the trait has a method \
+                     `missing` for `maybe_placeholders`",
                 ));
             }
             // Raw, because a rule can be named like a keyword.
@@ -234,6 +256,21 @@ fn expand_actions(
             }
         }
     });
+    let (missing, call_missing) = if has_placeholders {
+        (
+            quote! {
+                /// Returns the value for a symbol of a `[...]` that the text left out.
+                fn missing(&mut self) -> ::std::result::Result<Self::Value, Self::Error>;
+            },
+            quote! {
+                fn missing(&mut self) -> ::std::result::Result<A::Value, A::Error> {
+                    <A as #actions<'t>>::missing(self.0)
+                }
+            },
+        )
+    } else {
+        (TokenStream::new(), TokenStream::new())
+    };
     let rule_docs = rules
         .iter()
         .map(|rule| format!("Turns a `{rule}` into a value."));
@@ -258,6 +295,8 @@ fn expand_actions(
                 terminal: &str,
                 token: ::swiftlet::actions::Lexeme<'t>,
             ) -> ::std::result::Result<Self::Value, Self::Error>;
+
+            #missing
 
             #(
                 #[doc = #rule_docs]
@@ -301,6 +340,8 @@ fn expand_actions(
                         }
                     }
 
+                    #call_missing
+
                     #numbers
                 }
 
@@ -332,7 +373,13 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         None => (TokenStream::new(), quote!(::std::option::Option::None)),
     };
     let actions = match &options.actions {
-        Some(actions) => expand_actions(visibility, name, actions, &parser)?,
+        Some(actions) => expand_actions(
+            visibility,
+            name,
+            actions,
+            &parser,
+            options.has_placeholders(),
+        )?,
         None => TokenStream::new(),
     };
     Ok(quote! {
@@ -426,6 +473,7 @@ mod tests {
         assert_error(quote!(A, debug = true, #text), "unknown option `debug`");
         assert_error(quote!(A, start = "a", start = "b", #text), "given twice");
         assert_error(quote!(A, keep_all_tokens = 1, #text), "boolean");
+        assert_error(quote!(A, maybe_placeholders = 1, #text), "boolean");
     }
 
     #[test]
@@ -436,6 +484,10 @@ mod tests {
             let expected = format!("the rule `{rule}` needs another name");
             assert!(error.to_string().contains(&expected), "{error}");
         }
+        let text = "start: missing \"a\"\nmissing: \"b\"";
+        let input = quote!(A, maybe_placeholders = true, actions = B, #text);
+        assert_error(input, "the rule `missing` needs another name");
+        assert!(actions(text).is_ok());
         assert!(actions("start: match \"a\"\nmatch: \"b\"").is_ok());
         // No node is ever made for this one.
         assert!(actions("start: token \"a\"\n?token: \"b\"").is_ok());

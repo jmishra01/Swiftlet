@@ -69,7 +69,7 @@ class Tree:
         """Return the grammar rule name."""
 
     def get_children(self) -> list[Any]:
-        """Return the child ``Tree`` / ``Token`` nodes."""
+        """Return the child ``Tree`` / ``Token`` nodes, or ``None`` for missing parts."""
 
     def set_children(self, children: list[Any]) -> None:
         """Replace the child nodes."""
@@ -143,6 +143,8 @@ class Swiftlet:
         debug: Print internal parse tables.
         max_memory: About how many bytes one parse may use.
         keep_all_tokens: Whether strings written in a rule are part of the tree.
+        maybe_placeholders: Whether a ``[...]`` that is missing in the text leaves a
+            ``None`` in the tree for each symbol in it.
     """
 
     def __new__(
@@ -154,6 +156,7 @@ class Swiftlet:
         debug: bool = False,
         max_memory: int | None = None,
         keep_all_tokens: bool = True,
+        maybe_placeholders: bool = False,
     ) -> Swiftlet: ...
     @staticmethod
     def from_file(
@@ -164,11 +167,14 @@ class Swiftlet:
         debug: bool = False,
         max_memory: int | None = None,
         keep_all_tokens: bool = True,
+        maybe_placeholders: bool = False,
     ) -> Swiftlet:
         """Construct a parser from a grammar file path."""
 
     def parse(self, text: str, transformer: Transformer | None = None) -> Tree | Any:
         """Parse ``text`` and return a ``Tree`` or ``Token``.
+
+        With ``maybe_placeholders``, ``?start: [A]`` returns ``None`` for an empty text.
 
         With a ``Transformer``, return what it makes of the tree.
 

@@ -10,6 +10,7 @@ const files = readdirSync(FOLDER).filter((name) => name.endsWith('.json'));
 
 /** Writes a node like the cases do, and checks the position of every token. */
 function toCase(node, text) {
+	if (node === null) return null;
 	if (node.type === 'tree') return [node.name, ...node.children.map((child) => toCase(child, text))];
 	assert.equal(text.slice(node.start, node.end), node.text);
 	const lines = text.slice(0, node.start).split('\n');
@@ -19,7 +20,7 @@ function toCase(node, text) {
 
 /** Lists all trees with their positions, like the cases do. */
 function positions(node, text) {
-	if (node.type === 'token') return [];
+	if (node === null || node.type === 'token') return [];
 	const { name, start, end, line, column } = node;
 	const found = start === null ? [name, null] : [name, text.slice(start, end), line, column];
 	return [found, ...node.children.flatMap((child) => positions(child, text))];
@@ -48,6 +49,7 @@ async function run(shared, algorithm) {
 	if ('start' in shared) options.start = shared.start;
 	if ('ambiguity' in shared) options.ambiguity = shared.ambiguity;
 	if ('keep_all_tokens' in shared) options.keepAllTokens = shared.keep_all_tokens;
+	if ('maybe_placeholders' in shared) options.maybePlaceholders = shared.maybe_placeholders;
 
 	if ('grammar_error' in shared) {
 		await assert.rejects(Swiftlet.create(grammar, options), (error) => {

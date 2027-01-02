@@ -46,8 +46,8 @@
 	});
 
 	/** @param {Input} from @returns {Input} */
-	function pick({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true }) {
-		return { grammar, text, start, algorithm, ambiguity, keepAllTokens };
+	function pick({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true, maybePlaceholders = false }) {
+		return { grammar, text, start, algorithm, ambiguity, keepAllTokens, maybePlaceholders };
 	}
 
 	onMount(() => {
@@ -155,6 +155,13 @@
 		<select id="keep-all-tokens" bind:value={input.keepAllTokens}>
 			<option value={true}>Keep</option>
 			<option value={false}>Leave out</option>
+		</select>
+	</label>
+	<label title="What a part in square brackets, such as [&quot;:&quot; TYPE], leaves in the tree if the text does not have it. The option is called maybe_placeholders.">
+		Missing [parts]
+		<select id="maybe-placeholders" bind:value={input.maybePlaceholders}>
+			<option value={false}>Leave out</option>
+			<option value={true}>Show None</option>
 		</select>
 	</label>
 	<label>

@@ -134,9 +134,17 @@ impl Debug for NodeName {
 pub enum Ast {
     Token(Token),
     Tree(NodeName, Vec<Ast>),
+    /// Stands for a symbol of a `[...]` that the text left out. Only parsers with
+    /// [`maybe_placeholders`](crate::ParserConfig::maybe_placeholders) build it.
+    Missing,
 }
 
 impl Ast {
+    /// Returns whether this stands for a symbol of a `[...]` that the text left out.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Ast::Missing)
+    }
+
     /// Renames nodes built by alias rules from their unique rule name to the alias itself.
     pub(crate) fn strip_alias_suffixes(&mut self) {
         // The nodes of an alias rule keep sharing one name.
@@ -190,13 +198,14 @@ impl Ast {
     /// also if strings such as `"("` were left out of the tree. Ignored text before and after it
     /// does not count.
     ///
-    /// Returns `None` if the rule matched no token at all, for trees that no parser built, and for
+    /// Returns `None` if the rule matched no token at all, for a missing part, for trees that no parser built, and for
     /// trees after the first 4 GiB of a text. [`line_column`](crate::line_column) turns an offset
     /// into a line and a column.
     pub fn span(&self) -> Option<Range<usize>> {
         match self {
             Ast::Token(token) => Some(token.start()..token.end()),
             Ast::Tree(name, _) => name.span(),
+            Ast::Missing => None,
         }
     }
 
@@ -206,6 +215,7 @@ impl Ast {
         match self {
             Ast::Token(token) => token.terminal_is_hidden,
             Ast::Tree(name, _) => is_hidden_name(name),
+            Ast::Missing => false,
         }
     }
 
@@ -214,6 +224,7 @@ impl Ast {
         match self {
             Ast::Token(token) => token.terminal.as_str().starts_with("__"),
             Ast::Tree(name, _) => name.starts_with("__"),
+            Ast::Missing => false,
         }
     }
 
@@ -267,7 +278,7 @@ impl Ast {
     /// Collects all subtrees with the given name into a `Vec`
     pub fn trees_named<'a>(&'a self, tree_name: &str) -> Option<Vec<&'a Ast>> {
         match self {
-            Ast::Token(_) => None,
+            Ast::Token(_) | Ast::Missing => None,
             Ast::Tree(..) => Some(
                 self.iter_all()
                     .filter(|node| node.tree_name() == Some(tree_name))
@@ -279,7 +290,7 @@ impl Ast {
     /// Returns the last child of this tree node, or `Node` if it is a token or empty.
     pub fn last_child(&self) -> Option<&Ast> {
         match self {
-            Ast::Token(_) => None,
+            Ast::Token(_) | Ast::Missing => None,
             Ast::Tree(_, children) => children.last(),
         }
     }
@@ -458,6 +469,7 @@ fn write_inline(tree: &Ast, buf: &mut String) {
     while let Some(part) = pending.pop() {
         match part {
             Part::Text(text) => buf.push_str(text),
+            Part::Node(Ast::Missing) => buf.push_str("None"),
             Part::Node(Ast::Token(token)) => {
                 let terminal = token.terminal.as_str();
                 if terminal.starts_with("__") {
@@ -491,6 +503,7 @@ fn pretty_print(tree: &Ast, depth: usize) {
     let space = " ".repeat(depth);
     match tree {
         Ast::Token(name) => println!("{}{}", space, name.word()),
+        Ast::Missing => println!("{space}None"),
         Ast::Tree(name, v_ast) => {
             if v_ast.len() == 1 && matches!(v_ast[0], Ast::Token(_)) {
                 let val = match &v_ast[0] {
@@ -670,6 +683,7 @@ mod tests {
         match n {
             Ast::Tree(name, _) => name.as_str(),
             Ast::Token(tok) => tok.terminal(),
+            Ast::Missing => "None",
         }
     }
 

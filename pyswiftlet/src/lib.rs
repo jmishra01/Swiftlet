@@ -60,6 +60,7 @@ fn build_parser_config(
     debug: bool,
     max_memory: Option<usize>,
     keep_all_tokens: bool,
+    maybe_placeholders: bool,
 ) -> PyResult<Arc<ParserConfig>> {
     Ok(Arc::new(
         ParserConfig::default()
@@ -68,7 +69,8 @@ fn build_parser_config(
             .ambiguity(parse_ambiguity(ambiguity)?)
             .debug(debug)
             .max_memory(max_memory)
-            .keep_all_tokens(keep_all_tokens),
+            .keep_all_tokens(keep_all_tokens)
+            .maybe_placeholders(maybe_placeholders),
     ))
 }
 
@@ -160,6 +162,7 @@ fn build_parser(
     debug: bool,
     max_memory: Option<usize>,
     keep_all_tokens: bool,
+    maybe_placeholders: bool,
 ) -> PyResult<RustParser> {
     let config = build_parser_config(
         start,
@@ -168,6 +171,7 @@ fn build_parser(
         debug,
         max_memory,
         keep_all_tokens,
+        maybe_placeholders,
     )?;
     let parser = catch_unwind(|| make(config))
         .map_err(|p| PyRuntimeError::new_err(panic_payload_to_string(p)))?
@@ -624,6 +628,8 @@ impl Tree {
                 }
             };
             match child {
+                // A part that is missing in the text, see `maybe_placeholders`.
+                Some(child) if child.is_none() => {}
                 Some(child) => match child.cast_into::<Tree>() {
                     Ok(tree) => {
                         let place = tree.borrow().place.clone();
@@ -789,6 +795,8 @@ impl Nodes {
             Wanted::Named(name) => (name.clone_ref(py), false),
             _ if is_tree => return Ok(false),
             Wanted::Leaves(accepts) => (accepts.clone_ref(py), true),
+            // A part that is missing in the text, see `maybe_placeholders`.
+            Wanted::Tokens(_) if node.is_none() => return Ok(false),
             Wanted::Tokens(terminal) => (terminal.clone_ref(py), false),
         };
         let value = value.bind(py);
@@ -973,6 +981,7 @@ fn convert_to_py(py: Python<'_>, ast: Ast, mut builder: impl Builder) -> PyResul
     loop {
         match next {
             Some(Ast::Token(token)) => nodes.extend(builder.token(py, token)?),
+            Some(Ast::Missing) => nodes.push(py.None()),
             Some(Ast::Tree(name, children)) => frames.0.push(Frame {
                 name,
                 children: children.into_iter(),
@@ -1291,7 +1300,7 @@ pub struct Swiftlet {
 #[pymethods]
 impl Swiftlet {
     #[new]
-    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true))]
+    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true, maybe_placeholders=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1302,6 +1311,7 @@ impl Swiftlet {
         debug: bool,
         max_memory: Option<usize>,
         keep_all_tokens: bool,
+        maybe_placeholders: bool,
     ) -> PyResult<Self> {
         let grammar = grammar.to_string();
         let parser = build_parser(
@@ -1317,12 +1327,13 @@ impl Swiftlet {
             debug,
             max_memory,
             keep_all_tokens,
+            maybe_placeholders,
         )?;
         Ok(Self { inner: parser })
     }
 
     #[staticmethod]
-    #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true))]
+    #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true, maybe_placeholders=false))]
     #[allow(clippy::too_many_arguments)]
     /// Constructs a parser from a grammar file path.
     fn from_file(
@@ -1334,6 +1345,7 @@ impl Swiftlet {
         debug: bool,
         max_memory: Option<usize>,
         keep_all_tokens: bool,
+        maybe_placeholders: bool,
     ) -> PyResult<Self> {
         let file = file.to_string();
         let parser = build_parser(
@@ -1345,6 +1357,7 @@ impl Swiftlet {
             debug,
             max_memory,
             keep_all_tokens,
+            maybe_placeholders,
         )?;
         Ok(Self { inner: parser })
     }
