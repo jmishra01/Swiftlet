@@ -100,15 +100,16 @@ start of a block and one for its end."
             };
             symbols.push(symbol);
         }
-        let pairs = symbols.chunks_exact(2);
-        if !pairs.remainder().is_empty() {
+        let (pairs, rest) = symbols.as_chunks();
+        if !rest.is_empty() {
             return grammar_error(
                 "`%indent` needs brackets in pairs: one that opens, then the one that closes."
                     .to_string(),
             );
         }
         self.brackets = pairs
-            .map(|pair| (pair[0].clone(), pair[1].clone()))
+            .iter()
+            .map(|[open, close]| (open.clone(), close.clone()))
             .collect();
         if let Some((open, _)) = self.brackets.iter().find(|(open, close)| open == close) {
             return grammar_error(format!(
