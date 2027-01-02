@@ -5,6 +5,7 @@
 With the new option `maybe_placeholders`, a part in `[...]` that the text does not have leaves a `None` in the tree. It is off by default, so grammars need no changes and give the same trees. Rust programs that `match` on `Ast` need one more arm, see **Changed**.
 
 ### Added
+- A grammar can take rules and terminals from others: `%import numbers (INT, expr)` reads `numbers.g` or `numbers.gmr` next to the grammar, with everything that the two use. For a grammar in a string, give the texts by name: `Swiftlet::from_str_with_imports` in Rust, and the option `imports` in Python and JavaScript. `grammar!` reads the files when the program is compiled. An import with a dot, as in Lark, gets an error that shows how to write it. ([#193](https://github.com/jmishra01/Swiftlet/issues/193))
 - The option `maybe_placeholders` puts a `None` in the tree for each symbol of a `[...]` that is missing in the text, so the other children keep their place, as in Lark. For `start: NAME [":" TYPE] "=" VALUE`, the value is then always the third child. It is `Ast::Missing` in Rust, `None` in Python and `null` in JavaScript, where the option is called `maybePlaceholders`. Actions in Rust return a value for it with the new method `missing`. The [grammar reference](grammar_reference.md#parts-that-are-missing) explains how many `None` a part leaves, and the playground can show them. ([#201](https://github.com/jmishra01/Swiftlet/issues/201))
 
 ### Changed

@@ -1,17 +1,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use crate::ast::Ast;
 use crate::common::get_common_terminals;
 use crate::engine::ParserEngine;
 use crate::error::{GrammarError, LexerError, ParseError, SwiftletError, source_line};
 use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
+use crate::imports::{Merged, Source, merge, unknown_built_in, unknown_grammar};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
 use crate::reserved::reserve;
 use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals, undefined_terminal};
-use crate::{ParserConfig, terminal_def};
+use crate::{ParserConfig, normalize_grammar, terminal_def};
 
 pub(crate) static PARSER: LazyLock<Arc<GrammarRuntime>> = LazyLock::new(grammar_runtime);
 
@@ -94,7 +94,15 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ("_list", vec!["_item", "_item _list"]),
         (
             "_item",
-            vec!["rule", "term", "ignore", "import", "precedence", "reserve"],
+            vec![
+                "rule",
+                "term",
+                "ignore",
+                "import",
+                "grammar_import",
+                "precedence",
+                "reserve",
+            ],
         ),
         (
             "rule",
@@ -185,6 +193,12 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             "import",
             vec!["_IMPORT terminal _NL", "_IMPORT _LPAR _terminal _RPAR _NL"],
         ),
+        (
+            "grammar_import",
+            vec!["_IMPORT non_terminal _LPAR _names _RPAR _NL"],
+        ),
+        ("_name", vec!["terminal", "non_terminal"]),
+        ("_names", vec!["_name", "_names _COMMA _name"]),
         ("_operators", vec!["_term_str", "_operators _term_str"]),
         (
             "reserve",
@@ -266,6 +280,47 @@ fn describe_expected(patterns: &[String]) -> String {
     }
 }
 
+/// Says how to write an import that looks like one of Lark, such as `%import numbers.expr`.
+fn import_hint(line: &str) -> Option<String> {
+    let import = line.trim_start().strip_prefix("%import")?;
+    let import = import.split("//").next()?.split('#').next()?;
+    let (import, renamed) = match import.split_once("->") {
+        Some((import, _)) => (import.trim(), true),
+        None => (import.trim(), false),
+    };
+    let import = import.strip_prefix('.').unwrap_or(import);
+    let is_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let (grammar, names) = import.split_at(import.find(|c| !is_name(c))?);
+    // Another dot is a path such as `folder.numbers`, which has no equivalent.
+    let names = names.trim_start();
+    let names = names.strip_prefix('.').unwrap_or(names);
+    if !names.chars().all(|c| is_name(c) || " \t(,)".contains(c)) {
+        return None;
+    }
+    let is_path = names
+        .find('(')
+        .is_some_and(|end| !names[..end].trim().is_empty());
+    let names: Vec<&str> = names
+        .split(|c| !is_name(c))
+        .filter(|name| !name.is_empty())
+        .collect();
+    if names.is_empty() || is_path || !grammar.starts_with(|c: char| c.is_ascii_lowercase()) {
+        return None;
+    }
+    let names = names.join(", ");
+    let hint = if grammar == "common" {
+        format!("To import a built-in terminal, write `%import ({names})`.")
+    } else {
+        format!("To import from another grammar, write `%import {grammar} ({names})`.")
+    };
+    let rename = if renamed {
+        " Imports cannot be renamed."
+    } else {
+        ""
+    };
+    Some(format!("\nHint: {hint}{rename}"))
+}
+
 /// Words a syntax error in grammar text without the patterns of the grammar language.
 fn syntax_error(error: SwiftletError) -> SwiftletError {
     let message = match &error {
@@ -284,11 +339,14 @@ fn syntax_error(error: SwiftletError) -> SwiftletError {
             text,
             caret,
             ..
-        }) => format!(
-            "Syntax error at line {line}, column {column}. Expected {}.\n{}\n{caret}",
-            describe_expected(expected),
-            source_line(text, *line)
-        ),
+        }) => {
+            let source = source_line(text, *line);
+            format!(
+                "Syntax error at line {line}, column {column}. Expected {}.\n{source}\n{caret}{}",
+                describe_expected(expected),
+                import_hint(source).unwrap_or_default()
+            )
+        }
         _ => error.to_string(),
     };
     GrammarError::Parse(message).into()
@@ -324,18 +382,23 @@ fn check_precedence(
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
 pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError> {
-    compile_grammar(&parse_grammar(grammar)?, None)
+    let merged = parse_grammar(grammar, &mut |name| Err(unknown_grammar(name)))?;
+    compile_grammar(&merged, None)
 }
 
-/// Returns the syntax tree of a grammar.
-pub(crate) fn parse_grammar(grammar: &str) -> Result<Ast, SwiftletError> {
-    GRAMMAR_PARSER.parse(grammar).map_err(syntax_error)
+/// Returns the syntax tree of a grammar, with what it imports from others. `source` returns their
+/// texts.
+pub(crate) fn parse_grammar(grammar: &str, source: &mut Source) -> Result<Merged, SwiftletError> {
+    let parse = |grammar: &str| GRAMMAR_PARSER.parse(grammar).map_err(syntax_error);
+    merge(parse(grammar)?, source, &|grammar| {
+        parse(&normalize_grammar(grammar))
+    })
 }
 
 /// Creates the rules and terminals of a grammar from its syntax tree. `placeholders` is for parsers
 /// with `maybe_placeholders`, and tells whether they keep all tokens.
 pub(crate) fn compile_grammar(
-    tree: &Ast,
+    Merged { tree, origins }: &Merged,
     placeholders: Option<bool>,
 ) -> Result<Arc<GrammarRuntime>, SwiftletError> {
     let common_terminals = get_common_terminals();
@@ -344,10 +407,7 @@ pub(crate) fn compile_grammar(
     for import in tree.iter_trees("import") {
         for name in fetch_terminals(import) {
             let Some(terminal) = common_terminals.get(&name) else {
-                return Err(GrammarError::Parse(format!(
-                    "'{name}' is not a built-in terminal, so it cannot be imported."
-                ))
-                .into());
+                return Err(unknown_built_in(&name));
             };
             if known_terminals.insert(name, terminal.clone()).is_none() {
                 imported.push(terminal.clone());
@@ -356,7 +416,9 @@ pub(crate) fn compile_grammar(
     }
 
     let terms: Vec<_> = tree.iter_trees("term").collect();
-    let mut terminals = TerminalCompiler::new(terms.clone(), known_terminals).compile()?;
+    let mut terminals = TerminalCompiler::new(terms.clone(), known_terminals)
+        .with_origins(origins.clone())
+        .compile()?;
     terminals.extend(imported);
 
     // Built-in terminals may be ignored without importing them first.
@@ -383,7 +445,9 @@ pub(crate) fn compile_grammar(
     }
 
     let declarations: Vec<_> = tree.iter_trees("precedence").collect();
-    let mut compiler = RuleCompiler::new(&terminals).with_placeholders(placeholders);
+    let mut compiler = RuleCompiler::new(&terminals)
+        .with_origins(origins.clone())
+        .with_placeholders(placeholders);
     if !declarations.is_empty() {
         compiler.expect_precedence();
     }
@@ -619,6 +683,51 @@ mod tests {
                     "{name} has no label"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn imports_written_as_in_lark_get_a_hint() {
+        let numbers = "To import from another grammar, write `%import numbers (expr)`.";
+        let several = "To import from another grammar, write `%import numbers (expr, INT)`.";
+        let built_in = "To import a built-in terminal, write `%import (INT)`.";
+        for (import, hint) in [
+            ("numbers.expr", numbers),
+            (".numbers.expr  // as in Lark", numbers),
+            (".numbers (expr)", numbers),
+            ("numbers expr", numbers),
+            ("numbers.(expr, INT)", several),
+            (".numbers (expr, INT)", several),
+            ("common.INT", built_in),
+        ] {
+            let error = load_grammar(&format!("start: expr\n%import {import}\n")).err();
+            let error = error.expect("should be an error").to_string();
+            assert!(error.ends_with(&format!("^\nHint: {hint}")), "{error}");
+        }
+        for (import, hint) in [
+            ("numbers.expr -> sum", numbers),
+            ("common.INT -> NUM", built_in),
+        ] {
+            let error = load_grammar(&format!("start: expr\n%import {import}")).err();
+            let hint = format!("Hint: {hint} Imports cannot be renamed.");
+            assert!(
+                error
+                    .expect("should be an error")
+                    .to_string()
+                    .ends_with(&hint)
+            );
+        }
+        // There is nothing good to suggest for these.
+        for import in [
+            "folder.numbers.expr",
+            "folder.numbers (expr)",
+            "numbers",
+            "numbers ()",
+            "+",
+        ] {
+            let error = load_grammar(&format!("start: expr\n%import {import}")).err();
+            let error = error.expect("should be an error").to_string();
+            assert!(!error.contains("Hint"), "{error}");
         }
     }
 

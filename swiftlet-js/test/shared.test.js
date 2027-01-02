@@ -47,6 +47,10 @@ async function run(shared, algorithm) {
 	const grammar = [shared.grammar].flat().join('\n');
 	const options = { algorithm };
 	if ('start' in shared) options.start = shared.start;
+	if ('imports' in shared) {
+		const texts = Object.entries(shared.imports).map(([name, text]) => [name, [text].flat().join('\n')]);
+		options.imports = Object.fromEntries(texts);
+	}
 	if ('ambiguity' in shared) options.ambiguity = shared.ambiguity;
 	if ('keep_all_tokens' in shared) options.keepAllTokens = shared.keep_all_tokens;
 	if ('maybe_placeholders' in shared) options.maybePlaceholders = shared.maybe_placeholders;

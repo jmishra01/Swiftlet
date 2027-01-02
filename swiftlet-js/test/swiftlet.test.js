@@ -126,6 +126,16 @@ test('maybePlaceholders: true puts null where a part is missing', async () => {
 	await assert.rejects(Swiftlet.create(grammar, { maybePlaceholders: 1 }), TypeError);
 });
 
+test('imports gives the texts of other grammars', async () => {
+	const grammar = 'start: x\n%import other (x)';
+	const parser = await Swiftlet.create(grammar, { imports: { other: 'x: "a"' } });
+	assert.equal(parser.parse('a').children[0].name, 'x');
+	await assert.rejects(Swiftlet.create(grammar), { kind: 'grammar', message: /it was not given/ });
+	for (const imports of [1, null, 'x', { other: 1 }]) {
+		await assert.rejects(Swiftlet.create(grammar, { imports }), TypeError);
+	}
+});
+
 test('offsets work with emoji', async () => {
 	const text = '😀 é';
 	const parser = await Swiftlet.create('start: WORD+\nWORD: /[^ ]+/\n%ignore " "');

@@ -79,6 +79,7 @@ measured and how to run them yourself.
 * EBNF base grammar
 * Operator precedence and associativity with `%left` and `%right`.
 * Reserved words with `%reserve`, so that keywords are never read as names.
+* Grammars can import rules and terminals from others, such as `%import numbers (INT, expr)`.
 * Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 * Builds a parse-tree (AST) based on the grammar.
 * Display each step of parser, when debug set true.
@@ -167,8 +168,9 @@ These articles build something complete, step by step:
 * [A small language](https://jmishra01.github.io/Swiftlet/blog/a-small-language-in-rust/) with variables, `if` and `while`, in Rust
 * [A search filter](https://jmishra01.github.io/Swiftlet/blog/search-filters-in-javascript/) in JavaScript
 
-There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples) and
-[Python](pyswiftlet/examples).
+There are many short programs in the examples folders, for [Rust](crates/swiftlet/examples),
+[Python](pyswiftlet/examples) and [JavaScript](swiftlet-js/examples). `import_from_grammars` is there for each of them, and
+shows how grammars can share rules.
 
 ## Checking grammars at compile time
 

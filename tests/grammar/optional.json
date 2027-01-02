@@ -200,5 +200,23 @@
       {"text": "xx", "tree": ["start", ["item", {"X": "x"}, null, ["item", {"X": "x"}, null, null]]]},
       {"text": "xaxxa", "tree": ["start", ["item", {"X": "x"}, {"A": "a"}, ["item", {"X": "x"}, null, ["item", {"X": "x"}, {"A": "a"}, null]]]]}
     ]
+  },
+  {
+    "name": "a missing part in an imported grammar",
+    "grammar": ["start: pair (\",\" pair)*", "%import pairs (pair)"],
+    "imports": {"pairs": ["pair: NAME [\":\" TYPE] [\"=\" NAME]", "NAME: /[a-z]/", "TYPE: /[A-Z]/"]},
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {
+        "text": "a=b,c:D,e",
+        "tree": [
+          "start",
+          ["pair", {"pairs__NAME": "a"}, null, {"pairs__NAME": "b"}],
+          ["pair", {"pairs__NAME": "c"}, {"pairs__TYPE": "D"}, null],
+          ["pair", {"pairs__NAME": "e"}, null, null]
+        ]
+      }
+    ]
   }
 ]

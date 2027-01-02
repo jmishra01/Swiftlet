@@ -15,6 +15,7 @@ Each file is a list of cases:
 |---|---|
 | `name` | What the case is about |
 | `grammar` | The grammar, as a string or a list of lines |
+| `imports` | The names and texts of the grammars that this one imports from. A text is a string or a list of lines |
 | `start`, `ambiguity`, `keep_all_tokens`, `maybe_placeholders` | Options of the parser. Without them, the defaults are used |
 | `algorithms` | The algorithms to test. Default: all three |
 | `conflicts` | The algorithms that report a conflict. They do not parse the texts |

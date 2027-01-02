@@ -1,3 +1,6 @@
+import contextlib
+import io
+import runpy
 import tempfile
 import unittest
 from pathlib import Path
@@ -149,6 +152,27 @@ class TerminalTests(unittest.TestCase):
             ast = parser.parse("10")
 
         self.assertEqual(ast.get_name(), "start")
+
+    def test_example_of_imports(self) -> None:
+        example = Path(__file__).parents[1] / "examples" / "import_from_grammars.py"
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            runpy.run_path(str(example), run_name="__main__")
+        self.assertEqual(output.getvalue(), "width = 14\nheight = 10.5\n7\n")
+
+    def test_imports_come_from_files_or_texts(self) -> None:
+        grammar = "start: x\n%import other (x)"
+        other = 'x: "a"'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            (Path(temp_dir) / "main.gmr").write_text(grammar, encoding="utf-8")
+            (Path(temp_dir) / "other.g").write_text(other, encoding="utf-8")
+            from_file = Swiftlet.from_file(str(Path(temp_dir) / "main.gmr"))
+        for parser in (from_file, Swiftlet(grammar, imports={"other": other})):
+            self.assertEqual(parser.parse("a").get_children()[0].get_name(), "x")
+        with self.assertRaisesRegex(ValueError, "it was not given"):
+            Swiftlet(grammar)
+        with self.assertRaises(TypeError):
+            Swiftlet(grammar, imports={"other": 1})  # type: ignore[dict-item]
 
 
 for test_name, (grammar, texts, start) in TERMINAL_CASES.items():

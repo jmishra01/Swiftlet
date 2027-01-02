@@ -29,6 +29,11 @@ export interface SwiftletOptions {
 	 * tree. Default: `false`.
 	 */
 	maybePlaceholders?: boolean;
+	/**
+	 * The names and texts of the grammars that this one imports from, such as `{ numbers: '...' }` for
+	 * `%import numbers (INT, expr)`.
+	 */
+	imports?: Record<string, string>;
 }
 
 /** What a rule matched. `Missing` is `null` for parsers with `maybePlaceholders`. */
