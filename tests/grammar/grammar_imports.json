@@ -80,6 +80,12 @@
     "grammar_error": "The grammar 'other' is imported, but it was not given."
   },
   {
+    "name": "a dot as in Lark",
+    "grammar": ["start: x", "%import other.x"],
+    "imports": {"other": "x: \"a\""},
+    "grammar_error": "To import from another grammar, write `%import other (x)`."
+  },
+  {
     "name": "built-in terminals are not in a grammar",
     "grammar": ["start: INT", "%import common (INT)"],
     "imports": {},
