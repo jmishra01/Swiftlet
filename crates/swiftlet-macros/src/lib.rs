@@ -53,8 +53,12 @@ mod lexer;
 ///
 /// # Importing from other grammars
 ///
-/// `%import numbers (INT, expr)` reads the file `numbers.g` or `numbers.gmr` in the folder of the Rust file when
-/// the program is compiled. The program does not need it later on.
+/// `%import numbers (INT, expr)` reads the file `numbers.g` or `numbers.gmr` in the folder of the
+/// Rust file when the program is compiled, and again when it changes. The program does not need the
+/// file later on.
+///
+/// What `expr` uses comes along. With `actions`, these rules have methods too, such as
+/// `numbers__value` for the rule `value`, which is not in the list.
 ///
 /// # Actions
 ///

@@ -625,7 +625,11 @@ Here, `dates.gmr` could be:
 Both grammars have a rule `value`. That is fine, because neither list has it: they are called `numbers__value` and
 `dates__value`. For a grammar in a string, give both texts, as in `imports={"numbers": numbers, "dates": dates}`.
 
-A name that is in both lists is an error. Imports cannot be renamed, so rename it in one of the grammars.
+An imported rule always uses the rules of its own grammar. If `numbers` has `value` in its list and `dates` does not, `value`
+is the one of `numbers`, and `date` still uses `dates__value`.
+
+A name that is in both lists is an error, and so is one that your grammar defines as well. Imports cannot be renamed, so
+rename it in one of the grammars.
 
 Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
 [`grammar!`](crates/swiftlet-macros/examples/import_from_grammars.rs),
@@ -635,10 +639,13 @@ Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
 - Everything that `sum` uses comes along. What is not in the list gets a prefix, so that it cannot clash with your own names:
   `value` is called `numbers__value` in the tree, and `_sep` would be called `_numbers__sep`. Names after `->` and built-in
   terminals keep their names.
+- To use a name in your own rules, put it in the list. `numbers__value` cannot be written in a grammar.
 - Strings in rules are shared. `%left`, `%right` and `%reserve` in your grammar also count for imported rules.
 - `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
   could be different without them.
 - The other grammar can import from more grammars. If two of them use the same rule or terminal, there is only one of it.
+- Grammars that import each other in a circle are an error.
+- Files are only found in the same folder. There are no paths such as `folder.numbers`.
 - If a folder has both `numbers.g` and `numbers.gmr`, that is an error. The main grammar in `from_file` can have any extension.
 - Names of grammars have only lowercase letters, digits and `_`.
 
