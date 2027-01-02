@@ -4,7 +4,7 @@ use pyo3::prelude::*;
 use pyo3::sync::PyOnceLock;
 use pyo3::types::{PyDict, PyFloat, PyInt, PyList, PyMapping, PyString, PyTuple, PyType};
 use rustc_hash::FxHashMap;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ffi::CString;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
@@ -1291,7 +1291,7 @@ pub struct Swiftlet {
 #[pymethods]
 impl Swiftlet {
     #[new]
-    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true))]
+    #[pyo3(signature = (grammar, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true, imports=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
@@ -1302,12 +1302,14 @@ impl Swiftlet {
         debug: bool,
         max_memory: Option<usize>,
         keep_all_tokens: bool,
+        imports: Option<HashMap<String, String>>,
     ) -> PyResult<Self> {
+        let imports = imports.unwrap_or_default();
         let grammar = grammar.to_string();
         let parser = build_parser(
             py,
             move |cfg| {
-                RustSwiftlet::from_str(&grammar)
+                RustSwiftlet::from_str_with_imports(&grammar, &imports)
                     .map(|g| g.parser((*cfg).clone()))
                     .map_err(hint_raw_string)
             },
@@ -1325,6 +1327,8 @@ impl Swiftlet {
     #[pyo3(signature = (file, start="start", algorithm="earley", ambiguity="resolve", debug=false, max_memory=None, keep_all_tokens=true))]
     #[allow(clippy::too_many_arguments)]
     /// Constructs a parser from a grammar file path.
+    ///
+    /// Grammars that it imports from are files in the same folder.
     fn from_file(
         py: Python<'_>,
         file: &str,

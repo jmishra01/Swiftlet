@@ -1,0 +1,184 @@
+[
+  {
+    "name": "rules and terminals from another grammar",
+    "grammar": ["start: \"print\" sum", "%import numbers (sum, INT)"],
+    "imports": {"numbers": ["sum: product (\"+\" product)*", "?product: atom (\"*\" atom)*", "atom: INT | \"(\" sum \")\"", "unused: MISSING", "INT: DIGIT+", "DIGIT: \"0\"..\"9\""]},
+    "texts": [
+      {"text": "print1+2", "tree": ["start", {"PRINT": "print"}, ["sum", ["numbers__atom", {"INT": "1"}], {"+": "+"}, ["numbers__atom", {"INT": "2"}]]]},
+      {"text": "print(1)", "tree": ["start", {"PRINT": "print"}, ["sum", ["numbers__atom", {"(": "("}, ["sum", ["numbers__atom", {"INT": "1"}]], {")": ")"}]]]}
+    ]
+  },
+  {
+    "name": "names that are not listed get a prefix, and hidden ones stay hidden",
+    "grammar": ["start: list", "digit: \"x\"", "%import lists (list)"],
+    "imports": {"lists": ["list: digit (_sep digit)* _END", "_sep: \",\"", "_END: \";\"", "digit: DIGIT -> number | NAME", "NAME: /[a-z]+/", "%import DIGIT"]},
+    "texts": [
+      {"text": "1,ab;", "tree": ["start", ["list", ["number", {"DIGIT": "1"}], {",": ","}, ["lists__digit", {"lists__NAME": "ab"}]]]}
+    ]
+  },
+  {
+    "name": "grammars that import from the same one share it",
+    "grammar": ["start: a b", "%import first (a)", "%import second (b)"],
+    "imports": {"first": ["a: WORD \"!\"", "%import words (WORD)"], "second": ["b: WORD \"?\"", "%import words (WORD)"], "words": ["WORD: /[a-z]+/"]},
+    "texts": [
+      {"text": "x!y?", "tree": ["start", ["a", {"words__WORD": "x"}, {"!": "!"}], ["b", {"words__WORD": "y"}, {"?": "?"}]]}
+    ]
+  },
+  {
+    "name": "a grammar can pass on what it imports",
+    "grammar": ["start: pair", "%import outer (pair, WORD, INT)"],
+    "imports": {"outer": ["pair: WORD INT", "%import inner (WORD)", "%import INT"], "inner": "WORD: /[a-z]+/"},
+    "texts": [
+      {"text": "ab12", "tree": ["start", ["pair", {"WORD": "ab"}, {"INT": "12"}]]}
+    ]
+  },
+  {
+    "name": "templates from another grammar",
+    "grammar": ["start: sep{x, \",\"}", "x: \"x\"", "%import lists (sep)"],
+    "imports": {"lists": ["sep{x, s}: x (s x)*"]},
+    "texts": [
+      {"text": "x,x", "tree": ["start", ["sep", ["x", {"X": "x"}], {",": ","}, ["x", {"X": "x"}]]]}
+    ]
+  },
+  {
+    "name": "ignored text and reserved words do not come along",
+    "grammar": ["start: pair", "%import names (pair)", "%ignore \" \""],
+    "imports": {"names": ["pair: NAME \",\" NAME", "kw: \"if\"", "NAME: /[a-z]+/", "%import WS", "%ignore WS", "%reserve NAME"]},
+    "texts": [
+      {"text": "a , if", "tree": ["start", ["pair", {"names__NAME": "a"}, {",": ","}, {"names__NAME": "if"}]]}
+    ]
+  },
+  {
+    "name": "rule priorities and modifiers come along",
+    "grammar": ["start: x | y", "%import rules (x, y)"],
+    "imports": {"rules": ["x.2: \"a\" | \"b\"", "!y.1: \"a\""]},
+    "keep_all_tokens": false,
+    "texts": [
+      {"text": "a", "tree": ["start", ["x"]]}
+    ]
+  },
+  {
+    "name": "an alias keeps its name and the priority of its rule",
+    "grammar": ["start: p | q", "%import rules (p, q)"],
+    "imports": {"rules": ["p: \"k\" -> first", "q.2: \"k\" -> second"]},
+    "texts": [
+      {"text": "k", "tree": ["start", ["second", {"K": "k"}]]}
+    ]
+  },
+  {
+    "name": "the grammar can only import",
+    "grammar": ["%import main (start)"],
+    "imports": {"main": "start: \"a\""},
+    "texts": [
+      {"text": "a", "tree": ["start", {"A": "a"}]}
+    ]
+  },
+  {
+    "name": "an import that was not given",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {},
+    "grammar_error": "The grammar 'other' is imported, but it was not given."
+  },
+  {
+    "name": "built-in terminals are not in a grammar",
+    "grammar": ["start: INT", "%import common (INT)"],
+    "imports": {},
+    "grammar_error": "`%import (INT, WS)`"
+  },
+  {
+    "name": "a name that the other grammar does not have",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": "y: \"a\""},
+    "grammar_error": "'x' is not defined in 'other', so it cannot be imported."
+  },
+  {
+    "name": "a syntax error in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": ["x: \"a\"", "y: ("]},
+    "grammar_error": "In the imported grammar 'other': Syntax error at line 2, column"
+  },
+  {
+    "name": "a missing rule in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": "x: y"},
+    "grammar_error": "In the imported grammar 'other': Rule 'y' is used, but it is not defined."
+  },
+  {
+    "name": "a missing terminal in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": "x: INT"},
+    "grammar_error": "In the imported grammar 'other': Terminal 'INT' is used, but it is not defined."
+  },
+  {
+    "name": "an invalid rule in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": ["x: y", "y: \"b\"..\"a\""]},
+    "grammar_error": "In the imported grammar 'other': range"
+  },
+  {
+    "name": "an invalid terminal in another grammar",
+    "grammar": ["start: X", "%import other (X)"],
+    "imports": {"other": ["X: Y \"a\"", "Y: \"b\"..\"a\""]},
+    "grammar_error": "In the imported grammar 'other': range"
+  },
+  {
+    "name": "a terminal that another grammar defines twice",
+    "grammar": ["start: X", "%import other (X)"],
+    "imports": {"other": ["X: \"a\"", "X: \"b\""]},
+    "grammar_error": "In the imported grammar 'other': Terminal 'X' is defined more than once."
+  },
+  {
+    "name": "an unknown built-in terminal in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": ["x: NOPE", "%import NOPE"]},
+    "grammar_error": "In the imported grammar 'other': 'NOPE' is not a built-in terminal"
+  },
+  {
+    "name": "grammars that import each other",
+    "grammar": ["start: x", "%import a (x)"],
+    "imports": {"a": ["x: y", "%import b (y)"], "b": ["y: \"b\"", "%import a (x)"]},
+    "grammar_error": "Grammars cannot import each other in a circle: 'a' imports 'b' imports 'a'."
+  },
+  {
+    "name": "a name that is defined and imported",
+    "grammar": ["start: x", "x: \"b\"", "%import other (x)"],
+    "imports": {"other": "x: \"a\""},
+    "grammar_error": "'x' is defined here and imported from 'other'."
+  },
+  {
+    "name": "a name from two grammars",
+    "grammar": ["start: x", "%import a (x)", "%import b (x)"],
+    "imports": {"a": "x: \"a\"", "b": "x: \"b\""},
+    "grammar_error": "'x' is imported from two grammars: 'a' and 'b'."
+  },
+  {
+    "name": "precedence in another grammar",
+    "grammar": ["start: x", "%import other (x)"],
+    "imports": {"other": ["x: x \"+\" x | \"1\"", "%left \"+\""]},
+    "grammar_error": "In the imported grammar 'other': %left and %right only count"
+  },
+  {
+    "name": "a name that only comes along",
+    "grammar": ["start: x other__y", "%import other (x)"],
+    "imports": {"other": ["x: y", "y: \"a\""]},
+    "grammar_error": "list it: `%import other (y)`"
+  },
+  {
+    "name": "a built-in terminal that only comes along",
+    "grammar": ["start: x INT", "%import other (x)"],
+    "imports": {"other": ["x: INT", "%import INT"]},
+    "grammar_error": "Terminal 'INT' is used, but it is not defined."
+  },
+  {
+    "name": "a built-in terminal with a name that is taken",
+    "grammar": ["start: x INT", "INT: \"a\"", "%import other (x)"],
+    "imports": {"other": ["x: INT", "%import INT"]},
+    "grammar_error": "uses the built-in terminal 'INT'"
+  },
+  {
+    "name": "a modifier in the list of names",
+    "grammar": ["start: x", "%import other (?x)"],
+    "imports": {"other": "x: \"a\""},
+    "grammar_error": "'?x' is not defined in 'other'"
+  }
+]

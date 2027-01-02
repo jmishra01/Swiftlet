@@ -5,9 +5,10 @@ use std::path::Path;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::{Algorithm, Ambiguity, Ast, Parser, ParserConfig, Swiftlet, line_column};
 
-const KEYS: [&str; 9] = [
+const KEYS: [&str; 10] = [
     "name",
     "grammar",
+    "imports",
     "start",
     "ambiguity",
     "keep_all_tokens",
@@ -22,10 +23,7 @@ fn run(case: &Value) {
     for key in case.as_object().unwrap().keys() {
         assert!(KEYS.contains(&key.as_str()), "unknown key {key:?}");
     }
-    let grammar = match &case["grammar"] {
-        Value::Array(lines) => strings(lines).join("\n"),
-        grammar => grammar.as_str().unwrap().to_string(),
-    };
+    let grammar = lines(&case["grammar"]);
     let algorithms = match &case["algorithms"] {
         Value::Null => vec!["earley", "clr", "lalr"],
         names => strings(names.as_array().unwrap()),
@@ -56,6 +54,14 @@ fn run(case: &Value) {
     }
 }
 
+/// Returns a grammar that is written as a string or as a list of lines.
+fn lines(grammar: &Value) -> String {
+    match grammar {
+        Value::Array(lines) => strings(lines).join("\n"),
+        grammar => grammar.as_str().unwrap().to_string(),
+    }
+}
+
 fn strings(values: &[Value]) -> Vec<&str> {
     values.iter().map(|value| value.as_str().unwrap()).collect()
 }
@@ -77,7 +83,9 @@ fn create(grammar: &str, algorithm: &str, case: &Value) -> Result<Parser, Swiftl
     if let Some(keeps) = case["keep_all_tokens"].as_bool() {
         config = config.keep_all_tokens(keeps);
     }
-    let parser = Swiftlet::from_str(grammar)?.parser(config);
+    let imports = case["imports"].as_object().into_iter().flatten();
+    let imports = imports.map(|(name, grammar)| (name, lines(grammar)));
+    let parser = Swiftlet::from_str_with_imports(grammar, imports)?.parser(config);
     match parser.check() {
         // The texts that avoid it still parse.
         Ok(()) | Err(SwiftletError::Parse(ParseError::Conflict { .. })) => Ok(parser),

@@ -1,14 +1,45 @@
 //! Reads, checks and expands the input of `grammar!`.
 
+extern crate proc_macro;
+
 use crate::lexer;
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::quote;
+use std::path::{Path, PathBuf};
 use swiftlet::compiled;
 use swiftlet::error::{ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
-use swiftlet::{Ambiguity, Parser, ParserConfig, Swiftlet};
+use swiftlet::{Ambiguity, Parser, ParserConfig};
 use syn::parse::{Parse, ParseStream};
 use syn::{Attribute, Error, Expr, Ident, LitBool, LitStr, Result, Token, Visibility};
+
+/// A grammar in a file that another one imports from.
+struct Import {
+    name: String,
+    /// The absolute path, so that `include_str!` finds it from everywhere.
+    path: String,
+}
+
+impl Import {
+    /// Reads the grammar `name` from the folder of the Rust file `source`.
+    fn read(name: &str, source: Option<&Path>) -> std::result::Result<(Self, String), String> {
+        let source = source.ok_or_else(|| {
+            format!("cannot import from '{name}', because the folder of this file is not known")
+        })?;
+        let path: PathBuf = source.with_file_name(format!("{name}.lark"));
+        let failed = |error| {
+            let path = path.display();
+            format!("cannot import from '{name}', because `{path}` cannot be read: {error}")
+        };
+        let text = std::fs::read_to_string(&path).map_err(failed)?;
+        let absolute = std::path::absolute(&path).map_err(failed)?;
+        let import = Self {
+            name: name.to_string(),
+            path: absolute.to_string_lossy().into_owned(),
+        };
+        Ok((import, text))
+    }
+}
 
 struct Grammar {
     attributes: Vec<Attribute>,
@@ -142,16 +173,27 @@ fn set<T: Parse>(option: &mut Option<T>, name: &Ident, input: ParseStream) -> Re
 }
 
 impl Grammar {
-    /// Creates the parser once, to report what is wrong with the grammar.
-    fn check(&self) -> Result<Parser> {
+    /// Creates the parser once, to report what is wrong with the grammar. Also returns the other
+    /// grammars that it imports from.
+    fn check(&self) -> Result<(Parser, Vec<Import>)> {
         let config = self.options.config()?;
         let text = self.text.value();
-        Swiftlet::from_str(&text)
-            .and_then(|grammar| {
-                let parser = grammar.parser(config);
-                parser.check().map(|()| parser)
-            })
-            .map_err(|error| self.describe(&error))
+        let mut imports = Vec::new();
+        // Only the compiler knows the file, so there is none in tests of this crate.
+        let source = proc_macro::is_available()
+            .then(|| self.text.span().unwrap().local_file())
+            .flatten();
+        compiled::load(&text, &mut |name| {
+            let (import, text) = Import::read(name, source.as_deref())?;
+            imports.push(import);
+            Ok(text)
+        })
+        .and_then(|grammar| {
+            let parser = grammar.parser(config);
+            parser.check().map(|()| parser)
+        })
+        .map_err(|error| self.describe(&error))
+        .map(|parser| (parser, imports))
     }
 
     /// Turns an error of the parser into one at the part of the input that causes it.
@@ -313,7 +355,7 @@ fn expand_actions(
 /// Checks the grammar and returns the code that `grammar!` stands for.
 pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
     let grammar: Grammar = syn::parse2(input)?;
-    let parser = grammar.check()?;
+    let (parser, imports) = grammar.check()?;
 
     let Grammar {
         attributes,
@@ -335,6 +377,24 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
         Some(actions) => expand_actions(visibility, name, actions, &parser)?,
         None => TokenStream::new(),
     };
+    let create = if imports.is_empty() {
+        quote!(::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function))
+    } else {
+        let names = imports.iter().map(|import| &import.name);
+        let paths = imports.iter().map(|import| &import.path);
+        // The compiler also notices changes of these files this way.
+        quote! {
+            static IMPORTS: &[(&str, &str)] =
+                &[#((#names, ::std::include_str!(#paths)),)*];
+            ::swiftlet::compiled::parser_with_imports(
+                TABLES,
+                #name::GRAMMAR,
+                IMPORTS,
+                config,
+                #function,
+            )
+        }
+    };
     Ok(quote! {
         #(#attributes)*
         #visibility struct #name;
@@ -351,7 +411,7 @@ pub(crate) fn expand(input: TokenStream) -> Result<TokenStream> {
                         let config = ::swiftlet::ParserConfig::default() #setters;
                         static TABLES: &[u8] = #tables;
                         #lexer
-                        ::swiftlet::compiled::parser(TABLES, #name::GRAMMAR, config, #function)
+                        #create
                     });
                 &PARSER
             }
@@ -386,6 +446,8 @@ mod tests {
         assert_error(quote!(A, "start: other"), "'other'");
         assert_error(quote!(A, "start: MISSING"), "MISSING");
         assert_error(quote!(A, "start: /[/"), "Invalid pattern");
+        let text = "start: x\n%import other (x)";
+        assert_error(quote!(A, #text), "cannot import from 'other'");
     }
 
     #[test]

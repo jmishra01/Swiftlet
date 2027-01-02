@@ -28,6 +28,11 @@ class SharedTests(unittest.TestCase):
         if isinstance(grammar, list):
             grammar = "\n".join(grammar)
         options = {key: case[key] for key in OPTIONS if key in case}
+        if "imports" in case:
+            options["imports"] = {
+                name: text if isinstance(text, str) else "\n".join(text)
+                for name, text in case["imports"].items()
+            }
 
         if "grammar_error" in case:
             with self.assertRaises(ValueError) as caught:

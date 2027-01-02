@@ -579,11 +579,40 @@ Or
 
     %import (INT, WS)
 
-It cannot import rules or terminals from other grammar files.
-
 See [Common Terminals](#13-common-terminals) for the names you can import.
 
 Example: [gr_import.rs](crates/swiftlet/examples/gr_import.rs)
+
+### From other grammars
+
+With the name of a grammar in front, `%import` takes rules and terminals from that one. It needs 0.14.0.
+
+    start: "print" sum
+    %import numbers (sum, INT)
+
+If the grammar is in a file, this reads `numbers.lark` in the same folder:
+
+    sum: value ("+" value)*
+    value: INT | "(" sum ")"
+    %import INT
+
+If it is a string, give the other grammars by name:
+
+| | |
+|---|---|
+| Rust | `Swiftlet::from_str_with_imports(grammar, [("numbers", numbers)])` |
+| Rust, `grammar!` | nothing to do: it reads `numbers.lark` in the folder of the Rust file when the program is compiled |
+| Python | `Swiftlet(grammar, imports={"numbers": numbers})` |
+| JavaScript | `Swiftlet.create(grammar, { imports: { numbers } })` |
+
+- Everything that `sum` uses comes along. What is not in the list gets a prefix, so that it cannot clash with your own names:
+  `value` is called `numbers__value` in the tree, and `_sep` would be called `_numbers__sep`. Names after `->` and built-in
+  terminals keep their names.
+- Strings in rules are shared. `%left`, `%right` and `%reserve` in your grammar also count for imported rules.
+- `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
+  could be different without them.
+- The other grammar can import from more grammars. If two of them use the same rule or terminal, there is only one of it.
+- Names of grammars have only lowercase letters, digits and `_`.
 
 ------------------------------------------------------------------------
 

@@ -150,6 +150,20 @@ class TerminalTests(unittest.TestCase):
 
         self.assertEqual(ast.get_name(), "start")
 
+    def test_imports_come_from_files_or_texts(self) -> None:
+        grammar = "start: x\n%import other (x)"
+        other = 'x: "a"'
+        with tempfile.TemporaryDirectory() as temp_dir:
+            (Path(temp_dir) / "main.lark").write_text(grammar, encoding="utf-8")
+            (Path(temp_dir) / "other.lark").write_text(other, encoding="utf-8")
+            from_file = Swiftlet.from_file(str(Path(temp_dir) / "main.lark"))
+        for parser in (from_file, Swiftlet(grammar, imports={"other": other})):
+            self.assertEqual(parser.parse("a").get_children()[0].get_name(), "x")
+        with self.assertRaisesRegex(ValueError, "it was not given"):
+            Swiftlet(grammar)
+        with self.assertRaises(TypeError):
+            Swiftlet(grammar, imports={"other": 1})  # type: ignore[dict-item]
+
 
 for test_name, (grammar, texts, start) in TERMINAL_CASES.items():
     setattr(TerminalTests, test_name, make_parse_test(grammar, texts, start))

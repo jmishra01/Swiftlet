@@ -1,6 +1,7 @@
 use crate::ast::{ALIAS_SEPARATOR, Ast};
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Associativity, KeptStrings, Precedence, Rule, RuleMeta};
+use crate::imports::Origins;
 use crate::lexer::{RegexFlag, Symbol, TerminalDef};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -194,7 +195,7 @@ fn rule_priority(node: &Ast) -> Result<usize> {
 }
 
 /// Returns the parameters of a `rule` node if it declares a template.
-fn parameters(node: &Ast) -> Option<&[Ast]> {
+pub(crate) fn parameters(node: &Ast) -> Option<&[Ast]> {
     children(node)
         .iter()
         .find(|child| child.tree_name() == Some("params"))
@@ -202,7 +203,7 @@ fn parameters(node: &Ast) -> Option<&[Ast]> {
 }
 
 /// Splits the name in a rule's definition from the `?` and `!` before it.
-fn split_modifiers(written: &str) -> (&str, &str) {
+pub(crate) fn split_modifiers(written: &str) -> (&str, &str) {
     let name = written.trim_start_matches(['?', '!']);
     (&written[..written.len() - name.len()], name)
 }
@@ -221,6 +222,7 @@ pub struct TerminalCompiler<'a> {
     known: HashMap<String, Arc<TerminalDef>>,
     patterns: HashMap<&'a str, String>,
     in_progress: Vec<&'a str>,
+    origins: Origins,
 }
 
 impl<'a> TerminalCompiler<'a> {
@@ -235,7 +237,14 @@ impl<'a> TerminalCompiler<'a> {
             known,
             patterns: HashMap::new(),
             in_progress: Vec::new(),
+            origins: Origins::default(),
         }
+    }
+
+    /// Sets which grammars the imported terminals come from, for errors.
+    pub(crate) fn with_origins(mut self, origins: Origins) -> Self {
+        self.origins = origins;
+        self
     }
 
     /// Compiles every terminal, returning the definitions in declaration order.
@@ -243,19 +252,19 @@ impl<'a> TerminalCompiler<'a> {
         let mut seen = HashSet::new();
         for (name, _) in &self.terminals {
             if !seen.insert(*name) || self.known.contains_key(*name) {
-                return grammar_error(format!("Terminal '{name}' is defined more than once."));
+                return grammar_error(format!("Terminal '{name}' is defined more than once."))
+                    .map_err(|error| self.origins.locate(name, error));
             }
         }
 
         let mut compiled = Vec::with_capacity(self.terminals.len());
         for (name, term) in self.terminals.clone() {
             let pattern = self.resolve(name)?;
-            let mut terminal = TerminalDef::try_with_regex(
-                name,
-                &pattern,
-                RegexFlag::default(),
-                parse_priority(term)?,
-            )?;
+            let mut terminal = parse_priority(term)
+                .and_then(|priority| {
+                    TerminalDef::try_with_regex(name, &pattern, RegexFlag::default(), priority)
+                })
+                .map_err(|error| self.origins.locate(name, error))?;
             terminal.is_literal = is_literal(children(term).last().unwrap_or(term));
             compiled.push(Arc::new(terminal));
         }
@@ -279,7 +288,9 @@ impl<'a> TerminalCompiler<'a> {
             ));
         }
         self.in_progress.push(name);
-        let pattern = self.pattern(children(term).last().unwrap_or(term))?;
+        let pattern = self
+            .pattern(children(term).last().unwrap_or(term))
+            .map_err(|error| self.origins.locate(name, error))?;
         self.in_progress.pop();
         self.patterns.insert(name, pattern.clone());
         Ok(pattern)
@@ -461,6 +472,7 @@ pub struct RuleCompiler {
     kept_strings: KeptStrings,
     /// Priority of the rule being compiled.
     priority: usize,
+    origins: Origins,
 }
 
 impl RuleCompiler {
@@ -486,7 +498,20 @@ impl RuleCompiler {
             arguments: HashMap::new(),
             kept_strings: KeptStrings::None,
             priority: 0,
+            origins: Origins::default(),
         }
+    }
+
+    /// Sets which grammars the imported rules come from, for errors.
+    pub(crate) fn with_origins(mut self, origins: Origins) -> Self {
+        self.origins = origins;
+        self
+    }
+
+    /// Says which grammar an error in the definition `rule` is about.
+    fn locate(&self, rule: &Ast, error: SwiftletError) -> SwiftletError {
+        self.origins
+            .locate(split_modifiers(leaf_text(rule)).1, error)
     }
 
     /// Prepares for rules whose operators have a precedence. Must be called before `compile`.
@@ -596,20 +621,25 @@ impl RuleCompiler {
         // Templates come first, so that rules can use those declared after them.
         let (templates, plain): (Vec<&Ast>, Vec<&Ast>) =
             rules.iter().partition(|rule| parameters(rule).is_some());
-        templates
-            .into_iter()
-            .try_for_each(|rule| self.template(rule))?;
+        for rule in templates {
+            self.template(rule)
+                .map_err(|error| self.locate(rule, error))?;
+        }
         for rule in &plain {
             let (_, name) = split_modifiers(leaf_text(rule));
             if self.templates.contains_key(name) {
                 return grammar_error(format!("'{name}' is defined as a rule and as a template."));
             }
         }
-        plain.into_iter().try_for_each(|rule| self.rule(rule))?;
+        for rule in plain {
+            self.rule(rule).map_err(|error| self.locate(rule, error))?;
+        }
 
         // Compiling one instance can ask for more.
         while let Some(instance) = self.pending.pop_front() {
-            self.instance(instance)?;
+            let template = instance.template.clone();
+            self.instance(instance)
+                .map_err(|error| self.origins.locate(&template, error))?;
         }
         Ok(())
     }

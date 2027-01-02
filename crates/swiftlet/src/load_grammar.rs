@@ -5,12 +5,13 @@ use crate::common::get_common_terminals;
 use crate::engine::ParserEngine;
 use crate::error::{GrammarError, LexerError, ParseError, SwiftletError, source_line};
 use crate::grammar::{Algorithm, Precedence, Rule, create_rules};
+use crate::imports::{Merged, Source, merge, unknown_built_in, unknown_grammar};
 use crate::lexer::{LexerConf, RegexFlag, Symbol, TerminalDef};
 use crate::parser_frontends::GrammarRules;
 use crate::parser_frontends::GrammarRuntime;
 use crate::reserved::reserve;
 use crate::transform::{RuleCompiler, TerminalCompiler, fetch_terminals, undefined_terminal};
-use crate::{ParserConfig, terminal_def};
+use crate::{ParserConfig, normalize_grammar, terminal_def};
 
 pub(crate) static PARSER: LazyLock<Arc<GrammarRuntime>> = LazyLock::new(grammar_runtime);
 
@@ -93,7 +94,15 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
         ("_list", vec!["_item", "_item _list"]),
         (
             "_item",
-            vec!["rule", "term", "ignore", "import", "precedence", "reserve"],
+            vec![
+                "rule",
+                "term",
+                "ignore",
+                "import",
+                "grammar_import",
+                "precedence",
+                "reserve",
+            ],
         ),
         (
             "rule",
@@ -184,6 +193,12 @@ pub fn grammar_rules() -> HashMap<Arc<Symbol>, Vec<Arc<Rule>>> {
             "import",
             vec!["_IMPORT terminal _NL", "_IMPORT _LPAR _terminal _RPAR _NL"],
         ),
+        (
+            "grammar_import",
+            vec!["_IMPORT non_terminal _LPAR _names _RPAR _NL"],
+        ),
+        ("_name", vec!["terminal", "non_terminal"]),
+        ("_names", vec!["_name", "_names _COMMA _name"]),
         ("_operators", vec!["_term_str", "_operators _term_str"]),
         (
             "reserve",
@@ -323,7 +338,18 @@ fn check_precedence(
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
 pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError> {
-    let tree = GRAMMAR_PARSER.parse(grammar).map_err(syntax_error)?;
+    load_grammar_with(grammar, &mut |name| Err(unknown_grammar(name)))
+}
+
+/// Like `load_grammar`, for a grammar that imports from others. `source` returns their texts.
+pub(crate) fn load_grammar_with(
+    grammar: &str,
+    source: &mut Source,
+) -> Result<Arc<GrammarRuntime>, SwiftletError> {
+    let parse = |grammar: &str| GRAMMAR_PARSER.parse(grammar).map_err(syntax_error);
+    let Merged { tree, origins } = merge(parse(grammar)?, source, &|grammar| {
+        parse(&normalize_grammar(grammar))
+    })?;
 
     let common_terminals = get_common_terminals();
     let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
@@ -331,10 +357,7 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
     for import in tree.iter_trees("import") {
         for name in fetch_terminals(import) {
             let Some(terminal) = common_terminals.get(&name) else {
-                return Err(GrammarError::Parse(format!(
-                    "'{name}' is not a built-in terminal, so it cannot be imported."
-                ))
-                .into());
+                return Err(unknown_built_in(&name));
             };
             if known_terminals.insert(name, terminal.clone()).is_none() {
                 imported.push(terminal.clone());
@@ -343,7 +366,9 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
     }
 
     let terms: Vec<_> = tree.iter_trees("term").collect();
-    let mut terminals = TerminalCompiler::new(terms.clone(), known_terminals).compile()?;
+    let mut terminals = TerminalCompiler::new(terms.clone(), known_terminals)
+        .with_origins(origins.clone())
+        .compile()?;
     terminals.extend(imported);
 
     // Built-in terminals may be ignored without importing them first.
@@ -370,7 +395,7 @@ pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError>
     }
 
     let declarations: Vec<_> = tree.iter_trees("precedence").collect();
-    let mut compiler = RuleCompiler::new(&terminals);
+    let mut compiler = RuleCompiler::new(&terminals).with_origins(origins);
     if !declarations.is_empty() {
         compiler.expect_precedence();
     }

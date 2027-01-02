@@ -7,7 +7,7 @@ This page lists which parts of Swiftlet are public promises and which are intern
 These items are part of the public API. Changing or removing them is a breaking change.
 
 **Loading and parsing** (`lib.rs`)
-- `Swiftlet::from_str`, `Swiftlet::from_file`, the `FromStr` implementation, `Swiftlet::parser`, `Swiftlet::node_names`, `Swiftlet::check`
+- `Swiftlet::from_str`, `Swiftlet::from_str_with_imports`, `Swiftlet::from_file`, the `FromStr` implementation, `Swiftlet::parser`, `Swiftlet::node_names`, `Swiftlet::check`
 - `Parser::parse`, `Parser::parse_with`
 
 **Configuration**
@@ -40,7 +40,7 @@ These items are part of the public API. Changing or removing them is a breaking 
 
 These are not promises. Modules marked "private" are no longer reachable from outside the crate.
 
-- Private modules: `engine`, `parser`, `parser_frontends`, `lexer`, `transform`, `scanner`, `lookahead`, `reserved`, `span`, `node_names`, `macros`, `common`
+- Private modules: `engine`, `parser`, `parser_frontends`, `lexer`, `transform`, `scanner`, `lookahead`, `reserved`, `imports`, `span`, `node_names`, `macros`, `common`
 - `#[doc(hidden)]` modules: `compiled` (the `grammar!` macro's generated code calls it) and `load_grammar` (a benchmark uses it)
 - Inside the public `grammar` module, only `Algorithm` is stable. `Rule` and `create_rules` are internal, and they will be made private in a future release.
 - `Token.terminal` holds a `Symbol`, which is internal. Its type is not nameable from outside, but its `str` methods on `Token` are stable.

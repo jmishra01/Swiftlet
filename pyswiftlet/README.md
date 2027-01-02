@@ -228,6 +228,7 @@ except ParseError as error:
 - `algorithm` accepts `earley`, `clr` or `lalr`.
 - `ambiguity` accepts `resolve` or `explicit`.
 - `max_memory` is about how many bytes one parse may use, such as `512 * 1024 * 1024`. A parse that needs more raises `ValueError`. Set it if you do not trust the text or the grammar: with `ambiguity="explicit"`, a short text can have billions of trees. It covers the parser and its tree, but not the Python objects made from it.
+- `imports={"numbers": "..."}` gives the texts of other grammars, for `%import numbers (INT, expr)`. `Swiftlet.from_file` reads `numbers.lark` in the same folder instead.
 - `keep_all_tokens=False` leaves strings written in a rule, such as `"+"`, out of the tree. Named terminals and regexes stay. This is what Lark does by default.
 - `parse()` returns a `Tree` on success. It raises `ParseError` if the text does not match, and a plain `ValueError` if it runs into a conflict of the grammar or needs more than `max_memory`.
 

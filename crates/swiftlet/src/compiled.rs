@@ -8,6 +8,7 @@
 //! [`describe`] returns what `grammar!` needs to know to write a [`Lexer`] for the same parser.
 
 use crate::engine::ParserEngine;
+use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Algorithm, Precedence, Rule};
 use crate::lexer::{LexerConf, Symbol, TerminalDef};
 use crate::parser::earley::Prepared;
@@ -464,6 +465,32 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
         ParserEngine::from_tables(frontend, config, tables?.with_generated(lexer))
     };
     Some(Parser { parser_engine })
+}
+
+/// Loads a grammar that can import from others. `read` returns the text of the one with a name, or
+/// says why there is none.
+pub fn load(
+    grammar: &str,
+    read: &mut dyn FnMut(&str) -> Result<String, String>,
+) -> Result<Swiftlet, SwiftletError> {
+    Swiftlet::load_with(grammar, &mut |name| {
+        read(name).map_err(|message| GrammarError::Parse(message).into())
+    })
+}
+
+/// Like `parser`, for a grammar that imports from others. `imports` has their names and texts.
+pub fn parser_with_imports(
+    data: &[u8],
+    grammar: &str,
+    imports: &[(&str, &str)],
+    config: ParserConfig,
+    lexer: Option<Lexer>,
+) -> Parser {
+    decode(data, config.clone(), lexer).unwrap_or_else(|| {
+        Swiftlet::from_str_with_imports(grammar, imports.iter().copied())
+            .expect("the grammar was checked at compile time")
+            .parser(config)
+    })
 }
 
 /// Creates the parser that `data` describes, or else the one for the same `grammar`.

@@ -1,0 +1,4 @@
+// Read by `test_imports.rs`.
+sum: n ("+" n)*
+n: INT
+%import digits (INT)

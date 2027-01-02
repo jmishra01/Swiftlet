@@ -23,6 +23,11 @@ export interface SwiftletOptions {
 	 * left out, but named terminals and regexes stay. Default: `true`.
 	 */
 	keepAllTokens?: boolean;
+	/**
+	 * The names and texts of the grammars that this one imports from, such as `{ numbers: '...' }` for
+	 * `%import numbers (INT, expr)`.
+	 */
+	imports?: Record<string, string>;
 }
 
 /** What a rule matched. */

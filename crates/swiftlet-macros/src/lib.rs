@@ -51,6 +51,11 @@ mod lexer;
 /// | `max_memory` | a constant expression: the number of bytes |
 /// | `actions` | the name of a trait to generate, see below |
 ///
+/// # Importing from other grammars
+///
+/// `%import numbers (INT, expr)` reads the file `numbers.lark` in the folder of the Rust file when
+/// the program is compiled. The program does not need it later on.
+///
 /// # Actions
 ///
 /// `actions` generates a trait like [`Actions`](swiftlet::actions::Actions), but with a method for
