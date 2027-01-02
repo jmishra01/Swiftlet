@@ -7,6 +7,7 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 fn calculate(ast: &Ast) -> i32 {
     match ast {
         Ast::Token(token) => token.word().parse::<i32>().unwrap(),
+        Ast::Missing => unreachable!("only with `maybe_placeholders`"),
         Ast::Tree(tree, children) => match tree.as_str() {
             "start" | "expr" => calculate(&children[0]),
             "add" => calculate(&children[0]) + calculate(&children[2]),

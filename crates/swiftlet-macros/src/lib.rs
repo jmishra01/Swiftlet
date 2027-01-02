@@ -48,6 +48,7 @@ mod lexer;
 /// | `start` | the name of a rule, as a string |
 /// | `ambiguity` | `Resolve` or `Explicit` |
 /// | `keep_all_tokens` | `true` or `false` |
+/// | `maybe_placeholders` | `true` or `false` |
 /// | `max_memory` | a constant expression: the number of bytes |
 /// | `actions` | the name of a trait to generate, see below |
 ///
@@ -108,6 +109,10 @@ mod lexer;
 /// Rules that never get a node in the tree have no method, such as `?sum` above, which always has
 /// one child. This depends on `keep_all_tokens`, because strings count as children if they are
 /// kept. All tokens go to the method `token`, so no rule with a node can be named `token`.
+///
+/// With `maybe_placeholders = true`, the trait also has a method `missing`. It returns the value for
+/// each symbol of a `[...]` that the text left out, such as `None`. No rule with a node can be named
+/// `missing` then.
 ///
 /// # Errors
 ///

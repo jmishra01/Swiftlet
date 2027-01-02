@@ -1,4 +1,4 @@
-use crate::ast::{ALIAS_SEPARATOR, Ast};
+use crate::ast::{ALIAS_SEPARATOR, Ast, is_hidden_name};
 use crate::error::{GrammarError, SwiftletError};
 use crate::grammar::{Associativity, KeptStrings, Precedence, Rule, RuleMeta};
 use crate::imports::Origins;
@@ -23,7 +23,76 @@ const MAX_TEMPLATE_RULES: usize = 1000;
 
 type Result<T> = std::result::Result<T, SwiftletError>;
 /// One production body.
-type Alternative = Vec<Arc<Symbol>>;
+#[derive(Clone, Debug, Default, Eq, Hash, PartialEq)]
+struct Alternative {
+    symbols: Vec<Arc<Symbol>>,
+    /// See [`Rule::missing`].
+    missing: Vec<usize>,
+}
+
+impl Alternative {
+    fn new(symbols: Vec<Arc<Symbol>>) -> Self {
+        Self {
+            symbols,
+            missing: Vec::new(),
+        }
+    }
+
+    /// Returns what stands for a part that is not there and would have added `count` nodes.
+    fn missing(count: usize) -> Self {
+        Self {
+            symbols: Vec::new(),
+            missing: vec![0; count],
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.symbols.is_empty()
+    }
+
+    fn followed_by(&self, next: &Self) -> Self {
+        let before = self.symbols.len();
+        let moved = next.missing.iter().map(|place| place + before);
+        Self {
+            symbols: [self.symbols.as_slice(), &next.symbols].concat(),
+            missing: self.missing.iter().copied().chain(moved).collect(),
+        }
+    }
+}
+
+/// Keeps one of the alternatives with the same symbols, because `a? a?` yields `a` twice. Where
+/// parts are missing, it is the one with the symbols as far left as possible.
+fn distinct(alternatives: Vec<Alternative>) -> Vec<Alternative> {
+    let mut known: HashMap<Vec<Arc<Symbol>>, usize> = HashMap::new();
+    let mut result: Vec<Alternative> = Vec::new();
+    for alternative in alternatives {
+        match known.get(&alternative.symbols) {
+            Some(index) => {
+                let missing = &mut result[*index].missing;
+                if alternative.missing > *missing {
+                    *missing = alternative.missing;
+                }
+            }
+            None => {
+                known.insert(alternative.symbols.clone(), result.len());
+                result.push(alternative);
+            }
+        }
+    }
+    result
+}
+
+/// Takes the alternatives that match nothing out of the list, and returns one of them.
+fn take_empty(alternatives: &mut Vec<Alternative>) -> Option<Alternative> {
+    let empty = alternatives
+        .iter()
+        .filter(|alternative| alternative.is_empty());
+    let empty = empty
+        .max_by_key(|alternative| alternative.missing.len())
+        .cloned();
+    alternatives.retain(|alternative| !alternative.is_empty());
+    empty
+}
 
 pub(crate) fn grammar_error<T>(message: impl Into<String>) -> Result<T> {
     Err(GrammarError::Parse(message.into()).into())
@@ -472,6 +541,8 @@ pub struct RuleCompiler {
     kept_strings: KeptStrings,
     /// Priority of the rule being compiled.
     priority: usize,
+    /// For parsers with `maybe_placeholders`, whether they keep all tokens.
+    placeholders: Option<bool>,
     origins: Origins,
 }
 
@@ -498,8 +569,15 @@ impl RuleCompiler {
             arguments: HashMap::new(),
             kept_strings: KeptStrings::None,
             priority: 0,
+            placeholders: None,
             origins: Origins::default(),
         }
+    }
+
+    /// Compiles for parsers with `maybe_placeholders`. The value tells whether they keep all tokens.
+    pub(crate) fn with_placeholders(mut self, placeholders: Option<bool>) -> Self {
+        self.placeholders = placeholders;
+        self
     }
 
     /// Sets which grammars the imported rules come from, for errors.
@@ -699,7 +777,8 @@ impl RuleCompiler {
         for value in values {
             // A value is one symbol, or nothing for `""`.
             let alternatives = self.alternatives(value)?;
-            arguments.push(alternatives.into_iter().flatten().next());
+            let mut symbols = alternatives.into_iter().flat_map(|value| value.symbols);
+            arguments.push(symbols.next());
         }
 
         let strings: Vec<_> = arguments
@@ -716,7 +795,7 @@ impl RuleCompiler {
 
         let key = (name.to_string(), arguments, kept_strings);
         if let Some(symbol) = self.instances.get(&key) {
-            return Ok(vec![vec![symbol.clone()]]);
+            return Ok(vec![Alternative::new(vec![symbol.clone()])]);
         }
         if self.instances.len() == MAX_TEMPLATE_RULES {
             return grammar_error(format!(
@@ -734,7 +813,38 @@ Check that '{name}' does not use itself with ever larger arguments."
             arguments: key.1,
             kept_strings: key.2,
         });
-        Ok(vec![vec![symbol]])
+        Ok(vec![Alternative::new(vec![symbol])])
+    }
+
+    /// Returns how many nodes the symbols of an alternative leave, as far as the grammar tells. Hidden
+    /// rules and repetitions can leave any number, so they do not count, as in Lark.
+    fn nodes(&self, alternative: &Alternative) -> usize {
+        let nodes = alternative.symbols.iter().map(|symbol| {
+            let name = symbol.as_str();
+            if symbol.is_terminal() {
+                let is_string = |terminal: &Arc<TerminalDef>| {
+                    terminal.is_in_rule && terminal.name.as_str() == name
+                };
+                let is_dropped =
+                    self.placeholders == Some(false) && self.terminals.iter().any(is_string);
+                return usize::from(!is_hidden_name(name) && (!is_dropped || self.keeps(symbol)));
+            }
+            let rules = self.rules.get(symbol).map_or(&[][..], Vec::as_slice);
+            if !rules.iter().any(|rule| rule.rule_option.is_helper()) {
+                return usize::from(!is_hidden_name(name));
+            }
+            if rules.iter().any(|rule| rule.expansion.contains(symbol)) {
+                return 0;
+            }
+            let choices = rules.iter().map(|rule| {
+                self.nodes(&Alternative {
+                    symbols: rule.expansion.clone(),
+                    missing: rule.missing.clone(),
+                })
+            });
+            choices.max().unwrap_or(0)
+        });
+        alternative.missing.len() + nodes.sum::<usize>()
     }
 
     /// Returns whether `symbol` is a string that the rule being compiled keeps in the tree.
@@ -808,14 +918,10 @@ Check that '{name}' does not use itself with ever larger arguments."
         let origin = Arc::new(Symbol::NonTerminal(name.into()));
         let meta = Arc::new(meta);
         let rules = self.rules.entry(origin.clone()).or_default();
-        for expansion in alternatives {
+        for Alternative { symbols, missing } in alternatives {
             let order = rules.len();
-            rules.push(Arc::new(Rule::new(
-                origin.clone(),
-                expansion,
-                meta.clone(),
-                order,
-            )));
+            let rule = Rule::new(origin.clone(), symbols, meta.clone(), order);
+            rules.push(Arc::new(rule.with_missing(missing)));
         }
         origin
     }
@@ -831,9 +937,8 @@ Check that '{name}' does not use itself with ever larger arguments."
         let mut productions = Vec::new();
         for alternative in &key.1 {
             if kind == "_expr_+" {
-                let mut repeated = vec![Arc::new(Symbol::NonTerminal(name.as_str().into()))];
-                repeated.extend(alternative.iter().cloned());
-                productions.push(repeated);
+                let list = Arc::new(Symbol::NonTerminal(name.as_str().into()));
+                productions.push(Alternative::new(vec![list]).followed_by(alternative));
             }
             productions.push(alternative.clone());
         }
@@ -848,35 +953,42 @@ Check that '{name}' does not use itself with ever larger arguments."
     fn alternatives(&mut self, ast: &Ast) -> Result<Vec<Alternative>> {
         let nodes = children(ast);
         match ast.tree_name().unwrap_or_default() {
-            "terminal" => Ok(vec![vec![Arc::new(Symbol::Terminal(
-                leaf_text(ast).to_string(),
-            ))]]),
+            "terminal" => {
+                let symbol = Symbol::Terminal(leaf_text(ast).to_string());
+                Ok(vec![Alternative::new(vec![Arc::new(symbol)])])
+            }
             "non_terminal" => {
                 let name = leaf_text(ast);
                 if name.contains('!') {
                     return misplaced_modifier(name);
                 }
                 if let Some(argument) = self.arguments.get(name) {
-                    return Ok(vec![argument.iter().cloned().collect()]);
+                    return Ok(vec![Alternative::new(argument.iter().cloned().collect())]);
                 }
                 if self.templates.contains_key(name) {
                     return grammar_error(format!(
                         "'{name}' is a template, so it needs arguments: {name}{{...}}"
                     ));
                 }
-                Ok(vec![vec![Arc::new(Symbol::NonTerminal(name.into()))]])
+                let symbol = Symbol::NonTerminal(name.into());
+                Ok(vec![Alternative::new(vec![Arc::new(symbol)])])
             }
             "template_use" => self.template_use(nodes),
             "string" | "regex" | "range" => {
-                Ok(vec![self.anonymous_terminal(ast)?.into_iter().collect()])
+                let symbol = self.anonymous_terminal(ast)?;
+                Ok(vec![Alternative::new(symbol.into_iter().collect())])
             }
             "expansion" => self.sequence(nodes),
-            "empty" => Ok(vec![vec![]]),
+            "empty" => Ok(vec![Alternative::default()]),
             "or_expansion" => self.choice(nodes),
             "maybe" => {
                 let mut alternatives = self.union(nodes)?;
-                alternatives.retain(|alternative| !alternative.is_empty());
-                alternatives.push(vec![]);
+                let missing = match self.placeholders {
+                    Some(_) => alternatives.iter().map(|choice| self.nodes(choice)).max(),
+                    None => None,
+                };
+                take_empty(&mut alternatives);
+                alternatives.push(Alternative::missing(missing.unwrap_or(0)));
                 Ok(alternatives)
             }
             "op_expansion" => self.repetition(&nodes[0], leaf_text(&nodes[1])),
@@ -900,26 +1012,20 @@ Check that '{name}' does not use itself with ever larger arguments."
 
     /// Expands concatenated expressions into every combination of their alternatives.
     fn sequence(&mut self, nodes: &[Ast]) -> Result<Vec<Alternative>> {
-        let mut result: Vec<Alternative> = vec![vec![]];
+        let mut result = vec![Alternative::default()];
         for node in nodes {
             let mut alternatives = self.alternatives(node)?;
             if alternatives.len() > 1 && result.len() * alternatives.len() > MAX_INLINE_ALTERNATIVES
             {
-                alternatives = vec![vec![self.helper("_optional", alternatives)]];
+                let helper = self.helper("_optional", alternatives);
+                alternatives = vec![Alternative::new(vec![helper])];
             }
             result = alternatives
                 .iter()
-                .flat_map(|tail| {
-                    result
-                        .iter()
-                        .map(move |head| head.iter().chain(tail).cloned().collect())
-                })
+                .flat_map(|tail| result.iter().map(move |head| head.followed_by(tail)))
                 .collect();
         }
-        // `a? a?` yields the production `a` twice; keep the first.
-        let mut seen = HashSet::new();
-        result.retain(|alternative| seen.insert(alternative.clone()));
-        Ok(result)
+        Ok(distinct(result))
     }
 
     /// Moves `|` alternatives into a helper rule, unless they are written out in place.
@@ -928,33 +1034,32 @@ Check that '{name}' does not use itself with ever larger arguments."
             return self.alternatives(node);
         }
         let mut alternatives = self.union(nodes)?;
-        let total = alternatives.len();
-        alternatives.retain(|alternative| !alternative.is_empty());
-        let nullable = alternatives.len() < total;
+        let empty = take_empty(&mut alternatives);
 
         let mut result = match alternatives.len() {
             0 | 1 => alternatives,
             _ if self.inline_choices => alternatives,
-            _ => vec![vec![self.helper("_or_expr", alternatives)]],
+            _ => vec![Alternative::new(vec![
+                self.helper("_or_expr", alternatives),
+            ])],
         };
-        if nullable {
-            result.push(vec![]);
-        }
+        result.extend(empty);
         Ok(result)
     }
 
     /// Expands the postfix operators `?`, `+` and `*`.
     fn repetition(&mut self, operand: &Ast, operator: &str) -> Result<Vec<Alternative>> {
         let mut alternatives = self.alternatives(operand)?;
-        let total = alternatives.len();
-        alternatives.retain(|alternative| !alternative.is_empty());
-        let nullable = alternatives.len() < total;
+        let empty = take_empty(&mut alternatives);
 
         if operator != "?" && !alternatives.is_empty() {
-            alternatives = vec![vec![self.helper("_expr_+", alternatives)]];
+            alternatives = vec![Alternative::new(vec![self.helper("_expr_+", alternatives)])];
         }
-        if nullable || operator != "+" {
-            alternatives.push(vec![]);
+        match operator {
+            "+" => alternatives.extend(empty),
+            "?" => alternatives.push(empty.unwrap_or_default()),
+            // No copy at all is not the same as one that is empty.
+            _ => alternatives.push(Alternative::default()),
         }
         Ok(alternatives)
     }
@@ -967,18 +1072,20 @@ Check that '{name}' does not use itself with ever larger arguments."
             ));
         }
         let mut alternatives = self.alternatives(operand)?;
-        let total = alternatives.len();
-        alternatives.retain(|alternative| !alternative.is_empty());
+        let needed = min;
         // Copies that may be empty make every smaller count possible.
-        if alternatives.len() < total {
-            min = 0;
-        }
+        let empty = take_empty(&mut alternatives).inspect(|_| min = 0);
+        let empty = empty.map_or(0, |copy| copy.missing.len());
         if alternatives.is_empty() {
-            return Ok(vec![vec![]]);
+            return Ok(vec![Alternative::missing(empty * needed)]);
         }
 
         // Move the operand into a helper rule if writing its copies out would be too much.
-        let longest = alternatives.iter().map(Vec::len).max().unwrap_or(0);
+        let longest = alternatives
+            .iter()
+            .map(|copy| copy.symbols.len())
+            .max()
+            .unwrap_or(0);
         let productions = (min..=max).try_fold(0usize, |sum, count| {
             let ways = alternatives.len().checked_pow(u32::try_from(count).ok()?)?;
             sum.checked_add(ways)
@@ -986,30 +1093,24 @@ Check that '{name}' does not use itself with ever larger arguments."
         let small = longest.saturating_mul(max) <= MAX_RULE_REPEAT
             && (alternatives.len() == 1 || productions.is_some_and(|n| n <= MAX_RULE_REPEAT));
         if !small {
-            alternatives = vec![vec![self.helper("_repeat", alternatives)]];
+            alternatives = vec![Alternative::new(vec![self.helper("_repeat", alternatives)])];
         }
 
-        let mut copies: Vec<Alternative> = vec![vec![]];
+        let mut copies = vec![Alternative::default()];
         let mut result = Vec::new();
         for count in 0..=max {
             if count >= min {
-                result.extend(copies.iter().cloned());
+                let rest = Alternative::missing(empty * needed.saturating_sub(count));
+                result.extend(copies.iter().map(|copies| copies.followed_by(&rest)));
             }
             if count < max {
                 copies = copies
                     .iter()
-                    .flat_map(|head| {
-                        alternatives
-                            .iter()
-                            .map(move |tail| head.iter().chain(tail).cloned().collect())
-                    })
+                    .flat_map(|head| alternatives.iter().map(move |tail| head.followed_by(tail)))
                     .collect();
             }
         }
-        // Different choices can spell the same production; keep the first.
-        let mut seen = HashSet::new();
-        result.retain(|alternative| seen.insert(alternative.clone()));
-        Ok(result)
+        Ok(distinct(result))
     }
 
     /// Compiles `expansion -> name` into its own rule, which appears in the tree as `name`.
@@ -1031,11 +1132,9 @@ Check that '{name}' does not use itself with ever larger arguments."
             self.unique_name(alias, 2)
         };
         self.aliases.push(name.clone());
-        Ok(vec![vec![self.insert_rules(
-            &name,
-            alternatives,
-            RuleMeta::alias(self.priority).keep(self.kept_strings.clone()),
-        )]])
+        let meta = RuleMeta::alias(self.priority).keep(self.kept_strings.clone());
+        let symbol = self.insert_rules(&name, alternatives, meta);
+        Ok(vec![Alternative::new(vec![symbol])])
     }
 
     /// Reads `%left` and `%right` lines, which must come in grammar order, and gives every rule

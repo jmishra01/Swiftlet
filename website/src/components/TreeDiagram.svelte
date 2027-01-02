@@ -33,8 +33,8 @@
 			onmouseenter={() => (active = node.index)}
 			onmouseleave={() => (active = null)}
 		>
-			<title>{node.row.name}{node.row.kind === 'token' ? `: ${node.row.text}` : ''}</title>
-			<rect x={node.x - node.width / 2} y={node.y} width={node.width} height={NODE_HEIGHT} rx={node.row.kind === 'token' ? 6 : 15} />
+			<title>{node.row.kind === 'missing' ? 'Missing in the text' : node.row.name}{node.row.kind === 'token' ? `: ${node.row.text}` : ''}</title>
+			<rect x={node.x - node.width / 2} y={node.y} width={node.width} height={NODE_HEIGHT} rx={node.row.kind === 'tree' ? 15 : 6} />
 			<text x={node.x} y={node.y + NODE_HEIGHT / 2}>{node.text}</text>
 		</g>
 	{/each}
@@ -67,6 +67,14 @@
 	}
 	.token text {
 		fill: var(--token-ink);
+	}
+	.missing rect {
+		fill: none;
+		stroke: var(--muted);
+		stroke-dasharray: 4 3;
+	}
+	.missing text {
+		fill: var(--muted);
 	}
 	.active rect {
 		stroke: var(--coral);

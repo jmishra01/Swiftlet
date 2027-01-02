@@ -7,10 +7,10 @@ const ready = init().then(
 
 self.onmessage = async ({ data }) => {
 	await ready;
-	const { grammar, text, start, algorithm, ambiguity, keepAllTokens = true } = data;
+	const { grammar, text, start, algorithm, ambiguity, keepAllTokens = true, maybePlaceholders = false } = data;
 	try {
 		const began = performance.now();
-		const json = parse(grammar, text, start, algorithm, ambiguity === 'explicit', keepAllTokens);
+		const json = parse(grammar, text, start, algorithm, ambiguity === 'explicit', keepAllTokens, maybePlaceholders);
 		const ms = performance.now() - began;
 		postMessage({ outcome: { ...JSON.parse(json), ms } });
 	} catch (error) {

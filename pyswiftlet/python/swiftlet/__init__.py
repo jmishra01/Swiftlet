@@ -33,6 +33,8 @@ def _pretty_print(self, space: str = ""):
     for child in self.get_children():
         if isinstance(child, Token):
             print(space, child.get_word())
+        elif child is None:
+            print(space, child)
         else:
             child.pretty_print(space)
 

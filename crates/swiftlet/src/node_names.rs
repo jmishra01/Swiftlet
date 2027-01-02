@@ -16,6 +16,8 @@ use std::sync::Arc;
 #[derive(Clone, Eq, Hash, PartialEq)]
 enum Node {
     Token,
+    /// What a missing `[...]` leaves.
+    Missing,
     /// The node of the rules for this symbol.
     Rule(Arc<Symbol>),
 }
@@ -187,6 +189,9 @@ pub(crate) fn node_names(grammar: &GrammarRuntime, config: &ParserConfig) -> BTr
                     Outcomes::none()
                 };
                 children = children.then(&next);
+            }
+            for _ in &rule.missing {
+                children = children.then(&Outcomes::one(Node::Missing));
             }
             let known = outcomes.entry(origin.clone()).or_default();
             let before = known.clone();

@@ -199,7 +199,7 @@ fn parser_option_default_values() {
     assert_eq!(
         opt.to_string(),
         "ParserConfig { start: start, algorithm: Earley, ambiguity: resolve, debug: false, \
-         max_memory: None, keep_all_tokens: true }"
+         max_memory: None, keep_all_tokens: true, maybe_placeholders: false }"
     );
     assert_eq!(
         ParserConfig::new().algorithm(Algorithm::CLR).to_string(),

@@ -44,6 +44,7 @@ struct Grammar {
 }
 
 /// A grammar with everything that it imports.
+#[derive(Clone, Debug)]
 pub(crate) struct Merged {
     pub(crate) tree: Ast,
     /// The grammar that each imported name comes from.

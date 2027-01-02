@@ -1,0 +1,222 @@
+[
+  {
+    "name": "only strings in the brackets, left out",
+    "grammar": ["start: NAME [\":\" \"int\"] \"=\" VALUE", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x: int = 4", "tree": ["start", {"NAME": "x"}, {"VALUE": "4"}]},
+      {"text": "x = 5", "tree": ["start", {"NAME": "x"}, {"VALUE": "5"}]}
+    ]
+  },
+  {
+    "name": "only strings in the brackets, kept",
+    "grammar": ["start: NAME [\":\" \"int\"] \"=\" VALUE", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x: int = 4", "tree": ["start", {"NAME": "x"}, {":": ":"}, {"INT": "int"}, {"=": "="}, {"VALUE": "4"}]},
+      {"text": "x = 5", "tree": ["start", {"NAME": "x"}, null, null, {"=": "="}, {"VALUE": "5"}]}
+    ]
+  },
+  {
+    "name": "a named part, strings left out",
+    "grammar": ["start: NAME [\":\" TYPE] \"=\" VALUE", "TYPE: \"int\" | \"str\"", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x: int = 4", "tree": ["start", {"NAME": "x"}, {"TYPE": "int"}, {"VALUE": "4"}]},
+      {"text": "x = 5", "tree": ["start", {"NAME": "x"}, null, {"VALUE": "5"}]}
+    ]
+  },
+  {
+    "name": "a named part, strings kept",
+    "grammar": ["start: NAME [\":\" TYPE] \"=\" VALUE", "TYPE: \"int\" | \"str\"", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x: int = 4", "tree": ["start", {"NAME": "x"}, {":": ":"}, {"TYPE": "int"}, {"=": "="}, {"VALUE": "4"}]},
+      {"text": "x = 5", "tree": ["start", {"NAME": "x"}, null, null, {"=": "="}, {"VALUE": "5"}]}
+    ]
+  },
+  {
+    "name": "several optional parts",
+    "grammar": ["start: field (\";\" field)*", "field: NAME [\":\" TYPE] [\"=\" VALUE]", "TYPE: \"int\" | \"str\"", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "size: int = 5; size = 5; size: int; size", "tree": ["start", ["field", {"NAME": "size"}, {"TYPE": "int"}, {"VALUE": "5"}], ["field", {"NAME": "size"}, null, {"VALUE": "5"}], ["field", {"NAME": "size"}, {"TYPE": "int"}, null], ["field", {"NAME": "size"}, null, null]]}
+    ]
+  },
+  {
+    "name": "the longest alternative counts",
+    "grammar": ["start: NAME [VALUE | \"(\" VALUE \",\" VALUE \")\"] \"=\" VALUE", "NAME: /[a-z]+/", "VALUE: /[0-9]+/", "%import WS", "%ignore WS"],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "a 7 = 5", "tree": ["start", {"NAME": "a"}, {"VALUE": "7"}, {"VALUE": "5"}]},
+      {"text": "a (1, 2) = 5", "tree": ["start", {"NAME": "a"}, {"VALUE": "1"}, {"VALUE": "2"}, {"VALUE": "5"}]},
+      {"text": "a = 5", "tree": ["start", {"NAME": "a"}, null, null, {"VALUE": "5"}]}
+    ]
+  },
+  {
+    "name": "optional parts in each other",
+    "grammar": ["start: X [[A] B [C]]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}, null, null, null]},
+      {"text": "xb", "tree": ["start", {"X": "x"}, null, {"B": "b"}, null]},
+      {"text": "xab", "tree": ["start", {"X": "x"}, {"A": "a"}, {"B": "b"}, null]},
+      {"text": "xbc", "tree": ["start", {"X": "x"}, null, {"B": "b"}, {"C": "c"}]},
+      {"text": "xabc", "tree": ["start", {"X": "x"}, {"A": "a"}, {"B": "b"}, {"C": "c"}]}
+    ]
+  },
+  {
+    "name": "other ways to leave something out",
+    "grammar": ["start: X A? B* (C | )", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}]},
+      {"text": "xa", "tree": ["start", {"X": "x"}, {"A": "a"}]},
+      {"text": "xbb", "tree": ["start", {"X": "x"}, {"B": "b"}, {"B": "b"}]},
+      {"text": "xc", "tree": ["start", {"X": "x"}, {"C": "c"}]}
+    ]
+  },
+  {
+    "name": "a group that is sometimes an optional part",
+    "grammar": ["start: X ([A] | B)", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}, null]},
+      {"text": "xa", "tree": ["start", {"X": "x"}, {"A": "a"}]},
+      {"text": "xb", "tree": ["start", {"X": "x"}, {"B": "b"}]}
+    ]
+  },
+  {
+    "name": "optional parts in a repetition",
+    "grammar": ["start: X ([A] B)*", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}]},
+      {"text": "xb", "tree": ["start", {"X": "x"}, null, {"B": "b"}]},
+      {"text": "xbabb", "tree": ["start", {"X": "x"}, null, {"B": "b"}, {"A": "a"}, {"B": "b"}, null, {"B": "b"}]}
+    ]
+  },
+  {
+    "name": "repetitions and hidden rules do not count",
+    "grammar": ["start: X [A+] [_h] [B _h]", "_h: C", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}, null]},
+      {"text": "xa", "tree": ["start", {"X": "x"}, {"A": "a"}, null]},
+      {"text": "xc", "tree": ["start", {"X": "x"}, {"C": "c"}, null]},
+      {"text": "xbc", "tree": ["start", {"X": "x"}, {"B": "b"}, {"C": "c"}]}
+    ]
+  },
+  {
+    "name": "counted parts",
+    "grammar": ["start: X [A~2] [B~1..3]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", {"X": "x"}, null, null, null, null, null]},
+      {"text": "xaa", "tree": ["start", {"X": "x"}, {"A": "a"}, {"A": "a"}, null, null, null]},
+      {"text": "xbb", "tree": ["start", {"X": "x"}, null, null, {"B": "b"}, {"B": "b"}]},
+      {"text": "xaab", "tree": ["start", {"X": "x"}, {"A": "a"}, {"A": "a"}, {"B": "b"}]}
+    ]
+  },
+  {
+    "name": "optional parts at the start and in hidden rules",
+    "grammar": ["start: _h X [C]", "_h: [A] B", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "bx", "tree": ["start", null, {"B": "b"}, {"X": "x"}, null]},
+      {"text": "abxc", "tree": ["start", {"A": "a"}, {"B": "b"}, {"X": "x"}, {"C": "c"}]}
+    ]
+  },
+  {
+    "name": "rules that are expanded",
+    "grammar": ["start: y", "?y: X [A]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", ["y", {"X": "x"}, null]]},
+      {"text": "xa", "tree": ["start", ["y", {"X": "x"}, {"A": "a"}]]}
+    ]
+  },
+  {
+    "name": "a rule with only an optional part",
+    "grammar": ["start: y X", "y: [A]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", ["y", null], {"X": "x"}]},
+      {"text": "ax", "tree": ["start", ["y", {"A": "a"}], {"X": "x"}]}
+    ]
+  },
+  {
+    "name": "aliases",
+    "grammar": ["start: X [A] -> left", " | B [C] -> right", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["left", {"X": "x"}, null]},
+      {"text": "bc", "tree": ["right", {"B": "b"}, {"C": "c"}]},
+      {"text": "b", "tree": ["right", {"B": "b"}, null]}
+    ]
+  },
+  {
+    "name": "a rule that keeps its strings",
+    "grammar": ["start: a b", "!a: X [\"q\" A]", "b: X [\"q\" A]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "xx", "tree": ["start", ["a", {"X": "x"}, null, null], ["b", {"X": "x"}, null]]},
+      {"text": "xqax", "tree": ["start", ["a", {"X": "x"}, {"Q": "q"}, {"A": "a"}], ["b", {"X": "x"}, null]]}
+    ]
+  },
+  {
+    "name": "templates",
+    "grammar": ["start: pair{A} \";\" pair{B}", "pair{item}: X [item \",\" item]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x;x", "tree": ["start", ["pair", {"X": "x"}, null, null], ["pair", {"X": "x"}, null, null]]},
+      {"text": "xa,a;x", "tree": ["start", ["pair", {"X": "x"}, {"A": "a"}, {"A": "a"}], ["pair", {"X": "x"}, null, null]]},
+      {"text": "x;xb,b", "tree": ["start", ["pair", {"X": "x"}, null, null], ["pair", {"X": "x"}, {"B": "b"}, {"B": "b"}]]}
+    ]
+  },
+  {
+    "name": "a list that ends with an optional part",
+    "grammar": ["start: item", "item: X [A] [item]", "A: \"a\"", "B: \"b\"", "C: \"c\"", "X: \"x\""],
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {"text": "x", "tree": ["start", ["item", {"X": "x"}, null, null]]},
+      {"text": "xx", "tree": ["start", ["item", {"X": "x"}, null, ["item", {"X": "x"}, null, null]]]},
+      {"text": "xaxxa", "tree": ["start", ["item", {"X": "x"}, {"A": "a"}, ["item", {"X": "x"}, null, ["item", {"X": "x"}, {"A": "a"}, null]]]]}
+    ]
+  },
+  {
+    "name": "a missing part in an imported grammar",
+    "grammar": ["start: pair (\",\" pair)*", "%import pairs (pair)"],
+    "imports": {"pairs": ["pair: NAME [\":\" TYPE] [\"=\" NAME]", "NAME: /[a-z]/", "TYPE: /[A-Z]/"]},
+    "keep_all_tokens": false,
+    "maybe_placeholders": true,
+    "texts": [
+      {
+        "text": "a=b,c:D,e",
+        "tree": [
+          "start",
+          ["pair", {"pairs__NAME": "a"}, null, {"pairs__NAME": "b"}],
+          ["pair", {"pairs__NAME": "c"}, {"pairs__TYPE": "D"}, null],
+          ["pair", {"pairs__NAME": "e"}, null, null]
+        ]
+      }
+    ]
+  }
+]

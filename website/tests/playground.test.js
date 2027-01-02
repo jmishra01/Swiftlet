@@ -10,8 +10,8 @@ import { initSync, parse } from '../src/wasm/swiftlet_playground.js';
 initSync({ module: readFileSync(new URL('../src/wasm/swiftlet_playground_bg.wasm', import.meta.url)) });
 
 /** @param {import('../src/playground/types.js').Input} input */
-const run = ({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true }) =>
-	JSON.parse(parse(grammar, text, start, algorithm, ambiguity === 'explicit', keepAllTokens));
+const run = ({ grammar, text, start, algorithm, ambiguity, keepAllTokens = true, maybePlaceholders = false }) =>
+	JSON.parse(parse(grammar, text, start, algorithm, ambiguity === 'explicit', keepAllTokens, maybePlaceholders));
 
 for (const example of examples) {
 	test(`example "${example.title}" parses`, () => {
@@ -57,22 +57,35 @@ test('a shared link restores the input', () => {
 	const input = { grammar: 'start: "é😀"', text: 'é😀', start: 'start', ambiguity: 'resolve' };
 	for (const algorithm of ['earley', 'clr', 'lalr']) {
 		for (const keepAllTokens of [true, false]) {
-			const all = { ...input, algorithm, keepAllTokens };
-			assert.deepEqual(decode(encode(all)), all);
+			for (const maybePlaceholders of [true, false]) {
+				const all = { ...input, algorithm, keepAllTokens, maybePlaceholders };
+				assert.deepEqual(decode(encode(all)), all);
+			}
 		}
 	}
 	assert.equal(decode('not a link'), null);
 });
 
-test('a link from before keepAllTokens keeps the strings', () => {
+test('a link from before keepAllTokens and maybePlaceholders has their defaults', () => {
 	const old = { grammar: 'start: "a"', text: 'a', start: 'start', algorithm: 'clr', ambiguity: 'resolve' };
-	assert.deepEqual(decode(btoa(JSON.stringify(old))), { ...old, keepAllTokens: true });
+	assert.deepEqual(decode(btoa(JSON.stringify(old))), { ...old, keepAllTokens: true, maybePlaceholders: false });
 	assert.equal(encode(old), encode({ ...old, keepAllTokens: true }));
 });
 
 test('strings in rules can be left out of the tree', () => {
 	const { rows } = run({ ...examples[0], text: '(1 + 2)', keepAllTokens: false });
 	assert.equal(toText(rows), 'start\n  add\n    INT "1"\n    INT "2"');
+});
+
+test('the tree can show what is missing', () => {
+	const grammar = 'start: NAME [":" TYPE] "=" VALUE\nTYPE: "int"\nNAME: /[a-z]+/\nVALUE: /[0-9]+/';
+	const input = { ...examples[0], grammar, text: 'x=5', keepAllTokens: false };
+	assert.equal(toText(run(input).rows), 'start\n  NAME "x"\n  VALUE "5"');
+	const { rows } = run({ ...input, maybePlaceholders: true });
+	assert.equal(toText(rows), 'start\n  NAME "x"\n  None\n  VALUE "5"');
+	assert.deepEqual(span(rows, 0), { start: 0, end: 3 });
+	assert.equal(span(rows, 2), null);
+	assert.equal(layout(rows).nodes[2].text, 'None');
 });
 
 test('LALR builds the same trees as CLR', () => {

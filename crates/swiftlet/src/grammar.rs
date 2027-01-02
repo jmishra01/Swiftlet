@@ -246,6 +246,9 @@ pub struct Rule {
     pub(crate) expand: bool,
     /// Precedence of the rule's last terminal, if `%left` or `%right` gives it one.
     pub(crate) precedence: Option<Precedence>,
+    /// For each `None` that this rule puts in the tree, how many symbols come before it. Sorted, and
+    /// empty without [`ParserConfig::maybe_placeholders`](crate::ParserConfig::maybe_placeholders).
+    pub(crate) missing: Vec<usize>,
 }
 
 impl Rule {
@@ -266,7 +269,14 @@ impl Rule {
             is_hidden,
             expand,
             precedence: None,
+            missing: Vec::new(),
         }
+    }
+
+    /// Sets where parts are missing.
+    pub(crate) fn with_missing(mut self, missing: Vec<usize>) -> Self {
+        self.missing = missing;
+        self
     }
 
     /// Returns whether this rule should be expanded (flattened) in the resulting AST.
@@ -306,6 +316,7 @@ impl Rule {
             symbols.write(writer, symbol);
         });
         writer.index(self.order);
+        writer.list(self.missing.iter(), |writer, place| writer.index(*place));
         writer.flag(*expand);
         writer.index(*priority);
         writer.index(*highest_priority);
@@ -328,6 +339,10 @@ impl Rule {
         let origin = read_symbol(reader, symbols)?;
         let expansion = reader.list(|reader| read_symbol(reader, symbols))?;
         let order = reader.index()?;
+        let missing = reader.list(|reader| reader.index())?;
+        if missing.iter().any(|place| *place > expansion.len()) {
+            return None;
+        }
         let meta = RuleMeta {
             expand: reader.flag()?,
             priority: reader.index()?,
@@ -346,7 +361,7 @@ impl Rule {
                 }
             },
         };
-        Some(Self::new(origin, expansion, Arc::new(meta), order))
+        Some(Self::new(origin, expansion, Arc::new(meta), order).with_missing(missing))
     }
 
     /// Returns the expansion length.

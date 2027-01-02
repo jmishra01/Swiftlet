@@ -48,7 +48,7 @@ impl<'t> Actions<'t> for Spans {
 
 fn spans(ast: &Ast) -> Vec<(String, Option<Range<usize>>)> {
     match ast {
-        Ast::Token(_) => Vec::new(),
+        Ast::Token(_) | Ast::Missing => Vec::new(),
         Ast::Tree(name, children) => {
             assert_eq!(name.span(), ast.span());
             let found = (name.to_string(), ast.span());

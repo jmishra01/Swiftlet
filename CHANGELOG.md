@@ -2,9 +2,15 @@
 
 ### Unreleased
 
+With the new option `maybe_placeholders`, a part in `[...]` that the text does not have leaves a `None` in the tree. It is off by default, so grammars need no changes and give the same trees. Rust programs that `match` on `Ast` need one more arm, see **Changed**.
+
 ### Added
 - A grammar can take rules and terminals from others: `%import numbers (INT, expr)` reads `numbers.g` or `numbers.gmr` next to the grammar, with everything that the two use. For a grammar in a string, give the texts by name: `Swiftlet::from_str_with_imports` in Rust, and the option `imports` in Python and JavaScript. `grammar!` reads the files when the program is compiled. An import with a dot, as in Lark, gets an error that shows how to write it. ([#193](https://github.com/jmishra01/Swiftlet/issues/193))
 - `%indent _NL _INDENT _DEDENT` parses languages with indented blocks, like Python, in Rust, `grammar!`, Python and JavaScript. Blank lines and comments do not count, and neither do line breaks between the brackets listed after `inside`. A line that goes back to an indentation that no block has gives an error of its own, in Rust `ParseError::Unindent`. It works with CLR and LALR. ([#202](https://github.com/jmishra01/Swiftlet/issues/202))
+- The option `maybe_placeholders` puts a `None` in the tree for each symbol of a `[...]` that is missing in the text, so the other children keep their place, as in Lark. For `start: NAME [":" TYPE] "=" VALUE`, the value is then always the third child. It is `Ast::Missing` in Rust, `None` in Python and `null` in JavaScript, where the option is called `maybePlaceholders`. Actions in Rust return a value for it with the new method `missing`. The [grammar reference](grammar_reference.md#parts-that-are-missing) explains how many `None` a part leaves, and the playground can show them. ([#201](https://github.com/jmishra01/Swiftlet/issues/201))
+
+### Changed
+- Rust: `Ast` has a third variant, `Missing`. A `match` that lists only `Tree` and `Token` no longer compiles: add `Ast::Missing => ...` or a `_` arm. Without `maybe_placeholders`, no tree has this variant, so the arm can be `unreachable!()`. ([#201](https://github.com/jmishra01/Swiftlet/issues/201))
 
 ### Rust: v0.13.0 & Python: v0.13.0 & npm: v0.13.0 - 2027-01-01
 

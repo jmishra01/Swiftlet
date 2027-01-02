@@ -27,6 +27,7 @@ fn convert(ast: &Ast, text: &'static str) -> Borrowed {
     let (name, children) = match ast {
         Ast::Token(token) => return scalar(&text[token.start()..token.end()]),
         Ast::Tree(name, children) => (name.as_str(), children),
+        Ast::Missing => unreachable!("only with `maybe_placeholders`"),
     };
     let items = children.iter().filter(|child| !is_punctuation(child));
     match name {

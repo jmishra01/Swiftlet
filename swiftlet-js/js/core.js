@@ -58,7 +58,10 @@ function build(nodes, text) {
 	const open = [root.children];
 	for (const [depth, name, start = null, end = null, line = null, column = null, count] of nodes) {
 		// Only trees have a number of children, or no position.
-		if (count !== undefined || start === null) {
+		if (name === undefined) {
+			// A part that the text left out.
+			open[depth].push(null);
+		} else if (count !== undefined || start === null) {
 			const children = [];
 			open[depth].push({ type: 'tree', name, children, start, end, line, column });
 			open[depth + 1] = children;
@@ -115,7 +118,7 @@ export function createApi(loadDefault) {
 			this.#parser = parser;
 		}
 
-		static async create(grammar, { start = 'start', algorithm = 'earley', ambiguity = 'resolve', maxMemory, keepAllTokens = true, imports = {} } = {}) {
+		static async create(grammar, { start = 'start', algorithm = 'earley', ambiguity = 'resolve', maxMemory, keepAllTokens = true, maybePlaceholders = false, imports = {} } = {}) {
 			requireString('grammar', grammar);
 			requireString('start', start);
 			requireOneOf('algorithm', algorithm, ALGORITHMS);
@@ -129,8 +132,11 @@ export function createApi(loadDefault) {
 			if (typeof keepAllTokens !== 'boolean') {
 				throw new TypeError('keepAllTokens must be true or false');
 			}
+			if (typeof maybePlaceholders !== 'boolean') {
+				throw new TypeError('maybePlaceholders must be true or false');
+			}
 			await init();
-			return new Swiftlet(guard(() => new Parser(grammar, start, algorithm, ambiguity === 'explicit', maxMemory, keepAllTokens, texts)));
+			return new Swiftlet(guard(() => new Parser(grammar, start, algorithm, ambiguity === 'explicit', maxMemory, keepAllTokens, maybePlaceholders, texts)));
 		}
 
 		parse(text) {

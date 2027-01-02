@@ -133,6 +133,7 @@ itself:
                 return value.ok_or_else(|| error_at(expr, &message));
             }
             Ast::Tree(name, children) => (name.as_str(), children),
+            _ => unreachable!("only with `maybe_placeholders`"),
         };
         let (left, right) = (self.value(&children[0])?, self.value(&children[1])?);
         match name {

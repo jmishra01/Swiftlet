@@ -24,18 +24,24 @@ export interface SwiftletOptions {
 	 */
 	keepAllTokens?: boolean;
 	/**
+	 * Whether a `[...]` that is missing in the text leaves a `null` in the tree for each symbol in it,
+	 * so that the children after it keep their position. Strings only count if they are part of the
+	 * tree. Default: `false`.
+	 */
+	maybePlaceholders?: boolean;
+	/**
 	 * The names and texts of the grammars that this one imports from, such as `{ numbers: '...' }` for
 	 * `%import numbers (INT, expr)`.
 	 */
 	imports?: Record<string, string>;
 }
 
-/** What a rule matched. */
-export interface Tree {
+/** What a rule matched. `Missing` is `null` for parsers with `maybePlaceholders`. */
+export interface Tree<Missing = never> {
 	type: 'tree';
 	/** The name of the rule, or its alias. */
 	name: string;
-	children: Node[];
+	children: Node<Missing>[];
 	/**
 	 * Where the text that the rule matched starts, so that `input.slice(start, end)` is this text. It
 	 * includes strings that were left out of the tree. All four are `null` if the rule matched no
@@ -64,7 +70,7 @@ export interface Token {
 	column: number;
 }
 
-export type Node = Tree | Token;
+export type Node<Missing = never> = Tree<Missing> | Token | Missing;
 
 /**
  * - `"grammar"`: the grammar is wrong, or has a conflict.
@@ -90,20 +96,22 @@ export class SwiftletError extends Error {
 }
 
 /** A parser for one grammar. */
-export class Swiftlet {
+export class Swiftlet<Missing = never> {
 	private constructor();
 
 	/**
 	 * Loads a grammar, and the WebAssembly file on first use.
 	 * @throws {SwiftletError} If the grammar is not valid.
 	 */
+	static create(grammar: string, options?: SwiftletOptions & { maybePlaceholders?: false }): Promise<Swiftlet>;
+	static create(grammar: string, options: SwiftletOptions & { maybePlaceholders: boolean }): Promise<Swiftlet<null>>;
 	static create(grammar: string, options?: SwiftletOptions): Promise<Swiftlet>;
 
 	/**
 	 * Parses a text.
 	 * @throws {SwiftletError} If the text does not match the grammar, or runs into a conflict.
 	 */
-	parse(text: string): Node;
+	parse(text: string): Node<Missing>;
 
 	/**
 	 * Reports conflicts that `parse` only shows for texts that run into them.

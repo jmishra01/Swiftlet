@@ -12,11 +12,14 @@ fn configs() -> Vec<(ParserConfig, Ambiguity)> {
         (Algorithm::CLR, Ambiguity::Resolve),
         (Algorithm::LALR, Ambiguity::Resolve),
     ] {
-        for keep_all_tokens in [true, false] {
+        for (keep_all_tokens, maybe_placeholders) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
             let config = ParserConfig::default()
                 .algorithm(algorithm.clone())
                 .ambiguity(ambiguity.clone())
-                .keep_all_tokens(keep_all_tokens);
+                .keep_all_tokens(keep_all_tokens)
+                .maybe_placeholders(maybe_placeholders);
             configs.push((config, ambiguity.clone()));
         }
     }

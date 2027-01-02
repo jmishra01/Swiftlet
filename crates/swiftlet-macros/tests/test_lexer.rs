@@ -26,6 +26,7 @@ fn describe(ast: &Ast) -> String {
             let (start, end, line) = (token.start(), token.end(), token.line());
             format!("{}@{start}-{end}/{line}", token.terminal())
         }
+        Ast::Missing => "None".to_string(),
         Ast::Tree(name, children) => {
             let children: Vec<String> = children.iter().map(describe).collect();
             format!("{name}({})", children.join(" "))

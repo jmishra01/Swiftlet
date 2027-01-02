@@ -20,6 +20,8 @@
 //!                 }
 //!             }
 //!         }
+//!         // Only parsers with `maybe_placeholders` return anything else.
+//!         _ => unreachable!(),
 //!     }
 //! }
 //!
@@ -77,14 +79,14 @@ pub use crate::span::line_column;
 
 use crate::actions::Actions;
 use crate::engine::ParserEngine;
-use crate::imports::{Source, find_file, unknown_grammar};
+use crate::imports::{Merged, Source, find_file, unknown_grammar};
 use crate::lexer::TerminalDef;
-use crate::load_grammar::load_grammar_with;
+use crate::load_grammar::{compile_grammar, parse_grammar};
 use crate::parser_frontends::GrammarRuntime;
 use error::SwiftletError;
 use std::fmt::{Display, Formatter};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// Controls how the Earley parser handles ambiguous grammars.
 #[non_exhaustive]
@@ -125,6 +127,12 @@ pub struct ParserConfig {
     /// So does `"if"` if the grammar defines `IF: "if"`, because both are the same terminal. A
     /// `?rule` counts its children without the strings, so `"(" expr ")"` becomes just the `expr`.
     pub(crate) keep_all_tokens: bool,
+    /// Whether a `[...]` that is missing in the text leaves something in the tree: one
+    /// [`Ast::Missing`] for each symbol in it that would be there otherwise.
+    ///
+    /// The children after it then always have the same position. Strings only count if they are part
+    /// of the tree. Of `[A | B C]`, the longest alternative counts. `x?` and `x*` leave nothing.
+    pub(crate) maybe_placeholders: bool,
 }
 
 impl Default for ParserConfig {
@@ -136,6 +144,7 @@ impl Default for ParserConfig {
             debug: false,
             max_memory: None,
             keep_all_tokens: true,
+            maybe_placeholders: false,
         }
     }
 }
@@ -185,6 +194,35 @@ impl ParserConfig {
         self
     }
 
+    /// Whether a `[...]` that is missing in the text leaves an [`Ast::Missing`] in the tree for each
+    /// symbol in it, as Lark does by default. The default is `false`.
+    ///
+    /// ```
+    /// use swiftlet::preclude::*;
+    ///
+    /// let grammar = Swiftlet::from_str(
+    ///     r#"
+    ///     start: NAME [":" TYPE] "=" VALUE
+    ///     TYPE: "int" | "str"
+    ///     NAME: /[a-z]+/
+    ///     VALUE: /[0-9]+/
+    ///     "#,
+    /// )
+    /// .unwrap();
+    /// let config = ParserConfig::new()
+    ///     .keep_all_tokens(false)
+    ///     .maybe_placeholders(true);
+    /// let tree = grammar.parser(config).parse("x=5").unwrap();
+    /// // Name, type and value, as for "x:int=5".
+    /// let children = tree.children().unwrap();
+    /// assert_eq!(children.len(), 3);
+    /// assert_eq!(children[1], Ast::Missing);
+    /// ```
+    pub fn maybe_placeholders(mut self, maybe_placeholders: bool) -> Self {
+        self.maybe_placeholders = maybe_placeholders;
+        self
+    }
+
     /// Returns whether tokens of `terminal` are left out of the tree by `keep_all_tokens`.
     pub(crate) fn drops(&self, terminal: &TerminalDef) -> bool {
         !self.keep_all_tokens && terminal.is_in_rule
@@ -195,13 +233,14 @@ impl Display for ParserConfig {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {}, max_memory: {:?}, keep_all_tokens: {} }}",
+            "ParserConfig {{ start: {}, algorithm: {}, ambiguity: {}, debug: {}, max_memory: {:?}, keep_all_tokens: {}, maybe_placeholders: {} }}",
             self.start,
             self.algorithm,
             self.ambiguity,
             self.debug,
             self.max_memory,
-            self.keep_all_tokens
+            self.keep_all_tokens,
+            self.maybe_placeholders
         )
     }
 }
@@ -224,6 +263,10 @@ fn read_file(path: &str) -> Result<String, SwiftletError> {
 /// Reusable loaded grammar that can build multiple parser instances.
 pub struct Swiftlet {
     frontend: Arc<GrammarRuntime>,
+    /// The syntax tree of a grammar with a `[...]`. Others do not need it.
+    with_optional: Option<Merged>,
+    /// The same grammar for parsers with `maybe_placeholders`, without and with `keep_all_tokens`.
+    with_placeholders: [OnceLock<Arc<GrammarRuntime>>; 2],
 }
 
 impl Swiftlet {
@@ -233,8 +276,30 @@ impl Swiftlet {
 
     pub(crate) fn load_with(grammar: &str, source: &mut Source) -> Result<Self, SwiftletError> {
         let grammar = normalize_grammar(grammar);
-        let frontend = load_grammar_with(&grammar, source)?;
-        Ok(Self { frontend })
+        let merged = parse_grammar(&grammar, source)?;
+        let frontend = compile_grammar(&merged, None)?;
+        Ok(Self {
+            frontend,
+            with_optional: merged.tree.contains_tree("maybe").then_some(merged),
+            with_placeholders: Default::default(),
+        })
+    }
+
+    /// Returns the rules for a parser with this configuration.
+    ///
+    /// Those for `maybe_placeholders` are different, because rules can then share less: what
+    /// `(A [B] | C)` and `(A B? | C)` leave in the tree is not the same anymore.
+    fn runtime(&self, config: &ParserConfig) -> &Arc<GrammarRuntime> {
+        match &self.with_optional {
+            Some(merged) if config.maybe_placeholders => {
+                let keeps_all = config.keep_all_tokens;
+                self.with_placeholders[usize::from(keeps_all)].get_or_init(|| {
+                    compile_grammar(merged, Some(keeps_all))
+                        .expect("the grammar is valid without placeholders")
+                })
+            }
+            _ => &self.frontend,
+        }
     }
 
     /// Loads and validates a grammar from inline text.
@@ -287,11 +352,12 @@ impl Swiftlet {
     /// ```
     pub fn parser(&self, config: impl Into<Arc<ParserConfig>>) -> Parser {
         let config = config.into();
+        let frontend = self.runtime(&config);
         #[cfg(feature = "debug")]
         if config.debug {
             println!("\nBNF Grammar");
             println!("===========");
-            let rules = self.frontend.get_parser().rules.clone();
+            let rules = frontend.get_parser().rules.clone();
 
             for v in rules.values() {
                 for rule in v {
@@ -301,7 +367,7 @@ impl Swiftlet {
         }
 
         Parser {
-            parser_engine: ParserEngine::new(self.frontend.clone(), config),
+            parser_engine: ParserEngine::new(frontend.clone(), config),
         }
     }
 }

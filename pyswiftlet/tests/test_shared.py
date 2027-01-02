@@ -10,7 +10,7 @@ from helpers import ALGORITHMS
 from swiftlet import ParseError, Swiftlet, Token, Tree
 
 FOLDER = Path(__file__).parents[2] / "tests" / "grammar"
-OPTIONS = ("start", "ambiguity", "keep_all_tokens")
+OPTIONS = ("start", "ambiguity", "keep_all_tokens", "maybe_placeholders")
 
 
 class SharedTests(unittest.TestCase):
@@ -76,8 +76,8 @@ class SharedTests(unittest.TestCase):
         self.assertEqual((raised.line, raised.column), (error["line"], error["column"]))
         self.assertEqual(raised.hint, error.get("hint"))
 
-    def positions(self, node: Tree | Token, text: str) -> list[Any]:
-        if isinstance(node, Token):
+    def positions(self, node: Tree | Token | None, text: str) -> list[Any]:
+        if node is None or isinstance(node, Token):
             return []
         try:
             matched = text[node.get_start() : node.get_end()]
@@ -86,7 +86,9 @@ class SharedTests(unittest.TestCase):
             found = [node.get_name(), None]
         return [found, *(tree for child in node for tree in self.positions(child, text))]
 
-    def to_json(self, node: Tree | Token, text: str) -> Any:
+    def to_json(self, node: Tree | Token | None, text: str) -> Any:
+        if node is None:
+            return None
         if isinstance(node, Tree):
             return [node.get_name(), *(self.to_json(child, text) for child in node)]
         start = node.get_start()

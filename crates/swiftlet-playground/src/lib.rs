@@ -29,6 +29,10 @@ enum Row {
         start: usize,
         end: usize,
     },
+    /// A part that the text left out.
+    Missing {
+        depth: usize,
+    },
 }
 
 /// Which editor an error belongs to, or `Engine` for neither.
@@ -83,7 +87,8 @@ pub fn last_panic() -> String {
 }
 
 /// Parses `text` with `grammar` and returns the outcome as JSON. `algorithm` is `earley`, `clr` or
-/// `lalr`. Without `keep_all_tokens`, strings written in a rule are left out of the tree.
+/// `lalr`. Without `keep_all_tokens`, strings written in a rule are left out of the tree. With
+/// `maybe_placeholders`, the tree shows where a `[...]` is missing.
 #[wasm_bindgen]
 pub fn parse(
     grammar: &str,
@@ -92,9 +97,21 @@ pub fn parse(
     algorithm: &str,
     explicit: bool,
     keep_all_tokens: bool,
+    maybe_placeholders: bool,
 ) -> String {
-    let result = parse_algorithm(algorithm)
-        .and_then(|algorithm| run(grammar, text, start, algorithm, explicit, keep_all_tokens));
+    let result = parse_algorithm(algorithm).and_then(|algorithm| {
+        let config = ParserConfig::default()
+            .start(start.to_string())
+            .algorithm(algorithm)
+            .ambiguity(if explicit {
+                Ambiguity::Explicit
+            } else {
+                Ambiguity::Resolve
+            })
+            .keep_all_tokens(keep_all_tokens)
+            .maybe_placeholders(maybe_placeholders);
+        run(grammar, text, config)
+    });
     let outcome = match result {
         Ok(rows) => Outcome::Parsed { rows },
         Err(error) => Outcome::Failed { error },
@@ -114,25 +131,7 @@ fn parse_algorithm(name: &str) -> Result<Algorithm, Failure> {
     }
 }
 
-fn run(
-    grammar: &str,
-    text: &str,
-    start: &str,
-    algorithm: Algorithm,
-    explicit: bool,
-    keep_all_tokens: bool,
-) -> Result<Vec<Row>, Failure> {
-    let config = ParserConfig::default()
-        .start(start.to_string())
-        .algorithm(algorithm)
-        .ambiguity(if explicit {
-            Ambiguity::Explicit
-        } else {
-            Ambiguity::Resolve
-        })
-        .debug(false)
-        .max_memory(None)
-        .keep_all_tokens(keep_all_tokens);
+fn run(grammar: &str, text: &str, config: ParserConfig) -> Result<Vec<Row>, Failure> {
     let offsets = utf16_offsets(text);
     let ast = Swiftlet::from_str(grammar)
         // Anything that fails while loading is about the grammar, even a position.
@@ -183,6 +182,7 @@ fn flatten(ast: &Ast, offsets: &[usize]) -> Option<Vec<Row>> {
                 start: at(offsets, token.start()),
                 end: at(offsets, token.end()),
             }),
+            Ast::Missing => rows.push(Row::Missing { depth }),
             Ast::Tree(name, children) => {
                 rows.push(Row::Tree {
                     depth,
@@ -272,6 +272,26 @@ fn failure(error: SwiftletError, offsets: &[usize]) -> Failure {
 mod tests {
     use super::*;
 
+    fn run(
+        grammar: &str,
+        text: &str,
+        start: &str,
+        algorithm: Algorithm,
+        explicit: bool,
+        keep_all_tokens: bool,
+    ) -> Result<Vec<Row>, Failure> {
+        let config = ParserConfig::default()
+            .start(start.to_string())
+            .algorithm(algorithm)
+            .ambiguity(if explicit {
+                Ambiguity::Explicit
+            } else {
+                Ambiguity::Resolve
+            })
+            .keep_all_tokens(keep_all_tokens);
+        super::run(grammar, text, config)
+    }
+
     const GRAMMAR: &str = r#"
         start: expr
         expr: expr "+" INT -> add
@@ -304,6 +324,7 @@ mod tests {
                 .map(|row| match row {
                     Row::Tree { depth, name } => (*depth, name.as_str()),
                     Row::Token { depth, text, .. } => (*depth, text.as_str()),
+                    Row::Missing { depth } => (*depth, "None"),
                 })
                 .collect();
             assert_eq!(
@@ -328,11 +349,25 @@ mod tests {
                 .iter()
                 .filter_map(|row| match row {
                     Row::Token { text, .. } => Some(text.as_str()),
-                    Row::Tree { .. } => None,
+                    Row::Tree { .. } | Row::Missing { .. } => None,
                 })
                 .collect();
             assert_eq!(words, ["1", "23"]);
         }
+    }
+
+    #[test]
+    fn missing_parts_can_be_shown() {
+        let json = parse(
+            "start: \"x\" [\"y\"]",
+            "x",
+            "start",
+            "lalr",
+            false,
+            true,
+            true,
+        );
+        assert!(json.contains(r#"{"kind":"missing","depth":1}"#), "{json}");
     }
 
     #[test]

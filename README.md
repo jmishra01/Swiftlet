@@ -88,6 +88,9 @@ measured and how to run them yourself.
 * Optional memory limit for each parse (`max_memory`), for text or grammars that you do not trust.
 * Knows the position of every tree and token in the text (`Ast::span` and `line_column`).
 * Optionally leaves strings such as `"+"` out of the tree (`keep_all_tokens: false`), as Lark does.
+* Optionally shows where a `[...]` is missing in the text (`maybe_placeholders`), so that the other children of a node keep their
+  place. The [grammar reference](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md#parts-that-are-missing)
+  has examples.
 
 ## Example
 
@@ -109,6 +112,8 @@ fn calculate(ast: &Ast) -> i32 {
         }
       }
     }
+    // Only parsers with `maybe_placeholders` return anything else.
+    _ => unreachable!()
   }
 }
 

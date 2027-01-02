@@ -7,6 +7,7 @@ use swiftlet::preclude::*;
 fn shape(ast: &Ast) -> String {
     match ast {
         Ast::Token(token) => token.word().to_string(),
+        Ast::Missing => "None".to_string(),
         Ast::Tree(name, children) => {
             let children: Vec<String> = children.iter().map(shape).collect();
             format!("{name}({})", children.join(", "))

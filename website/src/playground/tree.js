@@ -48,6 +48,7 @@ export function hasChildren(rows, index) {
  * @param {Row} row
  */
 export function terminalName(row) {
+	if (row.kind === 'missing') return 'None';
 	return row.kind === 'token' && row.name === row.text ? '' : row.name;
 }
 
@@ -73,6 +74,7 @@ export const NODE_HEIGHT = 30;
 
 /** @param {Row} row */
 function label(row) {
+	if (row.kind === 'missing') return 'None';
 	const text = row.kind === 'token' ? row.text.replace(/\s+/g, ' ') : row.name;
 	return text.length > 24 ? text.slice(0, 23) + '…' : text;
 }

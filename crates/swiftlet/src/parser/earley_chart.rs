@@ -54,6 +54,8 @@ pub(crate) struct DottedRules {
     /// Terminals with their definition, if they have one.
     terminals: Vec<(Arc<Symbol>, Option<Arc<TerminalDef>>)>,
     live: LivePlaces,
+    /// Whether some rule puts nodes in the tree for what is missing in the text.
+    has_missing: bool,
     /// With the names of `rules` and `terminals`.
     labels: ThreadLocal<Labels>,
 }
@@ -183,6 +185,7 @@ impl DottedRules {
             starts: Vec::new(),
             terminals: Vec::new(),
             live: LivePlaces::new(),
+            has_missing: false,
             labels: ThreadLocal::new(),
         };
         let mut ids: FxHashMap<&'r Arc<Symbol>, Step> = FxHashMap::default();
@@ -203,6 +206,7 @@ impl DottedRules {
             dotted.steps.push(Step::Complete);
             let id = to_id(dotted.rules.len());
             dotted.rule_of.resize(dotted.steps.len(), id);
+            dotted.has_missing |= !rule.missing.is_empty();
             dotted.rules.push(rule.clone());
             dotted.origins.push(origin);
         }
@@ -244,6 +248,20 @@ impl DottedRules {
     /// Returns the rule that `place` belongs to.
     pub(crate) fn rule(&self, place: u32) -> &Arc<Rule> {
         &self.rules[self.rule_of[place as usize] as usize]
+    }
+
+    /// Returns how many parts are missing at `place`.
+    fn missing_at(&self, place: u32) -> usize {
+        if !self.has_missing {
+            return 0;
+        }
+        let rule = self.rule(place);
+        let steps = &self.steps[place as usize..];
+        let left = steps
+            .iter()
+            .take_while(|step| !matches!(step, Step::Complete));
+        let dot = rule.len() - left.count();
+        rule.missing.iter().filter(|before| **before == dot).count()
     }
 
     fn labels(&self) -> &Labels {
@@ -1167,6 +1185,30 @@ impl<'g> Chart<'g> {
     /// Returns the rule of `item`.
     pub(crate) fn rule(&self, item: u32) -> &'g Rule {
         self.rules.rule(self.items[item].place)
+    }
+
+    /// Returns whether the dot of `item` is at the end of its rule.
+    pub(crate) fn is_complete(&self, item: u32) -> bool {
+        self.rules.step(self.items[item].place) == Step::Complete
+    }
+
+    /// Returns how many parts are missing in the rule of `item` where its dot is.
+    pub(crate) fn missing(&self, item: u32) -> usize {
+        self.rules.missing_at(self.items[item].place)
+    }
+
+    /// Returns how many parts are missing at the end of the rule of `item`.
+    pub(crate) fn missing_at_end(&self, item: u32) -> usize {
+        if !self.rules.has_missing {
+            return 0;
+        }
+        let rule = self.rule(item);
+        let end = rule.len();
+        rule.missing
+            .iter()
+            .rev()
+            .take_while(|before| **before == end)
+            .count()
     }
 
     /// Returns the name of the node that the rule of `item` builds.

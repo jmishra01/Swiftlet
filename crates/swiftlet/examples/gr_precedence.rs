@@ -5,6 +5,7 @@ use swiftlet::preclude::*;
 fn calculate(ast: &Ast) -> f64 {
     match ast {
         Ast::Token(token) => token.word().parse().unwrap(),
+        Ast::Missing => unreachable!("only with `maybe_placeholders`"),
         Ast::Tree(name, children) => match (name.as_str(), children.as_slice()) {
             ("start", [value]) => calculate(value),
             ("group", [_, value, _]) => calculate(value),

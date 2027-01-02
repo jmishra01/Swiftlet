@@ -16,6 +16,7 @@ fn parser(grammar: &str, algorithm: Algorithm) -> Parser {
 fn grouping(ast: &Ast) -> String {
     match ast {
         Ast::Token(token) => token.word().to_string(),
+        Ast::Missing => "None".to_string(),
         Ast::Tree(_, children) => {
             let parts: Vec<String> = children.iter().map(grouping).collect();
             match parts.as_slice() {
