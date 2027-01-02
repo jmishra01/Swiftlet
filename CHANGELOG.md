@@ -1,8 +1,10 @@
 # Changelog
 
-### Unreleased
+### Rust: v0.14.0 & Python: v0.14.0 & npm: v0.14.0 - 2027-01-02
 
-With the new option `maybe_placeholders`, a part in `[...]` that the text does not have leaves a `None` in the tree. It is off by default, so grammars need no changes and give the same trees. Rust programs that `match` on `Ast` need one more arm, see **Changed**.
+Changes in `v0.13.0..v0.14.0`
+
+This release can parse languages with indented blocks, like Python, and find all syntax errors of a text instead of only the first. Grammars can take rules and terminals from other grammars, and the new option `maybe_placeholders` marks the parts in `[...]` that a text does not have. Grammars that work with 0.13.0 need no changes and give the same trees. Rust programs that `match` on `Ast` need one more arm, see **Changed**.
 
 ### Added
 - A grammar can take rules and terminals from others: `%import numbers (INT, expr)` reads `numbers.g` or `numbers.gmr` next to the grammar, with everything that the two use. For a grammar in a string, give the texts by name: `Swiftlet::from_str_with_imports` in Rust, and the option `imports` in Python and JavaScript. `grammar!` reads the files when the program is compiled. An import with a dot, as in Lark, gets an error that shows how to write it. ([#193](https://github.com/jmishra01/Swiftlet/issues/193))
