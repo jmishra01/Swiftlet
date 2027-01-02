@@ -109,12 +109,17 @@ fn check_text(parser: &Parser, algorithm: &str, case: &Value) {
         }
         (Err(error), Value::Object(expected)) => {
             let message = error.to_string();
+            let problem = match expected.get("problem") {
+                Some(problem) => problem.as_str().unwrap().to_string(),
+                None => format!(
+                    "unexpected {}. Expected {}",
+                    expected["unexpected"].as_str().unwrap(),
+                    expected["expected"].as_str().unwrap()
+                ),
+            };
             let wanted = format!(
-                "(line {}, column {}): unexpected {}. Expected {}.\n",
-                expected["line"],
-                expected["column"],
-                expected["unexpected"].as_str().unwrap(),
-                expected["expected"].as_str().unwrap()
+                "(line {}, column {}): {problem}.\n",
+                expected["line"], expected["column"],
             );
             assert!(message.contains(&wanted), "{place}: {message}");
             let hint = expected.get("hint").and_then(Value::as_str);

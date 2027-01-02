@@ -16,6 +16,7 @@ It accepts an EBNF-style grammar and parses input text into a tree of `Tree` and
 - Parse context-free grammars from a string or file.
 - Choose the parsing algorithm with `earley`, `clr` or `lalr`.
 - Control ambiguity handling with `resolve` or `explicit`.
+- Parse languages with indented blocks with [`%indent`](https://jmishra01.github.io/Swiftlet/grammar/#indentation) (`clr` and `lalr`).
 - Inspect the parse result as `Tree` and `Token` objects from Python.
 - Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 
@@ -241,7 +242,7 @@ except ParseError as error:
 |---|---|
 | `line`, `column` | The place, both from 1. `Token.get_line()` starts at 0 |
 | `position` | The offset in characters, from 0, like `Token.get_start()` |
-| `unexpected` | The word or character that does not fit, or `None` at the end of the text |
+| `unexpected` | The word or character that does not fit, or `None` at the end of the text and for a wrong indentation |
 | `expected` | A list of what could have come next, such as `"+"` or `NUMBER`. Empty if the text should have ended |
 | `hint` | A suggestion for a fix, or `None` |
 

@@ -9,8 +9,7 @@ It was checked with Lark 1.3.1 and Swiftlet 0.4.0.
 
 Stay with Lark if you depend on one of these, because Swiftlet has no equivalent:
 
-- Indentation-based languages, through `Indenter` or `postlex`
-- Custom lexers, `lexer_callbacks` or parsing something other than text
+- Custom lexers, `postlex` for anything other than indentation, `lexer_callbacks` or parsing something other than text
 - `%extend`, `%override` or `%declare`
 - The interactive parser, or carrying on after a syntax error with `on_error`
 - Stand-alone generated parsers, or the CYK algorithm
@@ -215,6 +214,44 @@ NAME: /[a-z]+/
 If a text does not parse with the keyword, Swiftlet tries it as a name. So in the grammar above, `if if` is the
 keyword and a name. Since 0.13.0, the line `%reserve NAME` keeps all keywords of the grammar out of `NAME`. Lark does not know
 this line.
+
+### Indentation
+
+Since 0.14.0, `%indent` takes the place of `Indenter`, `postlex` and `%declare`. In Lark:
+
+```python
+class Blocks(Indenter):
+    NL_type = "_NL"
+    OPEN_PAREN_types = ["LPAR"]
+    CLOSE_PAREN_types = ["RPAR"]
+    INDENT_type = "_INDENT"
+    DEDENT_type = "_DEDENT"
+    tab_len = 8
+
+parser = Lark(grammar, parser="lalr", postlex=Blocks())  # the grammar has: %declare _INDENT _DEDENT
+```
+
+In Swiftlet, one line of the grammar says the same:
+
+```
+%indent _NL _INDENT _DEDENT inside "(" ")"
+```
+
+```python
+parser = Swiftlet(grammar, algorithm="lalr")
+```
+
+It works with `lalr` and `clr`. These things differ from Lark:
+
+| | Lark | Swiftlet |
+|---|---|---|
+| Blank lines at the start of the text | give a `_NL` | do not count |
+| A last line without a line break | add `"\n"` to the text | works as it is |
+| A tab | always counts `tab_len` columns | goes on to the next multiple of 8 columns |
+| A first line that is indented | allowed | an error |
+| A line that goes back to a level that does not exist | `DedentError` | `ParseError` |
+
+The [grammar reference](grammar_reference.md#indentation) has the details.
 
 ## Creating a parser
 

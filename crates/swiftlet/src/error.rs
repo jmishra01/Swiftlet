@@ -112,16 +112,50 @@ pub struct Details {
     pub(crate) is_at_end: bool,
     /// The word that does not fit and the terminal that `%reserve` keeps it out of, if that is why.
     pub(crate) reserved: Option<(String, String)>,
+    /// What `%indent` has to do with the error.
+    pub(crate) indentation: Option<Indentation>,
 }
+
+/// How the indentation of a line does not match the grammar.
+#[derive(Debug)]
+pub(crate) enum Indentation {
+    /// The terminal for the start of a block does not fit.
+    Deeper(String),
+    /// The terminal for the end of a block does not fit.
+    Back(String),
+    /// Only the start of a block would fit.
+    Missing,
+}
+
+/// The hint for [`ParseError::Unindent`].
+const UNINDENT_HINT: &str = "this line has to start in the same column as an earlier line whose \
+block has not ended.";
 
 impl Details {
     /// Returns the word or the character at `location`, or `None` if the text ends there.
-    fn unexpected<'a>(&self, text: &'a str, location: usize) -> Option<&'a str> {
+    fn unexpected<'a>(&'a self, text: &'a str, location: usize) -> Option<&'a str> {
+        if let Some(Indentation::Deeper(name) | Indentation::Back(name)) = &self.indentation {
+            return Some(name);
+        }
         let rest = text.get(location..)?;
         (!self.is_at_end && !rest.is_empty()).then(|| first_word(rest))
     }
 
     fn hint(&self, text: &str, location: usize) -> Option<String> {
+        if let Some(indentation) = &self.indentation {
+            let hint = match indentation {
+                Indentation::Deeper(_) => {
+                    "this line is indented too far, because no block can start here."
+                }
+                Indentation::Back(_) => {
+                    "this line is indented less than the one before, but the block is not complete."
+                }
+                Indentation::Missing => {
+                    "a block has to start here, with a line that is indented more than the one before."
+                }
+            };
+            return Some(hint.to_string());
+        }
         let word = self.unexpected(text, location)?;
         if let Some((word, terminal)) = &self.reserved {
             return Some(format!(
@@ -209,6 +243,21 @@ unexpected {}. Expected {}.\n{}\n{caret}{}",
         text: String,
         caret: String,
     },
+    /// A line goes back to an indentation that no open block has. Only grammars with `%indent`
+    /// have this error.
+    #[error(
+        "Failed to parse at position {location} (line {line}, column {column}): \
+unindent does not match any outer level.\n{}\n{caret}\nHint: {UNINDENT_HINT}",
+        source_line(text, *line)
+    )]
+    #[non_exhaustive]
+    Unindent {
+        location: usize,
+        line: usize,
+        column: usize,
+        text: String,
+        caret: String,
+    },
     #[error("Didn't find any rule for word: \"{0}\" in the given grammar.")]
     RuleNotFound(String),
     /// The parse was stopped by [`ParserConfig::max_memory`](crate::ParserConfig::max_memory).
@@ -266,6 +315,9 @@ impl SwiftletError {
     pub fn hint(&self) -> Option<String> {
         if let Self::Parse(ParseError::Conflict { hint, .. }) = self {
             return Some(hint.clone());
+        }
+        if let Self::Parse(ParseError::Unindent { .. }) = self {
+            return Some(UNINDENT_HINT.to_string());
         }
         let (text, location, details) = self.in_text()?;
         details.hint(text, location)

@@ -547,6 +547,87 @@ parse, unless you add it to `except`.
 
 ------------------------------------------------------------------------
 
+## Indentation
+
+In languages like Python, the indentation tells where a block starts and ends. `%indent` finds that out. It needs
+0.14.0 and the algorithm CLR or LALR. Earley is the default, so set the algorithm; with Earley, you get an error.
+
+    start: statement+
+    ?statement: assign | block
+    assign: NAME "=" NUMBER _NL
+    block: "if" NAME ":" _NL _INDENT statement+ _DEDENT
+
+    NAME: /[a-z]+/
+    NUMBER: /[0-9]+/
+    _NL: /(\r?\n[\t ]*)+/
+
+    %reserve NAME
+    %indent _NL _INDENT _DEDENT
+    %import WS_INLINE
+    %ignore WS_INLINE
+
+`%indent` takes three terminals, in this order. You can choose other names.
+
+| Terminal | Meaning | Who defines it |
+|---|---|---|
+| `_NL` | the end of a line | you, as a terminal that matches line breaks |
+| `_INDENT` | the start of a block: the line is indented more than the one before | `%indent` |
+| `_DEDENT` | the end of a block | `%indent` |
+
+`_INDENT` and `_DEDENT` match no text. This is what the parser sees:
+
+| Text | Tokens |
+|---|---|
+| `if a:` | `"if"` `NAME` `":"` `_NL` |
+| `    b = 1` | `_INDENT` `NAME` `"="` `NUMBER` `_NL` |
+| `    if c:` | `"if"` `NAME` `":"` `_NL` |
+| `        d = 2` | `_INDENT` `NAME` `"="` `NUMBER` `_NL` |
+| `e = 3` | `_DEDENT` `_DEDENT` `NAME` `"="` `NUMBER` `_NL` |
+
+The last line ends two blocks at once, so it starts with two `_DEDENT`.
+
+### Which lines count
+
+-   Blank lines, and lines with only ignored text such as comments, do not count. They give no `_NL`, and their
+    indentation does not matter.
+-   At the end of the text, all open blocks end. If the last line has no line break, its `_NL` is added.
+-   A tab goes on to the next multiple of 8 columns, so one tab is as deep as 8 spaces.
+-   The first line has to start in the first column.
+
+### Line breaks between brackets
+
+After `inside`, list pairs of brackets: the one that opens, then the one that closes. Line breaks between them
+do not count, so a long line can go on without a new block:
+
+    %indent _NL _INDENT _DEDENT inside "(" ")" "[" "]"
+
+    total = (1 +
+        2)
+    next = 3
+
+Without `inside`, no brackets are special. Brackets can also be terminals, such as `LPAR RPAR`.
+
+### Ignore spaces, not line breaks
+
+Use `WS_INLINE`, which has only spaces and tabs. `WS` also skips line breaks, so `%ignore WS` is an error
+together with `%indent`. To ignore comments, leave out the line break after them: `COMMENT: /#[^\n]*/`.
+
+### Errors
+
+If a line goes back to an indentation that no open block has, the error says so:
+
+    if a:
+        b = 1
+      c = 2
+
+    Failed to parse at position 18 (line 3, column 3): unindent does not match any outer level.
+
+The errors for a block that is missing, or that starts where none can, have a hint about the indentation.
+
+Example: [indented_language.rs](crates/swiftlet/examples/indented_language.rs)
+
+------------------------------------------------------------------------
+
 ## Precedence
 
 `%left` and `%right` say how operators group, so that one rule can hold all of them:
@@ -716,6 +797,8 @@ Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
 - Strings in rules are shared. `%left`, `%right` and `%reserve` in your grammar also count for imported rules.
 - `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
   could be different without them.
+- `%indent` in the other grammar is an error too, so the rules for blocks belong in your grammar. Brackets in imported rules
+  count for its `inside`.
 - The other grammar can import from more grammars. If two of them use the same rule or terminal, there is only one of it.
 - Grammars that import each other in a circle are an error.
 - Files are only found in the same folder. There are no paths such as `folder.numbers`.

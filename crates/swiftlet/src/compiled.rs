@@ -10,6 +10,7 @@
 use crate::engine::ParserEngine;
 use crate::error::SwiftletError;
 use crate::grammar::{Algorithm, Precedence, Rule};
+use crate::indent::Indent;
 use crate::lexer::{LexerConf, Symbol, TerminalDef};
 use crate::parser::earley::Prepared;
 use crate::parser::lr::LrParser;
@@ -352,6 +353,9 @@ pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
     body.list(ignored.into_iter(), |body, symbol| {
         symbols.write(body, symbol)
     });
+    body.option(grammar.get_parser().indent(), |body, indent| {
+        indent.write(body, &mut symbols);
+    });
     body.list(rules.iter(), |body, rule| {
         rule.write(body, &mut symbols);
     });
@@ -404,6 +408,7 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
         TerminalDef::read(reader, name).map(Arc::new)
     })?;
     let ignored = reader.list(|reader| Some(read_symbol(reader, &symbols)?.get_value()))?;
+    let indent = reader.option(|reader| Indent::read(reader, &symbols))?;
     let mut rules = reader.list(|reader| Rule::read(reader, &symbols))?;
     let is_earley = matches!(config.algorithm, Algorithm::Earley);
     let mut precedence = HashMap::new();
@@ -449,8 +454,9 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
         Some(_) => rules.split_last()?.1,
         None => &rules,
     };
-    let grammar =
-        GrammarRules::from_list(grammar_rules.to_vec(), ignored).with_precedence(precedence);
+    let grammar = GrammarRules::from_list(grammar_rules.to_vec(), ignored)
+        .with_precedence(precedence)
+        .with_indent(indent);
     let frontend = Arc::new(GrammarRuntime::new(Arc::new(lexer_conf), Arc::new(grammar)));
     let config = Arc::new(config);
     let tables =

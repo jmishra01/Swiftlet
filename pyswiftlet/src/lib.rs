@@ -81,7 +81,8 @@ create_exception!(
     "A text that does not match the grammar.\n\n\
      ``line`` and ``column`` start at 1. ``position`` is the offset in characters and starts at 0, \
      like ``Token.get_start()``.\n\
-     ``unexpected`` is the word or character that does not fit, or ``None`` at the end of the text.\n\
+     ``unexpected`` is the word or character that does not fit, or ``None`` at the end of the text\n\
+     or if a line goes back to an indentation that does not exist.\n\
      ``expected`` lists what could have come next, and is empty if the text should have ended.\n\
      ``hint`` is a suggestion for a fix, or ``None``."
 );
@@ -89,6 +90,12 @@ create_exception!(
 /// Turns an error of a parse into a Python exception. Only an error in the text has a place.
 fn to_py_err(py: Python<'_>, error: &SwiftletError, text: &str) -> PyErr {
     let (SwiftletError::Parse(RustParseError::FailedToParse {
+        location,
+        line,
+        column,
+        ..
+    })
+    | SwiftletError::Parse(RustParseError::Unindent {
         location,
         line,
         column,

@@ -209,6 +209,7 @@ fn grammar_failure(message: String) -> Failure {
 fn failure(error: SwiftletError, offsets: &[usize]) -> Failure {
     let hint = error.hint();
     let is_at_end = error.unexpected().is_none();
+    let is_unindent = matches!(error, SwiftletError::Parse(ParseError::Unindent { .. }));
     let mut expected = error.expected_names().to_vec();
     match error {
         SwiftletError::Lexer(LexerError::Tokenization {
@@ -217,15 +218,25 @@ fn failure(error: SwiftletError, offsets: &[usize]) -> Failure {
             column,
             ..
         })
-        | SwiftletError::Parse(ParseError::FailedToParse {
-            location,
-            line,
-            column,
-            ..
-        }) => {
+        | SwiftletError::Parse(
+            ParseError::FailedToParse {
+                location,
+                line,
+                column,
+                ..
+            }
+            | ParseError::Unindent {
+                location,
+                line,
+                column,
+                ..
+            },
+        ) => {
             expected.sort();
             expected.dedup();
-            let message = if is_at_end {
+            let message = if is_unindent {
+                "The indentation of this line does not match any outer level"
+            } else if is_at_end {
                 "The text ended before the parser was finished"
             } else if expected.is_empty() {
                 "The text should have ended here"
@@ -388,6 +399,21 @@ mod tests {
                 run(GRAMMAR, "1 + ", "start", algorithm.clone(), false, true).unwrap_err();
             assert!(unfinished.message.contains("ended before"));
         }
+    }
+
+    #[test]
+    fn wrong_indentation_is_an_error_in_the_text() {
+        let grammar = "start: item+\nitem: \"é\" _NL [_INDENT item+ _DEDENT]\n_NL: /\\n/\n\
+%indent _NL _INDENT _DEDENT\n%ignore \" \"";
+        let text = "é\n  é\n é";
+        let error = run(grammar, text, "start", Algorithm::LALR, false, true).unwrap_err();
+        assert!(matches!(error.source, Source::Text));
+        assert_eq!(
+            (error.offset, error.line, error.column),
+            (Some(7), Some(3), Some(2))
+        );
+        assert!(error.message.contains("does not match any outer level"));
+        assert!(error.expected.is_empty());
     }
 
     #[test]

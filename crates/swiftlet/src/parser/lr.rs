@@ -3,7 +3,8 @@
 
 use crate::actions::{Actions, BuildError, Children, Lexeme, Tagged};
 use crate::compiled::{Found, Lexer};
-use crate::error::{Details, ParseError, SwiftletError};
+use crate::error::{Details, Indentation, ParseError, SwiftletError};
+use crate::indent::{Change, Indent, Lines, Place};
 use crate::lexer::{TokenProbe, count_newlines};
 use crate::parser::labels::Labels;
 use crate::parser::lr_grammar::{END, LrGrammar, LrState, UNEXPECTED};
@@ -333,6 +334,8 @@ pub(crate) struct LrParser {
     /// Whether generated code knows the numbers of the rules.
     is_generated: bool,
     lexer: Option<Lexer>,
+    /// The terminals of `%indent`.
+    indent: Option<IndentTerminals>,
     labels: ThreadLocal<Labels>,
     /// What CLR does where these LALR tables have conflicts, once a hint needed it. It is `None`
     /// inside if that would take too long.
@@ -340,6 +343,33 @@ pub(crate) struct LrParser {
     /// The rule whose priority counts for each rule, once a hint needed it. It is `None` for a part
     /// that several rules share.
     priority_owners: OnceLock<Vec<Option<Arc<Symbol>>>>,
+}
+
+/// The numbers of the terminals in `%indent`.
+struct IndentTerminals {
+    newline: usize,
+    indent: usize,
+    dedent: usize,
+    opening: Vec<usize>,
+    closing: Vec<usize>,
+}
+
+impl IndentTerminals {
+    /// Returns `None` if the table does not have all of them, so that no text can use them.
+    fn new(indent: &Indent, table: &LrTable) -> Option<Self> {
+        let number = |symbol: &Arc<Symbol>| table.terminals().iter().position(|it| it == symbol);
+        let (opening, closing): (Vec<_>, Vec<_>) = indent.brackets.iter().cloned().unzip();
+        let numbers = |symbols: &[Arc<Symbol>]| -> Option<Vec<usize>> {
+            symbols.iter().map(number).collect()
+        };
+        Some(Self {
+            newline: number(&indent.newline)?,
+            indent: number(&indent.indent)?,
+            dedent: number(&indent.dedent)?,
+            opening: numbers(&opening)?,
+            closing: numbers(&closing)?,
+        })
+    }
 }
 
 /// What reducing by a rule does, without having to look at the rule itself.
@@ -446,6 +476,9 @@ impl LrParser {
             })
             .collect();
 
+        let indent = parser_frontend.get_parser().indent();
+        let indent = indent.and_then(|indent| IndentTerminals::new(indent, &table));
+
         Self {
             shapes: rules.iter().map(|rule| Shape::new(rule)).collect(),
             parser_frontend,
@@ -458,6 +491,7 @@ impl LrParser {
             may_have_newlines,
             is_generated: false,
             lexer: None,
+            indent,
             labels: ThreadLocal::new(),
             split_conflicts: OnceLock::new(),
             priority_owners: OnceLock::new(),
@@ -501,7 +535,7 @@ impl LrParser {
         builder: &mut B,
     ) -> Result<B::Node, B::Error> {
         self.run(tokenizer, builder, |tokenizer, state| {
-            self.get_lookahead(tokenizer, state)
+            self.any_lookahead(tokenizer, state)
         })
     }
 
@@ -1204,6 +1238,123 @@ valid texts."
         Ok(added)
     }
 
+    /// Returns the next token, which can also be one that `%indent` adds.
+    #[inline]
+    fn any_lookahead(&self, tokenizer: &mut Tokenizer, state: usize) -> Lookahead {
+        match &self.indent {
+            None => self.get_lookahead(tokenizer, state),
+            Some(terminals) => self.next_in_lines(terminals, tokenizer, state),
+        }
+    }
+
+    /// Does the work of `any_lookahead` for grammars with `%indent`.
+    #[inline(never)]
+    fn next_in_lines(
+        &self,
+        terminals: &IndentTerminals,
+        tokenizer: &mut Tokenizer,
+        state: usize,
+    ) -> Lookahead {
+        if let Some(lookahead) = self.next_change(terminals, tokenizer) {
+            return lookahead;
+        }
+        loop {
+            let lookahead = self.get_lookahead(tokenizer, state);
+            if lookahead.probe.is_empty() {
+                let mut at_end = self.tokens_at_end(terminals, tokenizer, state);
+                if !at_end.is_empty() {
+                    let (lookahead, lines) = at_end.swap_remove(0);
+                    tokenizer.set_lines(lines);
+                    return lookahead;
+                }
+            } else if lookahead.terminal == terminals.newline
+                && tokenizer.lines().is_some_and(|lines| lines.brackets > 0)
+            {
+                continue;
+            }
+            Self::follow_line(terminals, tokenizer, &lookahead);
+            return lookahead;
+        }
+    }
+
+    /// Goes to the next line if one has ended. Returns the terminal for the change of its
+    /// indentation if there is one, or one that fails the parse if the change is wrong.
+    fn next_change(
+        &self,
+        terminals: &IndentTerminals,
+        tokenizer: &mut Tokenizer,
+    ) -> Option<Lookahead> {
+        tokenizer.start_line();
+        let (start, line) = tokenizer.position();
+        let lines = tokenizer.lines_mut()?;
+        let line_end = lines.line_end;
+        Some(match lines.compare()? {
+            Change::Deeper => Lookahead::between(terminals.indent, (start, line)),
+            // The block must not reach into the line that follows it.
+            Change::Back => Lookahead::between(terminals.dedent, line_end),
+            Change::NoSuchLevel => self.sentinel(UNEXPECTED),
+        })
+    }
+
+    /// Returns the tokens that `%indent` adds at the end of the text, in order of preference, each
+    /// with the state of the lines after it. There are none before the end, between brackets, or if
+    /// the text can just end.
+    fn tokens_at_end(
+        &self,
+        terminals: &IndentTerminals,
+        tokenizer: &Tokenizer,
+        state: usize,
+    ) -> Vec<(Lookahead, Option<Box<Lines>>)> {
+        let mut tokens = Vec::new();
+        let Some(lines) = tokenizer.lines() else {
+            return tokens;
+        };
+        if lines.brackets > 0 || !tokenizer.at_end() {
+            return tokens;
+        }
+        let accepts = |terminal| self.table.action(state, terminal) != Cell::Error;
+        let cursor = tokenizer.position();
+        let is_line_open = lines.place == Place::Inside;
+        if lines.has_block() && (accepts(terminals.dedent) || accepts(END)) {
+            let mut next = lines.clone();
+            next.end_block();
+            let end = if is_line_open { cursor } else { lines.line_end };
+            let token = Lookahead::between(terminals.dedent, end);
+            tokens.push((token, Some(Box::new(next))));
+        }
+        // The last line can end without a line break.
+        if is_line_open && accepts(terminals.newline) && (lines.has_block() || !accepts(END)) {
+            let mut next = lines.clone();
+            next.place = Place::After;
+            next.line_end = cursor;
+            let token = Lookahead::between(terminals.newline, cursor);
+            tokens.push((token, Some(Box::new(next))));
+        }
+        tokens
+    }
+
+    /// Updates the state of the lines for a token of the text.
+    fn follow_line(terminals: &IndentTerminals, tokenizer: &mut Tokenizer, lookahead: &Lookahead) {
+        let Lookahead { terminal, probe } = lookahead;
+        let break_at = (*terminal == terminals.newline)
+            .then(|| tokenizer.get_text()[probe.start..probe.next_start].rfind('\n'));
+        let Some(lines) = tokenizer.lines_mut() else {
+            return;
+        };
+        let brackets = lines.brackets;
+        if let Some(at) = break_at {
+            lines.place = at.map_or(Place::After, |at| Place::Start(probe.start + at + 1));
+            lines.line_end = (probe.next_start, probe.next_line);
+        } else if *terminal != END && *terminal != UNEXPECTED {
+            lines.place = Place::Inside;
+            if terminals.opening.contains(terminal) {
+                tokenizer.set_brackets(brackets + 1);
+            } else if terminals.closing.contains(terminal) {
+                tokenizer.set_brackets(brackets.saturating_sub(1));
+            }
+        }
+    }
+
     /// Scans for the next token in `state` by probing all terminals expected there,
     /// returning the highest-priority match. When nothing matches, returns the `$END` sentinel if
     /// the input is used up, and otherwise a sentinel that has no action and so fails the parse.
@@ -1445,6 +1596,22 @@ pub(crate) struct Lookahead {
     probe: TokenProbe,
 }
 
+impl Lookahead {
+    /// Creates a token without any text at a cursor of the tokenizer.
+    fn between(terminal: usize, (start, line): (usize, usize)) -> Self {
+        Self {
+            terminal,
+            probe: TokenProbe {
+                start,
+                line,
+                next_start: start,
+                next_line: line,
+                priority: 0,
+            },
+        }
+    }
+}
+
 /// Outcome of offering a terminal to a parser stack.
 enum Advance {
     Accepted,
@@ -1518,6 +1685,8 @@ struct SearchState {
     empty: usize,
     /// Index of the last token shifted.
     last_token: Option<usize>,
+    /// Where this is in the lines, if the grammar uses `%indent`.
+    lines: Option<Box<Lines>>,
 }
 
 impl LrParser {
@@ -1526,9 +1695,11 @@ impl LrParser {
     /// Only parser states are tracked; the caller builds the tree from the result.
     fn find_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<Lookahead>> {
         let (end_start, end_line) = tokenizer.position();
+        let end_lines = tokenizer.lines().cloned().map(Box::new);
         tokenizer.commit_position(0, 0);
         let found = self.search_tokens(tokenizer);
         tokenizer.commit_position(end_start, end_line);
+        tokenizer.set_lines(end_lines);
         found
     }
 
@@ -1538,20 +1709,25 @@ impl LrParser {
         let mut stacks = SharedStacks::new();
         // Shifted tokens, each linked to the one before it.
         let mut tokens: Vec<(Option<usize>, Lookahead)> = Vec::new();
-        let mut visited: FxHashSet<(usize, usize)> = FxHashSet::from_iter([(0, 0)]);
+        let mut visited: FxHashSet<(usize, usize, (usize, usize))> =
+            FxHashSet::from_iter([(0, 0, (0, 0))]);
         let mut pending = vec![SearchState {
             stack: 0,
             start: 0,
             line: 0,
             empty: 0,
             last_token: None,
+            lines: tokenizer
+                .lines()
+                .map(|lines| Box::new(Lines::new(lines.rules.clone()))),
         }];
         let mut steps = 0;
 
         while let Some(current) = pending.pop() {
             tokenizer.commit_position(current.start, current.line);
             let mut next = Vec::new();
-            for lookahead in self.matching_tokens(tokenizer, stacks.state(current.stack)) {
+            tokenizer.set_lines(current.lines);
+            for (lookahead, lines) in self.choices(tokenizer, stacks.state(current.stack)) {
                 if steps > max_steps {
                     return None;
                 }
@@ -1569,18 +1745,26 @@ impl LrParser {
                         return Some(found);
                     }
                     Advance::Shifted(stack) => {
-                        let empty = if probe.is_empty() {
-                            current.empty + 1
-                        } else {
+                        let is_added = self.indent.as_ref().is_some_and(|terminals| {
+                            [terminals.newline, terminals.indent, terminals.dedent]
+                                .contains(&terminal)
+                        });
+                        let empty = if !probe.is_empty() {
                             0
+                        } else if is_added {
+                            current.empty
+                        } else {
+                            current.empty + 1
                         };
-                        if empty <= max_empty && visited.insert((stack, probe.next_start)) {
+                        let depth = lines.as_ref().map_or((0, 0), |lines| lines.depth());
+                        if empty <= max_empty && visited.insert((stack, probe.next_start, depth)) {
                             next.push(SearchState {
                                 stack,
                                 start: probe.next_start,
                                 line: probe.next_line,
                                 empty,
                                 last_token: Some(tokens.len()),
+                                lines,
                             });
                             tokens.push((current.last_token, lookahead));
                         }
@@ -1736,6 +1920,43 @@ impl LrParser {
             }
         }
         None
+    }
+
+    /// Returns every token that can come next in `state`, in order of preference, each with the
+    /// state of the lines after it.
+    fn choices(
+        &self,
+        tokenizer: &mut Tokenizer,
+        state: usize,
+    ) -> Vec<(Lookahead, Option<Box<Lines>>)> {
+        let Some(terminals) = &self.indent else {
+            let tokens = self.matching_tokens(tokenizer, state);
+            return tokens.into_iter().map(|token| (token, None)).collect();
+        };
+        let current = |tokenizer: &Tokenizer| tokenizer.lines().cloned().map(Box::new);
+        if let Some(lookahead) = self.next_change(terminals, tokenizer) {
+            return vec![(lookahead, current(tokenizer))];
+        }
+        let before = current(tokenizer);
+        let has_brackets = before.as_ref().is_some_and(|lines| lines.brackets > 0);
+        let has_block = before.as_ref().is_some_and(|lines| lines.has_block());
+        let mut at_end = self.tokens_at_end(terminals, tokenizer, state);
+        let mut choices = Vec::new();
+        for token in self.matching_tokens(tokenizer, state) {
+            if token.terminal == END && has_block {
+                continue;
+            }
+            if token.probe.is_empty() {
+                choices.append(&mut at_end);
+            } else if token.terminal == terminals.newline && has_brackets {
+                continue;
+            }
+            Self::follow_line(terminals, tokenizer, &token);
+            choices.push((token, current(tokenizer)));
+            tokenizer.set_lines(before.clone());
+        }
+        choices.append(&mut at_end);
+        choices
     }
 
     /// Returns every token that matches in `state`, in order of preference. The end of the input
@@ -1934,7 +2155,9 @@ impl LrParser {
                 Cell::Error => {
                     B::discard(nodes);
                     let expected = self.table.expected(state).iter();
-                    return Err(Self::rejection(tokenizer, expected.map(|(_, def)| def)).into());
+                    return Err(self
+                        .rejection(tokenizer, expected.map(|(_, def)| def))
+                        .into());
                 }
             }
         }
@@ -1946,16 +2169,38 @@ impl LrParser {
         if let Some(node) = nodes.pop() {
             return Ok(node);
         }
-        Err(Self::rejection(tokenizer, []).into())
+        Err(self.rejection(tokenizer, []).into())
     }
 
     /// Returns the error for text at the cursor that is none of the `expected` terminals.
     fn rejection<'p>(
+        &self,
         tokenizer: &Tokenizer,
         expected: impl IntoIterator<Item = &'p Arc<TerminalDef>>,
     ) -> SwiftletError {
         let (line, column) = tokenizer.get_line_column();
+        let change = tokenizer.lines().and_then(|lines| lines.change);
+        if change == Some(Change::NoSuchLevel) {
+            return ParseError::Unindent {
+                location: tokenizer.get_start(),
+                line,
+                column,
+                text: tokenizer.get_text().to_string(),
+                caret: tokenizer.caret(),
+            }
+            .into();
+        }
         let expected: Vec<_> = expected.into_iter().collect();
+        let indent = self.parser_frontend.get_parser().indent();
+        let indentation = indent.and_then(|indent| match change {
+            Some(Change::Deeper) => Some(Indentation::Deeper(indent.indent.get_value())),
+            Some(_) => Some(Indentation::Back(indent.dedent.get_value())),
+            None => {
+                let needs_block = |def: &&Arc<TerminalDef>| def.name == indent.indent;
+                (!expected.is_empty() && expected.iter().all(needs_block))
+                    .then_some(Indentation::Missing)
+            }
+        });
         let reserved = tokenizer.reserved_word(expected.iter().copied());
         let (expected, expected_names) = expected
             .into_iter()
@@ -1970,6 +2215,7 @@ impl LrParser {
                 expected_names,
                 is_at_end: tokenizer.at_end(),
                 reserved,
+                indentation,
             }),
             text: tokenizer.get_text().to_string(),
             caret: tokenizer.caret(),
@@ -1989,8 +2235,10 @@ impl LrParser {
         let mut above = Vec::new();
         loop {
             let state = stack.last().map_or(0, |entry| entry.state);
+            tokenizer.start_line();
             let cursor = tokenizer.position();
-            let Lookahead { terminal, probe } = self.get_lookahead(&mut tokenizer, state);
+            let lines = tokenizer.lines().cloned();
+            let Lookahead { terminal, probe } = self.any_lookahead(&mut tokenizer, state);
             if let Some((kept, next)) = self.offer(&stack, &mut above, cursor, terminal) {
                 if terminal == END {
                     return None;
@@ -2005,11 +2253,16 @@ impl LrParser {
                 });
                 continue;
             }
+            let change = tokenizer.lines().and_then(|lines| lines.change);
+            tokenizer.set_lines(lines.map(|mut lines| {
+                lines.change = change;
+                Box::new(lines)
+            }));
             tokenizer.commit_position(cursor.0, cursor.1);
             let expected = self.table.expected(state).iter();
             let fitting =
                 expected.filter(|(id, _)| self.offer(&stack, &mut above, cursor, *id).is_some());
-            return Some(Self::rejection(&tokenizer, fitting.map(|(_, def)| def)));
+            return Some(self.rejection(&tokenizer, fitting.map(|(_, def)| def)));
         }
     }
 }

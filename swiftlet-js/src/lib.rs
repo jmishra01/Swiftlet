@@ -165,11 +165,12 @@ impl Parser {
             .map_err(|error| in_grammar(error.to_string()))?
             .parser(config);
         // A parser with a conflict still parses the texts that avoid it, so only a missing start
-        // rule is an error here.
+        // rule and a grammar that needs another algorithm are errors here.
         match inner.check() {
             Err(SwiftletError::Parse(ParseError::RuleNotFound(rule))) => Err(in_grammar(format!(
                 "The grammar has no rule named \"{rule}\""
             ))),
+            Err(error @ SwiftletError::Grammar(_)) => Err(in_grammar(error.to_string())),
             _ => Ok(Self { inner }),
         }
     }
@@ -269,7 +270,14 @@ fn failure(error: SwiftletError, text: &str) -> Failure {
         })
         | SwiftletError::Parse(ParseError::FailedToParse {
             location, expected, ..
-        }) => in_text(text, location, expected, &found, &wanted, hint),
+        }) => {
+            let expected_text = format!(". Expected {wanted}");
+            in_text(text, location, expected, &found, &expected_text, hint)
+        }
+        SwiftletError::Parse(ParseError::Unindent { location, .. }) => {
+            let problem = "Unindent does not match any outer level";
+            in_text(text, location, Vec::new(), problem, "", hint)
+        }
         SwiftletError::Parse(ParseError::Conflict {
             description, hint, ..
         }) => in_grammar(format!(
@@ -300,7 +308,7 @@ fn in_text(
     let hint = hint.map_or_else(String::new, |hint| format!("\nHint: {hint}"));
     Failure {
         kind: Kind::Syntax,
-        message: format!("{found} at line {line}, column {column}. Expected {wanted}{hint}"),
+        message: format!("{found} at line {line}, column {column}{wanted}{hint}"),
         place: Some(Place {
             offset,
             line,

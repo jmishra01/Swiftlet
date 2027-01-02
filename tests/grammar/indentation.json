@@ -1,0 +1,1603 @@
+[
+  {
+    "name": "blocks start and end with the indentation",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a = 1\n",
+        "tree": [
+          "start",
+          [
+            "assign",
+            {
+              "NAME": "a"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "1"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  a = 1\n  b = 2\nc = 3\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ]
+          ],
+          [
+            "assign",
+            {
+              "NAME": "c"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "3"
+              }
+            ]
+          ]
+        ],
+        "positions": [
+          [
+            "start",
+            "if x:\n  a = 1\n  b = 2\nc = 3\n",
+            1,
+            1
+          ],
+          [
+            "block",
+            "if x:\n  a = 1\n  b = 2\n",
+            1,
+            1
+          ],
+          [
+            "assign",
+            "a = 1\n  ",
+            2,
+            3
+          ],
+          [
+            "sum",
+            "1",
+            2,
+            7
+          ],
+          [
+            "assign",
+            "b = 2\n",
+            3,
+            3
+          ],
+          [
+            "sum",
+            "2",
+            3,
+            7
+          ],
+          [
+            "assign",
+            "c = 3\n",
+            4,
+            1
+          ],
+          [
+            "sum",
+            "3",
+            4,
+            5
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  if y:\n      a = 1\nb = 2\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "block",
+              {
+                "IF": "if"
+              },
+              {
+                "NAME": "y"
+              },
+              {
+                ":": ":"
+              },
+              [
+                "assign",
+                {
+                  "NAME": "a"
+                },
+                {
+                  "=": "="
+                },
+                [
+                  "sum",
+                  {
+                    "NUMBER": "1"
+                  }
+                ]
+              ]
+            ]
+          ],
+          [
+            "assign",
+            {
+              "NAME": "b"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "2"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  if y:\n      a = 1\n  b = 2\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "block",
+              {
+                "IF": "if"
+              },
+              {
+                "NAME": "y"
+              },
+              {
+                ":": ":"
+              },
+              [
+                "assign",
+                {
+                  "NAME": "a"
+                },
+                {
+                  "=": "="
+                },
+                [
+                  "sum",
+                  {
+                    "NUMBER": "1"
+                  }
+                ]
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the text can end without a line break",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a = 1",
+        "tree": [
+          "start",
+          [
+            "assign",
+            {
+              "NAME": "a"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "1"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  if y:\n    a = 1",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "block",
+              {
+                "IF": "if"
+              },
+              {
+                "NAME": "y"
+              },
+              {
+                ":": ":"
+              },
+              [
+                "assign",
+                {
+                  "NAME": "a"
+                },
+                {
+                  "=": "="
+                },
+                [
+                  "sum",
+                  {
+                    "NUMBER": "1"
+                  }
+                ]
+              ]
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  a = 1  # end",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n  a = 1\n     ",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "lines without tokens do not count",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "\n  \n# first\na = 1\n",
+        "tree": [
+          "start",
+          [
+            "assign",
+            {
+              "NAME": "a"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "1"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x: # why\n\n      # deeper\n  a = 1\n# back\n\n  b = 2\n      # last",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\r\n  a = 1\r\n\r\nb = 2\r\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ]
+          ],
+          [
+            "assign",
+            {
+              "NAME": "b"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "NUMBER": "2"
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "line breaks between brackets do not count",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "if x:\n  a = (1 +\n2\n      )\n  b = 2\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                [
+                  "value",
+                  {
+                    "(": "("
+                  },
+                  [
+                    "sum",
+                    {
+                      "NUMBER": "1"
+                    },
+                    {
+                      "+": "+"
+                    },
+                    {
+                      "NUMBER": "2"
+                    }
+                  ],
+                  {
+                    ")": ")"
+                  }
+                ]
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "a = (1 +\n",
+        "error": {
+          "line": 1,
+          "column": 9,
+          "unexpected": "end of the text",
+          "expected": "\"(\", NAME or NUMBER"
+        }
+      },
+      {
+        "text": "a = (1\n\n 2)\n",
+        "error": {
+          "line": 3,
+          "column": 2,
+          "unexpected": "\"2\"",
+          "expected": "\")\" or \"+\""
+        }
+      },
+      {
+        "text": "a = 1)\n",
+        "error": {
+          "line": 1,
+          "column": 6,
+          "unexpected": "\")\"",
+          "expected": "\"+\" or _NL"
+        }
+      }
+    ]
+  },
+  {
+    "name": "tabs go on to the next multiple of 8 columns",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "if x:\n\ta = 1\n        b = 2\n  \tc = 3\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "assign",
+              {
+                "NAME": "a"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "1"
+                }
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "c"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "3"
+                }
+              ]
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "if x:\n\tif y:\n\t\ta = 1\n\tb = 2\n",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "IF": "if"
+            },
+            {
+              "NAME": "x"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "block",
+              {
+                "IF": "if"
+              },
+              {
+                "NAME": "y"
+              },
+              {
+                ":": ":"
+              },
+              [
+                "assign",
+                {
+                  "NAME": "a"
+                },
+                {
+                  "=": "="
+                },
+                [
+                  "sum",
+                  {
+                    "NUMBER": "1"
+                  }
+                ]
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "NUMBER": "2"
+                }
+              ]
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "wrong indentation",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "if x:\na = 1\n",
+        "error": {
+          "line": 2,
+          "column": 1,
+          "unexpected": "\"a\"",
+          "expected": "_INDENT",
+          "hint": "a block has to start here, with a line that is indented more than the one before."
+        }
+      },
+      {
+        "text": "if x:\n",
+        "error": {
+          "line": 2,
+          "column": 1,
+          "unexpected": "end of the text",
+          "expected": "_INDENT",
+          "hint": "a block has to start here, with a line that is indented more than the one before."
+        }
+      },
+      {
+        "text": "a = 1\n  b = 2\n",
+        "error": {
+          "line": 2,
+          "column": 3,
+          "unexpected": "\"_INDENT\"",
+          "expected": "\"if\" or NAME",
+          "hint": "this line is indented too far, because no block can start here."
+        }
+      },
+      {
+        "text": "  a = 1\n",
+        "error": {
+          "line": 1,
+          "column": 3,
+          "unexpected": "\"_INDENT\"",
+          "expected": "\"if\" or NAME",
+          "hint": "this line is indented too far, because no block can start here."
+        }
+      },
+      {
+        "text": "if x:\n    a = 1\n\n  b = 2\n",
+        "error": {
+          "line": 4,
+          "column": 3,
+          "problem": "unindent does not match any outer level",
+          "hint": "this line has to start in the same column as an earlier line whose block has not ended."
+        }
+      },
+      {
+        "text": "if x:\n  if y:\n    a = 1\n # c\n   b = 2\n",
+        "error": {
+          "line": 5,
+          "column": 4,
+          "problem": "unindent does not match any outer level",
+          "hint": "this line has to start in the same column as an earlier line whose block has not ended."
+        }
+      }
+    ]
+  },
+  {
+    "name": "line breaks that do not include the blanks after them",
+    "grammar": [
+      "start: item+",
+      "item: NAME _NL [_INDENT item+ _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a\n\n b\n   c\n\n\n d\ne",
+        "tree": [
+          "start",
+          [
+            "item",
+            {
+              "NAME": "a"
+            },
+            [
+              "item",
+              {
+                "NAME": "b"
+              },
+              [
+                "item",
+                {
+                  "NAME": "c"
+                }
+              ]
+            ],
+            [
+              "item",
+              {
+                "NAME": "d"
+              }
+            ]
+          ],
+          [
+            "item",
+            {
+              "NAME": "e"
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "line breaks that include comments",
+    "grammar": [
+      "start: item+",
+      "item: NAME _NL [_INDENT item+ _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /(\\r?\\n[\\t ]*|#[^\\n]*)+/",
+      "%indent _NL _INDENT _DEDENT",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "# a\na # b\n  b\n    # c\n  c # d",
+        "tree": [
+          "start",
+          [
+            "item",
+            {
+              "NAME": "a"
+            },
+            [
+              "item",
+              {
+                "NAME": "b"
+              }
+            ],
+            [
+              "item",
+              {
+                "NAME": "c"
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "blocks that need more",
+    "grammar": [
+      "start: item+",
+      "item: NAME _NL [_INDENT item item _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a\n  b\n  c\nd",
+        "tree": [
+          "start",
+          [
+            "item",
+            {
+              "NAME": "a"
+            },
+            [
+              "item",
+              {
+                "NAME": "b"
+              }
+            ],
+            [
+              "item",
+              {
+                "NAME": "c"
+              }
+            ]
+          ],
+          [
+            "item",
+            {
+              "NAME": "d"
+            }
+          ]
+        ]
+      },
+      {
+        "text": "a\n  b\nc\n",
+        "error": {
+          "line": 3,
+          "column": 1,
+          "unexpected": "\"_DEDENT\"",
+          "expected": "NAME or _INDENT",
+          "hint": "this line is indented less than the one before, but the block is not complete."
+        }
+      }
+    ]
+  },
+  {
+    "name": "tokens of blocks can stay in the tree",
+    "grammar": [
+      "start: item+",
+      "item: NAME NL [INDENT item+ DEDENT]",
+      "NAME: /[a-z]+/",
+      "NL: /\\n/",
+      "%indent NL INDENT DEDENT",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a\n b",
+        "tree": [
+          "start",
+          [
+            "item",
+            {
+              "NAME": "a"
+            },
+            {
+              "NL": "\n"
+            },
+            {
+              "INDENT": ""
+            },
+            [
+              "item",
+              {
+                "NAME": "b"
+              },
+              {
+                "NL": ""
+              }
+            ],
+            {
+              "DEDENT": ""
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "the brackets of %indent can be terminals",
+    "grammar": [
+      "start: (list _NL)+",
+      "list: OPEN (NAME | list)* CLOSE",
+      "OPEN: \"{\"",
+      "CLOSE: \"}\"",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "_block: _INDENT list _DEDENT",
+      "%indent _NL _INDENT _DEDENT inside (OPEN, CLOSE)",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "{a\n{\n  b}\nc}\n{}",
+        "tree": [
+          "start",
+          [
+            "list",
+            {
+              "OPEN": "{"
+            },
+            {
+              "NAME": "a"
+            },
+            [
+              "list",
+              {
+                "OPEN": "{"
+              },
+              {
+                "NAME": "b"
+              },
+              {
+                "CLOSE": "}"
+              }
+            ],
+            {
+              "NAME": "c"
+            },
+            {
+              "CLOSE": "}"
+            }
+          ],
+          [
+            "list",
+            {
+              "OPEN": "{"
+            },
+            {
+              "CLOSE": "}"
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "other tokens are tried in blocks too",
+    "grammar": [
+      "start: _stmt+",
+      "_stmt: print | assign | block",
+      "print: \"print\" args _NL",
+      "args: \"(\" [NAME (\",\" NAME)*] \")\"",
+      "assign: NAME \"=\" (NAME | args) _NL",
+      "block: NAME \":\" _NL _INDENT _stmt+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%ignore / /"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "print:\n  a:\n    print(b,\nc)\n    print = a\n  print = (\n  print\n)\nprint(a)",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "NAME": "print"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "block",
+              {
+                "NAME": "a"
+              },
+              {
+                ":": ":"
+              },
+              [
+                "print",
+                {
+                  "PRINT": "print"
+                },
+                [
+                  "args",
+                  {
+                    "(": "("
+                  },
+                  {
+                    "NAME": "b"
+                  },
+                  {
+                    ",": ","
+                  },
+                  {
+                    "NAME": "c"
+                  },
+                  {
+                    ")": ")"
+                  }
+                ]
+              ],
+              [
+                "assign",
+                {
+                  "NAME": "print"
+                },
+                {
+                  "=": "="
+                },
+                {
+                  "NAME": "a"
+                }
+              ]
+            ],
+            [
+              "assign",
+              {
+                "NAME": "print"
+              },
+              {
+                "=": "="
+              },
+              [
+                "args",
+                {
+                  "(": "("
+                },
+                {
+                  "NAME": "print"
+                },
+                {
+                  ")": ")"
+                }
+              ]
+            ]
+          ],
+          [
+            "print",
+            {
+              "PRINT": "print"
+            },
+            [
+              "args",
+              {
+                "(": "("
+              },
+              {
+                "NAME": "a"
+              },
+              {
+                ")": ")"
+              }
+            ]
+          ]
+        ]
+      },
+      {
+        "text": "a:\n    b = a\n  c = a\n",
+        "error": {
+          "line": 3,
+          "column": 3,
+          "problem": "unindent does not match any outer level",
+          "hint": "this line has to start in the same column as an earlier line whose block has not ended."
+        }
+      }
+    ]
+  },
+  {
+    "name": "Earley cannot follow the indentation",
+    "grammar": [
+      "start: statement+",
+      "?statement: assign | block",
+      "assign: NAME \"=\" sum _NL",
+      "sum: value (\"+\" value)*",
+      "?value: NUMBER | NAME | \"(\" sum \")\"",
+      "block: \"if\" NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "NAME: /[a-z]+/",
+      "NUMBER: /[0-9]+/",
+      "COMMENT: /#[^\\n]*/",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "%reserve NAME",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%import WS_INLINE",
+      "%ignore (WS_INLINE, COMMENT)"
+    ],
+    "algorithms": [
+      "earley"
+    ],
+    "grammar_error": "`%indent` needs the algorithm CLR or LALR, but this parser uses Earley."
+  },
+  {
+    "name": "two %indent lines",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT",
+      "%indent _NL _INDENT _DEDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "A grammar can have only one `%indent` line."
+  },
+  {
+    "name": "%indent with the same terminal twice",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _INDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` needs three different terminals"
+  },
+  {
+    "name": "%indent with an unknown line break",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _LINE _INDENT _DEDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "Terminal '_LINE' is used, but it is not defined."
+  },
+  {
+    "name": "%indent without line breaks",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent NAME _INDENT _DEDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "'NAME' comes first in `%indent`, so it has to match line breaks."
+  },
+  {
+    "name": "a definition for a terminal of %indent",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT",
+      "_INDENT: \"x\""
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` already defines '_INDENT', so it cannot have another definition."
+  },
+  {
+    "name": "%indent with a terminal that no rule uses",
+    "grammar": [
+      "start: NAME _NL",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` has '_INDENT', but no rule uses it."
+  },
+  {
+    "name": "%indent with one bracket",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT inside \"(\""
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` needs brackets in pairs"
+  },
+  {
+    "name": "%indent with equal brackets",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT inside \"|\" \"|\""
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` has a pair of brackets that are both \"|\"."
+  },
+  {
+    "name": "%indent with a bracket that no rule uses",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\""
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%indent` has \"(\", but no rule uses it."
+  },
+  {
+    "name": "ignored line breaks",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT _DEDENT",
+      "%import WS",
+      "%ignore WS"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "`%ignore WS` also skips the line breaks that `%indent` needs. Use WS_INLINE instead"
+  },
+  {
+    "name": "%indent with too few names",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/",
+      "%indent _NL _INDENT"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "Syntax error at line 4, column 20. Expected a terminal name."
+  },
+  {
+    "name": "terminals of %indent without the directive",
+    "grammar": [
+      "start: NAME _NL [_INDENT NAME _NL _DEDENT]",
+      "NAME: /[a-z]+/",
+      "_NL: /\\n/"
+    ],
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "Terminal '_INDENT' is used, but it is not defined."
+  },
+  {
+    "name": "brackets of imported rules",
+    "grammar": [
+      "start: (statement | block)+",
+      "statement: NAME \"=\" sum _NL",
+      "block: NAME \":\" _NL _INDENT statement+ _DEDENT",
+      "_NL: /(\\r?\\n[\\t ]*)+/",
+      "NAME: /[a-z]+/",
+      "%import numbers (sum)",
+      "%indent _NL _INDENT _DEDENT inside \"(\" \")\"",
+      "%ignore \" \""
+    ],
+    "imports": {
+      "numbers": "sum: INT | \"(\" sum \")\"\n%import INT\n"
+    },
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "texts": [
+      {
+        "text": "a:\n  b = (\n1)\nc = 2",
+        "tree": [
+          "start",
+          [
+            "block",
+            {
+              "NAME": "a"
+            },
+            {
+              ":": ":"
+            },
+            [
+              "statement",
+              {
+                "NAME": "b"
+              },
+              {
+                "=": "="
+              },
+              [
+                "sum",
+                {
+                  "(": "("
+                },
+                [
+                  "sum",
+                  {
+                    "INT": "1"
+                  }
+                ],
+                {
+                  ")": ")"
+                }
+              ]
+            ]
+          ],
+          [
+            "statement",
+            {
+              "NAME": "c"
+            },
+            {
+              "=": "="
+            },
+            [
+              "sum",
+              {
+                "INT": "2"
+              }
+            ]
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "%indent in an imported grammar",
+    "grammar": [
+      "start: item",
+      "%import blocks (item)"
+    ],
+    "imports": {
+      "blocks": "item: NAME _NL _INDENT NAME _NL _DEDENT\nNAME: /a/\n_NL: /\\n/\n%indent _NL _INDENT _DEDENT\n"
+    },
+    "algorithms": [
+      "clr",
+      "lalr"
+    ],
+    "grammar_error": "%indent only counts for the grammar that it is in."
+  }
+]
