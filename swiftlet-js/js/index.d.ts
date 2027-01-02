@@ -95,6 +95,13 @@ export class SwiftletError extends Error {
 	expected?: string[];
 }
 
+/** What `parseAllErrors` finds. */
+export interface AllErrors<Missing = never> {
+	tree: Node<Missing>;
+	/** In the order of the text, at most `maxErrors`, which is 100 by default. */
+	errors: SwiftletError[];
+}
+
 /** A parser for one grammar. */
 export class Swiftlet<Missing = never> {
 	private constructor();
@@ -112,6 +119,17 @@ export class Swiftlet<Missing = never> {
 	 * @throws {SwiftletError} If the text does not match the grammar, or runs into a conflict.
 	 */
 	parse(text: string): Node<Missing>;
+
+	/**
+	 * Parses a text and goes on after an error, to find all of them.
+	 *
+	 * The grammar lists the tokens that end a part, such as `%recover ";"`. After an error, the parser
+	 * skips to the next one. The tree has a node `_error` with the tokens of each part that is wrong.
+	 * Without `%recover`, there is at most one error.
+	 * @throws {SwiftletError} For anything that is not an error in the text, such as a parser that uses
+	 * Earley. Only `"clr"` and `"lalr"` can do this.
+	 */
+	parseAllErrors(text: string, options?: { maxErrors?: number }): AllErrors<Missing>;
 
 	/**
 	 * Reports conflicts that `parse` only shows for texts that run into them.

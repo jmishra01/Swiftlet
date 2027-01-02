@@ -144,6 +144,17 @@ export function createApi(loadDefault) {
 			return build(JSON.parse(guard(() => this.#open().parse(text))), text);
 		}
 
+		parseAllErrors(text, { maxErrors = 100 } = {}) {
+			requireString('text', text);
+			if (!(Number.isSafeInteger(maxErrors) && maxErrors > 0)) {
+				throw new TypeError('maxErrors must be a whole number that is at least 1');
+			}
+			// WebAssembly has 32 bits for it, and no text has more errors than that.
+			const limit = Math.min(maxErrors, 0xffffffff);
+			const { nodes, errors } = JSON.parse(guard(() => this.#open().parse_all_errors(text, limit)));
+			return { tree: build(nodes, text), errors: errors.map((error) => new SwiftletError(error)) };
+		}
+
 		check() {
 			guard(() => this.#open().check());
 		}

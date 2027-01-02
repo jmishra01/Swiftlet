@@ -196,7 +196,7 @@ start of a block and one for its end."
 }
 
 /// Returns a terminal as the grammar writes it.
-fn written(symbol: &Arc<Symbol>, compiler: &RuleCompiler) -> String {
+pub(crate) fn written(symbol: &Arc<Symbol>, compiler: &RuleCompiler) -> String {
     let mut strings = compiler.strings();
     let text = strings.find(|(name, ..)| *name == symbol);
     text.map_or_else(
@@ -330,6 +330,22 @@ impl Lines {
             self.place = Place::Inside;
         }
         self.change
+    }
+
+    /// Returns whether the line that has just started is indented more than the one before.
+    pub(crate) fn is_deeper(&self) -> bool {
+        let level = self.levels.last().copied().unwrap_or(0);
+        matches!(self.place, Place::Indented(column) if column > level)
+    }
+
+    /// Gives the closest block that the line can belong to its indentation, after
+    /// `Change::NoSuchLevel`.
+    pub(crate) fn accept_level(&mut self) {
+        if let Place::Indented(column) = self.place
+            && let Some(level) = self.levels.iter_mut().find(|level| **level > column)
+        {
+            *level = column;
+        }
     }
 
     /// Ends the last block at the end of the text.

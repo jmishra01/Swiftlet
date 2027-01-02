@@ -11,7 +11,7 @@ Stay with Lark if you depend on one of these, because Swiftlet has no equivalent
 
 - Custom lexers, `postlex` for anything other than indentation, `lexer_callbacks` or parsing something other than text
 - `%extend`, `%override` or `%declare`
-- The interactive parser, or carrying on after a syntax error with `on_error`
+- The interactive parser, or a function for `on_error`. To find all syntax errors, there is [`%recover`](#all-errors-of-a-text)
 - Stand-alone generated parsers, or the CYK algorithm
 - More than one start rule in the same parser
 
@@ -252,6 +252,28 @@ It works with `lalr` and `clr`. These things differ from Lark:
 | A line that goes back to a level that does not exist | `DedentError` | `ParseError` |
 
 The [grammar reference](grammar_reference.md#indentation) has the details.
+
+### All errors of a text
+
+In Lark, a function decides what to do after an error, and it has to change the parser or its input:
+
+```python
+def skip(error):
+    errors.append(error)
+    return True  # leave out this token and go on
+
+tree = parser.parse(text, on_error=skip)
+```
+
+Since 0.14.0, the grammar can name the tokens that end a part, and Swiftlet goes on behind the next one. With
+`%recover ";"` in the grammar:
+
+```python
+tree, errors = Swiftlet(grammar, algorithm="lalr").parse_all_errors(text)
+```
+
+The tree has a node `_error` for each part that is wrong. It works with `lalr` and `clr`, see the
+[grammar reference](grammar_reference.md#finding-all-errors).
 
 ## Creating a parser
 

@@ -100,34 +100,52 @@ fn create(grammar: &str, algorithm: &str, case: &Value) -> Result<Parser, Swiftl
 fn check_text(parser: &Parser, algorithm: &str, case: &Value) {
     let text = case["text"].as_str().unwrap();
     let place = format!("{algorithm}, {text:?}");
+    if let Some(expected) = case["errors"].as_array() {
+        let (tree, errors) = parser.parse_all_errors(text, 100).unwrap();
+        assert_eq!(to_json(&tree, text), case["tree"], "{place}");
+        if let Some(expected) = case.get("positions") {
+            assert_eq!(&positions(&tree, text), expected, "{place}");
+        }
+        assert_eq!(errors.len(), expected.len(), "{place}: {errors:#?}");
+        for (error, expected) in errors.iter().zip(expected) {
+            check_error(error, expected, &place);
+        }
+        return;
+    }
     match (parser.parse(text), &case["error"]) {
         (Ok(ast), Value::Null) => {
             assert_eq!(to_json(&ast, text), case["tree"], "{place}");
             if let Some(expected) = case.get("positions") {
                 assert_eq!(&positions(&ast, text), expected, "{place}");
             }
+            if algorithm != "earley" {
+                let (tree, errors) = parser.parse_all_errors(text, 100).unwrap();
+                assert_eq!((tree, errors.len()), (ast, 0), "{place}");
+            }
         }
-        (Err(error), Value::Object(expected)) => {
-            let message = error.to_string();
-            let problem = match expected.get("problem") {
-                Some(problem) => problem.as_str().unwrap().to_string(),
-                None => format!(
-                    "unexpected {}. Expected {}",
-                    expected["unexpected"].as_str().unwrap(),
-                    expected["expected"].as_str().unwrap()
-                ),
-            };
-            let wanted = format!(
-                "(line {}, column {}): {problem}.\n",
-                expected["line"], expected["column"],
-            );
-            assert!(message.contains(&wanted), "{place}: {message}");
-            let hint = expected.get("hint").and_then(Value::as_str);
-            assert_eq!(error.hint().as_deref(), hint, "{place}");
-        }
+        (Err(error), expected @ Value::Object(_)) => check_error(&error, expected, &place),
         (Ok(ast), _) => panic!("{place} should not parse: {ast:?}"),
         (Err(error), _) => panic!("{place}: {error}"),
     }
+}
+
+fn check_error(error: &SwiftletError, expected: &Value, place: &str) {
+    let message = error.to_string();
+    let problem = match expected.get("problem") {
+        Some(problem) => problem.as_str().unwrap().to_string(),
+        None => format!(
+            "unexpected {}. Expected {}",
+            expected["unexpected"].as_str().unwrap(),
+            expected["expected"].as_str().unwrap()
+        ),
+    };
+    let wanted = format!(
+        "(line {}, column {}): {problem}.\n",
+        expected["line"], expected["column"],
+    );
+    assert!(message.contains(&wanted), "{place}: {message}");
+    let hint = expected.get("hint").and_then(Value::as_str);
+    assert_eq!(error.hint().as_deref(), hint, "{place}");
 }
 
 fn positions(ast: &Ast, text: &str) -> Value {

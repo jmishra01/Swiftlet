@@ -124,6 +124,29 @@ try {
 `error.kind` is `'syntax'` for a text that does not match, and `'grammar'` for a problem in the
 grammar. It is `'memory'` for a parse that needs more than `maxMemory`. After the rare `'crash'`, reload the page or worker before parsing again.
 
+To get all errors of a text and not only the first, list the tokens that end a part in the grammar, and use `parseAllErrors` with
+`'clr'` or `'lalr'`:
+
+```js
+const parser = await Swiftlet.create(
+  String.raw`
+   start: set+
+   set: NAME "=" NUMBER ";"
+   NAME: /[a-z]+/
+   NUMBER: /[0-9]+/
+   %recover ";"
+   %import WS
+   %ignore WS`,
+  { algorithm: 'lalr' }
+);
+const { tree, errors } = parser.parseAllErrors('a = 1; b = ; c = 3; d 4;');
+errors.map((error) => error.column); // [12, 23]
+tree.children.map((node) => node.name); // ['set', '_error', 'set', '_error']
+```
+
+There are at most 100 errors, or `{ maxErrors }` as the second argument. What is wrong is in the nodes `_error`. The
+[grammar reference](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md#finding-all-errors) explains both.
+
 ## Bundlers
 
 The WebAssembly file (about 1.6 MB, or 0.6 MB compressed) loads on the first `Swiftlet.create`.

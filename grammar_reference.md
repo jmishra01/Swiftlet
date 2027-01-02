@@ -628,6 +628,84 @@ Example: [indented_language.rs](crates/swiftlet/examples/indented_language.rs)
 
 ------------------------------------------------------------------------
 
+## Finding all errors
+
+Usually, parsing stops at the first syntax error. A compiler or an editor wants to show all of them. `%recover`
+lists the tokens that end a part of the text, so the parser knows where it can go on. It needs 0.14.0 and the
+algorithm CLR or LALR.
+
+    start: statement*
+    ?statement: set | block
+    set: NAME "=" sum ";"
+    block: "{" statement* "}"
+    sum: value ("+" value)*
+    ?value: NUMBER | NAME | "(" sum ")"
+
+    NAME: /[a-z]+/
+    NUMBER: /[0-9]+/
+    %recover ";" "}"
+    %import WS
+    %ignore WS
+
+Each language has a method that returns the tree and a list of errors:
+
+| Language | Call |
+|---|---|
+| Rust | `let (tree, errors) = parser.parse_all_errors(text, 100)?;` |
+| Python | `tree, errors = parser.parse_all_errors(text)` |
+| JavaScript | `const { tree, errors } = parser.parseAllErrors(text);` |
+
+This text has two mistakes:
+
+    a = 1;
+    b = ;
+    { c = 3; d 4; }
+
+    Failed to parse at position 11 (line 2, column 5): unexpected ";". Expected "(", NAME or NUMBER.
+    Failed to parse at position 24 (line 3, column 12): unexpected "4". Expected "=".
+
+For a text without errors, the list is empty and the tree is the same as from `parse`. `parse` itself does not
+change: it still stops at the first error.
+
+### The tree of a text with errors
+
+What is wrong becomes a node `_error`, with the tokens that were read or skipped. Everything else is in the tree
+as usual. For the text above, the tree is:
+
+    start
+      set       a = 1 ;
+      set       b = _error ;
+      block
+        {
+        set     c = 3 ;
+        _error  d 4 ;
+        }
+
+-   The wrong part is as small as possible. In `b = ;` only the sum is missing, so the `_error` is inside of `set`
+    and has no children. In `d 4;` it takes the place of the whole statement.
+-   So a node such as `set` can have an `_error` in place of a child. Look for `_error` in the tree before you
+    work with it, or work with it only if there are no errors.
+-   `_error` has a position like other nodes, unless it has nothing in it. Characters that belong to no
+    token, such as `?` here, are not among its children, but its position covers them.
+-   With `keep_all_tokens` off, `_error` leaves out strings such as `"="` as well.
+
+### Which tokens to list
+
+List what ends a part: `";"` and `"}"` for statements, `","` and `"]"` for lists, or `_NL` for lines. Strings and
+terminals both work, each has to be used in a rule, and there can be more than one `%recover` line.
+
+-   The parser skips to the next of these tokens after which the text can go on. Pairs of `()`, `[]` and `{}` are skipped
+    as a whole, so a `;` inside of them does not end the part around them.
+-   Without `%recover`, there is at most one error, and the `_error` has the rest of the text.
+-   With [`%indent`](#indentation), list the end of a line: `%recover _NL`. The end of a block then counts as well.
+-   One mistake can still lead to a second error, for example if a `{` is missing and its `}` is left over.
+-   There are at most 100 errors. To change that, use the second argument in Rust, `max_errors` in Python and
+    `maxErrors` in JavaScript.
+
+Examples: [Rust](crates/swiftlet/examples/all_errors.rs) and [Python](pyswiftlet/examples/all_errors.py)
+
+------------------------------------------------------------------------
+
 ## Precedence
 
 `%left` and `%right` say how operators group, so that one rule can hold all of them:
@@ -795,7 +873,7 @@ Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
   terminals keep their names.
 - To use a name in your own rules, put it in the list. `numbers__value` cannot be written in a grammar.
 - Strings in rules are shared. `%left`, `%right` and `%reserve` in your grammar also count for imported rules.
-- `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
+- `%ignore`, `%reserve` and `%recover` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
   could be different without them.
 - `%indent` in the other grammar is an error too, so the rules for blocks belong in your grammar. Brackets in imported rules
   count for its `inside`.

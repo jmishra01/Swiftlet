@@ -56,6 +56,15 @@ class SharedTests(unittest.TestCase):
 
     def check_text(self, parser: Swiftlet, case: dict[str, Any]) -> None:
         text = case["text"]
+        if "errors" in case:
+            tree, errors = parser.parse_all_errors(text)
+            self.assertEqual(self.to_json(tree, text), case["tree"])
+            if "positions" in case:
+                self.assertEqual(self.positions(tree, text), case["positions"])
+            self.assertEqual(len(errors), len(case["errors"]), errors)
+            for found, expected in zip(errors, case["errors"]):
+                self.check_error(found, expected)
+            return
         if "tree" in case:
             tree = parser.parse(text)
             self.assertEqual(self.to_json(tree, text), case["tree"])
@@ -64,15 +73,16 @@ class SharedTests(unittest.TestCase):
             return
         with self.assertRaises(ParseError) as caught:
             parser.parse(text)
-        message, _, hint = str(caught.exception).partition("\nHint: ")
-        error = case["error"]
+        self.check_error(caught.exception, case["error"])
+
+    def check_error(self, raised: ParseError, error: dict[str, Any]) -> None:
+        message, _, hint = str(raised).partition("\nHint: ")
         problem = error.get("problem")
         if problem is None:
             problem = f"unexpected {error['unexpected']}. Expected {error['expected']}"
         place = f"(line {error['line']}, column {error['column']})"
         self.assertIn(f"{place}: {problem}.\n", message)
         self.assertEqual(hint, error.get("hint", ""))
-        raised = caught.exception
         self.assertEqual((raised.line, raised.column), (error["line"], error["column"]))
         self.assertEqual(raised.hint, error.get("hint"))
 

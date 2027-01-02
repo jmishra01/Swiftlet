@@ -19,7 +19,7 @@ Each file is a list of cases:
 | `start`, `ambiguity`, `keep_all_tokens`, `maybe_placeholders` | Options of the parser. Without them, the defaults are used |
 | `algorithms` | The algorithms to test. Default: all three |
 | `conflicts` | The algorithms that report a conflict. They do not parse the texts |
-| `texts` | Texts, each with its `tree` or `error`. A tree can come with `positions` |
+| `texts` | Texts, each with its `tree` or `error`. A tree can come with `positions`. With a list of `errors` next to the `tree`, the text is parsed with `parse_all_errors` |
 | `grammar_error` | A part of the message, for a grammar that cannot be used. Such a case has no texts |
 
 - A tree is a list with its name and then its children. A token is an object with the name of the terminal and the text:

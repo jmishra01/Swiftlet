@@ -198,3 +198,31 @@ fn indentation_works() {
         5,
     );
 }
+
+grammar! { Settings, algorithm = LALR, r#"
+    start: setting*
+    setting: NAME "=" value ";"
+    ?value: NUMBER | "(" value ")"
+    NAME: /[a-z]+/
+    NUMBER: /[0-9]+/
+    %recover ";"
+    %ignore " "
+"# }
+
+#[test]
+fn all_errors_are_found() {
+    let expected = Swiftlet::from_str(Settings::GRAMMAR)
+        .unwrap()
+        .parser(ParserConfig::default().algorithm(Algorithm::LALR));
+    let mut most = 0;
+    for text in texts(&["a", "=", "1", ";", "(", ")", " ?"], 6) {
+        let (tree, errors) = Settings::parser().parse_all_errors(&text, 9).unwrap();
+        let (other_tree, other_errors) = expected.parse_all_errors(&text, 9).unwrap();
+        assert_eq!(describe(&tree), describe(&other_tree), "{text:?}");
+        let messages = |errors: &[_]| errors.iter().map(ToString::to_string).collect::<Vec<_>>();
+        let (errors, other_errors): (Vec<String>, _) = (messages(&errors), messages(&other_errors));
+        assert_eq!(errors, other_errors, "{text:?}");
+        most = most.max(errors.len());
+    }
+    assert_eq!(most, 6);
+}

@@ -17,6 +17,7 @@ It accepts an EBNF-style grammar and parses input text into a tree of `Tree` and
 - Choose the parsing algorithm with `earley`, `clr` or `lalr`.
 - Control ambiguity handling with `resolve` or `explicit`.
 - Parse languages with indented blocks with [`%indent`](https://jmishra01.github.io/Swiftlet/grammar/#indentation) (`clr` and `lalr`).
+- Find all syntax errors of a text, not only the first, with [`%recover`](https://jmishra01.github.io/Swiftlet/grammar/#finding-all-errors) (`clr` and `lalr`).
 - Inspect the parse result as `Tree` and `Token` objects from Python.
 - Context-aware tokenization support, including parser-guided terminal selection for ambiguous token sets.
 
@@ -245,6 +246,27 @@ except ParseError as error:
 | `unexpected` | The word or character that does not fit, or `None` at the end of the text and for a wrong indentation |
 | `expected` | A list of what could have come next, such as `"+"` or `NUMBER`. Empty if the text should have ended |
 | `hint` | A suggestion for a fix, or `None` |
+
+To get all errors of a text and not only the first, list the tokens that end a part in the grammar, and use
+`parse_all_errors` with `clr` or `lalr`:
+
+```python
+parser = Swiftlet(r"""
+start: set+
+set: NAME "=" NUMBER ";"
+NAME: /[a-z]+/
+NUMBER: /[0-9]+/
+%recover ";"
+%import WS
+%ignore WS
+""", algorithm="lalr")
+tree, errors = parser.parse_all_errors("a = 1; b = ; c = 3; d 4;")
+print([error.column for error in errors])  # [12, 23]
+print([node.get_name() for node in tree])  # ['set', '_error', 'set', '_error']
+```
+
+The errors are `ParseError` objects, at most `max_errors`, which is 100 by default. What is wrong is in the nodes `_error`. The
+[grammar reference](https://github.com/jmishra01/Swiftlet/blob/main/grammar_reference.md#finding-all-errors) explains both.
 
 ## Notes
 

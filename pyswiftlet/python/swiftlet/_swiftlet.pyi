@@ -188,4 +188,20 @@ class Swiftlet:
         Raise ``ParseError``, a ``ValueError``, if the text does not match the grammar.
         """
 
+    def parse_all_errors(
+        self, text: str, max_errors: int = 100
+    ) -> tuple[Tree | Any, list[ParseError]]:
+        """Parse ``text`` and go on after an error, to find all of them.
+
+        Return the tree and the errors in the order of the text, at most ``max_errors``.
+        The grammar lists the tokens that end a part, such as ``%recover ";"``. After an
+        error, the parser skips to the next one. The tree has a node ``_error`` with the
+        tokens of each part that is wrong. Without ``%recover``, there is at most one error.
+
+        Without errors, the tree is the same as from ``parse``.
+
+        Raise ``ValueError`` for anything that is not an error in the text, such as a parser
+        that uses Earley.
+        """
+
 def _transform(tree: Tree, transformer: Transformer) -> Any: ...

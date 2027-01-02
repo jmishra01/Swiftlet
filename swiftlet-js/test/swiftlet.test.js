@@ -115,6 +115,28 @@ test('keepAllTokens: false leaves out strings in rules', async () => {
 	await assert.rejects(Swiftlet.create(grammar, { keepAllTokens: 0 }), TypeError);
 });
 
+test('parseAllErrors goes on after an error', async () => {
+	const grammar = 'start: item+\nitem: NAME "=" NUMBER ";"\nNAME: /[a-z😀]+/\nNUMBER: /[0-9]+/\n%recover ";"\n%ignore " "';
+	const parser = await Swiftlet.create(grammar, { algorithm: 'lalr' });
+	// Offsets count UTF-16 code units, and an emoji has two of them.
+	const { tree, errors } = parser.parseAllErrors('😀 = 1; b = ; c 3;');
+	assert.deepEqual(
+		tree.children.map(({ name, start, end }) => [name, start, end]),
+		[['item', 0, 7], ['_error', 8, 13], ['_error', 14, 18]]
+	);
+	assert.ok(errors.every((error) => error instanceof SwiftletError && error.kind === 'syntax'));
+	assert.deepEqual(errors.map(({ offset, expected }) => [offset, expected]), [[12, ['[0-9]+']], [16, ['=']]]);
+
+	assert.equal(parser.parseAllErrors('a; '.repeat(200)).errors.length, 100);
+	assert.equal(parser.parseAllErrors('a; '.repeat(200), { maxErrors: 3 }).errors.length, 3);
+	assert.equal(parser.parseAllErrors('a; '.repeat(200), { maxErrors: 2 ** 40 }).errors.length, 200);
+	for (const maxErrors of [0, -1, 0.5, '9', null]) {
+		assert.throws(() => parser.parseAllErrors('a', { maxErrors }), TypeError);
+	}
+	const earley = await Swiftlet.create(grammar);
+	assert.throws(() => earley.parseAllErrors('a'), { kind: 'grammar', message: /CLR or LALR/ });
+});
+
 test('maybePlaceholders: true puts null where a part is missing', async () => {
 	const grammar = 'start: NAME [":" TYPE] "=" VALUE\nTYPE: "int"\nNAME: /[a-z]+/\nVALUE: /[0-9]+/';
 	const words = (parser) => parser.parse('x=5').children.map((node) => node && node.text);

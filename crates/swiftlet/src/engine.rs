@@ -186,6 +186,28 @@ impl ParserEngine {
         Ok(ast)
     }
 
+    /// Parses a text, and goes on after errors. Returns them with the tree.
+    pub(crate) fn parse_all_errors(
+        &self,
+        text: &str,
+        max_errors: usize,
+    ) -> Result<(Ast, Vec<SwiftletError>), SwiftletError> {
+        if self.parser.is_none() {
+            return Err(ParseError::RuleNotFound(self.config.start.clone()).into());
+        }
+        let Some(tables) = self.tables() else {
+            return grammar_error(
+                "Finding all syntax errors needs the algorithm CLR or LALR, but this parser uses \
+Earley.",
+            );
+        };
+        let (mut ast, errors) = tables.parse_all_errors(&mut self.tokenize(text), max_errors)?;
+        if self.has_alias_suffixes {
+            ast.strip_alias_suffixes();
+        }
+        Ok((ast, errors))
+    }
+
     /// Parses input text into the value that `actions` builds.
     pub(crate) fn parse_with<'t, A: Actions<'t>>(
         &self,

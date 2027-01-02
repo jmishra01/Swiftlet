@@ -120,6 +120,33 @@ class ErrorTests(unittest.TestCase):
             Swiftlet('start: e\ne: e "-" e | "1"', ambiguity="explicit", max_memory=2**20).parse("-".join("1" * 20))
         self.assertNotIsInstance(caught.exception, ParseError)
 
+    def test_all_errors_of_a_text(self) -> None:
+        grammar = r"""
+        start: assign+
+        assign: NAME "=" NUMBER ";"
+        NAME: /\w+/
+        NUMBER: /[0-9]+/
+        %recover ";"
+        %import WS
+        %ignore WS
+        """
+        parser = Swiftlet(grammar, algorithm="lalr")
+        # Positions count characters, also behind letters that need more than one byte.
+        tree, errors = parser.parse_all_errors("é = 1;\nü = ;\nc = 3;\nd 4;")
+        self.assertEqual([child.get_name() for child in tree], ["assign", "_error", "assign", "_error"])
+        self.assertEqual([(child.get_start(), child.get_end()) for child in tree], [(0, 6), (7, 12), (13, 19), (20, 24)])
+        self.assertTrue(all(isinstance(error, ParseError) for error in errors))
+        found = [self.details(error) for error in errors]
+        self.assertEqual(found, [(11, 2, 5, ";", ["NUMBER"], None), (22, 4, 3, "4", ['"="'], None)])
+
+        self.assertEqual(len(parser.parse_all_errors("a; " * 200)[1]), 100)
+        self.assertEqual(len(parser.parse_all_errors("a; " * 200, max_errors=3)[1]), 3)
+        with self.assertRaisesRegex(ValueError, "at least 1"):
+            parser.parse_all_errors("a", max_errors=0)
+        with self.assertRaisesRegex(ValueError, "needs the algorithm CLR or LALR") as caught:
+            Swiftlet(grammar).parse_all_errors("a")
+        self.assertNotIsInstance(caught.exception, ParseError)
+
     def details(self, error: ParseError) -> tuple[object, ...]:
         return error.position, error.line, error.column, error.unexpected, error.expected, error.hint
 

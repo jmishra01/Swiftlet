@@ -356,6 +356,9 @@ pub fn encode(parser: &Parser) -> Option<Vec<u8>> {
     body.option(grammar.get_parser().indent(), |body, indent| {
         indent.write(body, &mut symbols);
     });
+    body.list(grammar.get_parser().recover().iter(), |body, symbol| {
+        symbols.write(body, symbol)
+    });
     body.list(rules.iter(), |body, rule| {
         rule.write(body, &mut symbols);
     });
@@ -409,6 +412,7 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
     })?;
     let ignored = reader.list(|reader| Some(read_symbol(reader, &symbols)?.get_value()))?;
     let indent = reader.option(|reader| Indent::read(reader, &symbols))?;
+    let recover = reader.list(|reader| read_symbol(reader, &symbols))?;
     let mut rules = reader.list(|reader| Rule::read(reader, &symbols))?;
     let is_earley = matches!(config.algorithm, Algorithm::Earley);
     let mut precedence = HashMap::new();
@@ -456,7 +460,8 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
     };
     let grammar = GrammarRules::from_list(grammar_rules.to_vec(), ignored)
         .with_precedence(precedence)
-        .with_indent(indent);
+        .with_indent(indent)
+        .with_recover(recover);
     let frontend = Arc::new(GrammarRuntime::new(Arc::new(lexer_conf), Arc::new(grammar)));
     let config = Arc::new(config);
     let tables =

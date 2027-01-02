@@ -14,6 +14,8 @@ pub struct GrammarRules {
     /// Terminals listed by `%left` and `%right`.
     precedence: HashMap<Arc<Symbol>, Precedence>,
     indent: Option<Indent>,
+    /// Terminals behind which parsing can go on after an error.
+    recover: Vec<Arc<Symbol>>,
 }
 
 impl GrammarRules {
@@ -36,6 +38,7 @@ impl GrammarRules {
             all_expansions,
             precedence: HashMap::new(),
             indent: None,
+            recover: Vec::new(),
         }
     }
 
@@ -70,6 +73,17 @@ impl GrammarRules {
     /// Returns what the `%indent` line says, if there is one.
     pub(crate) fn indent(&self) -> Option<&Indent> {
         self.indent.as_ref()
+    }
+
+    /// Sets the terminals of `%recover`.
+    pub(crate) fn with_recover(mut self, recover: Vec<Arc<Symbol>>) -> Self {
+        self.recover = recover;
+        self
+    }
+
+    /// Returns the terminals behind which parsing can go on after an error.
+    pub(crate) fn recover(&self) -> &[Arc<Symbol>] {
+        &self.recover
     }
 
     /// Returns the precedence of every terminal that has one.

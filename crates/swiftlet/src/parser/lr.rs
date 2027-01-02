@@ -31,6 +31,8 @@ use std::iter::Iterator;
 use std::sync::{Arc, OnceLock};
 use thread_local::ThreadLocal;
 
+mod recovery;
+
 pub(crate) type SymbolMap = FxHashMap<Arc<Symbol>, Vec<(usize, Arc<Rule>)>>;
 
 /// Describes a parser table action for an LR automaton (internal use only).
@@ -1676,6 +1678,22 @@ impl SharedStacks {
     }
 }
 
+/// Returns the tokens up to `last`, each of which is linked to the one before it.
+fn linked(tokens: &[(Option<usize>, Lookahead)], last: Option<usize>) -> Vec<Lookahead> {
+    let before = |index: &Option<usize>| index.map(|index| tokens[index].0);
+    let links = std::iter::successors(Some(last), before);
+    let mut found: Vec<Lookahead> = links.flatten().map(|index| tokens[index].1).collect();
+    found.reverse();
+    found
+}
+
+/// Where the token search starts: behind some tokens, which led to these states.
+struct SearchStart {
+    states: Vec<usize>,
+    cursor: (usize, usize),
+    lines: Option<Box<Lines>>,
+}
+
 /// A point the token search can continue from.
 struct SearchState {
     stack: usize,
@@ -1697,29 +1715,44 @@ impl LrParser {
         let (end_start, end_line) = tokenizer.position();
         let end_lines = tokenizer.lines().cloned().map(Box::new);
         tokenizer.commit_position(0, 0);
-        let found = self.search_tokens(tokenizer);
+        let from = SearchStart {
+            states: Vec::new(),
+            cursor: (0, 0),
+            lines: tokenizer
+                .lines()
+                .map(|lines| Box::new(Lines::new(lines.rules.clone()))),
+        };
+        let max_steps = TOKEN_SEARCH_STEPS * (1 + tokenizer.get_text().len() / 100);
+        let found = self.search_tokens(tokenizer, from, max_steps, |_| false);
         tokenizer.commit_position(end_start, end_line);
         tokenizer.set_lines(end_lines);
         found
     }
 
-    fn search_tokens(&self, tokenizer: &mut Tokenizer) -> Option<Vec<Lookahead>> {
+    /// Does the work of `find_tokens`, and also stops behind a token that is a goal.
+    fn search_tokens(
+        &self,
+        tokenizer: &mut Tokenizer,
+        from: SearchStart,
+        max_steps: usize,
+        is_goal: impl Fn(&Lookahead) -> bool,
+    ) -> Option<Vec<Lookahead>> {
         let max_empty = self.parser_frontend.get_parser().max_empty_matches();
-        let max_steps = TOKEN_SEARCH_STEPS * (1 + tokenizer.get_text().len() / 100);
         let mut stacks = SharedStacks::new();
+        let states = from.states.into_iter();
+        let stack = states.fold(0, |stack, state| stacks.push(stack, state));
         // Shifted tokens, each linked to the one before it.
         let mut tokens: Vec<(Option<usize>, Lookahead)> = Vec::new();
+        let depth = from.lines.as_ref().map_or((0, 0), |lines| lines.depth());
         let mut visited: FxHashSet<(usize, usize, (usize, usize))> =
-            FxHashSet::from_iter([(0, 0, (0, 0))]);
+            FxHashSet::from_iter([(stack, from.cursor.0, depth)]);
         let mut pending = vec![SearchState {
-            stack: 0,
-            start: 0,
-            line: 0,
+            stack,
+            start: from.cursor.0,
+            line: from.cursor.1,
             empty: 0,
             last_token: None,
-            lines: tokenizer
-                .lines()
-                .map(|lines| Box::new(Lines::new(lines.rules.clone()))),
+            lines: from.lines,
         }];
         let mut steps = 0;
 
@@ -1733,15 +1766,10 @@ impl LrParser {
                 }
                 let Lookahead { terminal, probe } = lookahead;
                 match self.advance(&mut stacks, current.stack, terminal, max_steps, &mut steps) {
-                    Advance::Accepted => {
-                        let mut found = Vec::new();
-                        let mut link = current.last_token;
-                        while let Some(index) = link {
-                            let (previous, token) = &tokens[index];
-                            found.push(*token);
-                            link = *previous;
-                        }
-                        found.reverse();
+                    Advance::Accepted => return Some(linked(&tokens, current.last_token)),
+                    Advance::Shifted(_) if is_goal(&lookahead) => {
+                        let mut found = linked(&tokens, current.last_token);
+                        found.push(lookahead);
                         return Some(found);
                     }
                     Advance::Shifted(stack) => {
