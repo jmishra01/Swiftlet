@@ -54,8 +54,9 @@ jobs:
     name: Semver compatibility
     runs-on: ubuntu-latest
     # Advisory until 1.0: before 1.0 a minor release may break the API, so this job
-    # only reports breaking changes against the last published version. Remove
-    # `continue-on-error` when 1.0 is released, so breaking changes fail the build.
+    # only reports breaking changes against the last published version, as a warning.
+    # When 1.0 is released, remove both `continue-on-error` and the last step, so
+    # breaking changes fail the build.
     continue-on-error: true
     steps:
       - name: Check out repository
@@ -67,7 +68,13 @@ jobs:
           tool: cargo-semver-checks
 
       - name: Check for breaking changes
+        id: semver
+        continue-on-error: true
         run: cargo semver-checks --package swiftlet --package swiftlet-macros --all-features
+
+      - name: Warn about breaking changes
+        if: steps.semver.outcome == 'failure'
+        run: echo "::warning title=Breaking changes::The Rust API has breaking changes, or they could not be checked. The step before shows them. They need a new minor version and an entry in CHANGELOG.md."
 
   minimum-rust:
     name: Minimum Rust version
