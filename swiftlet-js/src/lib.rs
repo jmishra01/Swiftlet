@@ -22,6 +22,8 @@ enum Node<'a> {
     Tree(usize, &'a str, usize, usize, usize, usize, usize),
     /// A tree that matched no text.
     Empty(usize, &'a str),
+    /// A part that the text left out. Has only a depth.
+    Missing([usize; 1]),
 }
 
 #[derive(Debug, Serialize, PartialEq, Clone, Copy)]
@@ -92,6 +94,7 @@ impl Parser {
         explicit: bool,
         max_memory: Option<f64>,
         keep_all_tokens: bool,
+        maybe_placeholders: bool,
         imports: Vec<String>,
     ) -> Result<Parser, JsValue> {
         // This is a whole number. If it does not fit, the largest one is used instead.
@@ -103,6 +106,7 @@ impl Parser {
             explicit,
             max_memory,
             keep_all_tokens,
+            maybe_placeholders,
             &imports,
         )?)
     }
@@ -123,6 +127,7 @@ impl Parser {
 }
 
 impl Parser {
+    #[allow(clippy::too_many_arguments)]
     fn load(
         grammar: &str,
         start: &str,
@@ -130,6 +135,7 @@ impl Parser {
         explicit: bool,
         max_memory: Option<usize>,
         keep_all_tokens: bool,
+        maybe_placeholders: bool,
         imports: &[String],
     ) -> Result<Self, Failure> {
         let imports = imports
@@ -152,7 +158,8 @@ impl Parser {
             })
             .debug(false)
             .max_memory(max_memory)
-            .keep_all_tokens(keep_all_tokens);
+            .keep_all_tokens(keep_all_tokens)
+            .maybe_placeholders(maybe_placeholders);
         // Whatever fails while loading is about the grammar, even if it has a position.
         let inner = Swiftlet::from_str_with_imports(grammar, imports)
             .map_err(|error| in_grammar(error.to_string()))?
@@ -227,6 +234,7 @@ fn flatten<'a>(ast: &'a Ast, positions: &Positions) -> Vec<Node<'a>> {
                 let name = token.terminal();
                 nodes.push(Node::Token(depth, name, start, end, line, column));
             }
+            Ast::Missing => nodes.push(Node::Missing([depth])),
             Ast::Tree(name, children) => {
                 nodes.push(match place {
                     Some((start, end, line, column)) => {
@@ -317,7 +325,7 @@ mod tests {
     const GRAMMAR: &str = "start: WORD+\nWORD: /[^\\s!]+/\n%import WS\n%ignore WS";
 
     fn load(grammar: &str, algorithm: &str) -> Parser {
-        Parser::load(grammar, "start", algorithm, false, None, true, &[]).unwrap()
+        Parser::load(grammar, "start", algorithm, false, None, true, false, &[]).unwrap()
     }
 
     #[test]
@@ -353,7 +361,7 @@ mod tests {
             ("start: x", "start"),
             (GRAMMAR, "no"),
         ] {
-            let error = Parser::load(grammar, start, "earley", false, None, true, &[])
+            let error = Parser::load(grammar, start, "earley", false, None, true, false, &[])
                 .err()
                 .unwrap();
             assert_eq!(error.kind, Kind::Grammar);

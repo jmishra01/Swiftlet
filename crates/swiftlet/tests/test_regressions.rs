@@ -26,6 +26,7 @@ fn backends(grammar: &str) -> [Parser; 3] {
 fn show(ast: &Ast) -> String {
     match ast {
         Ast::Token(token) => token.word().to_string(),
+        Ast::Missing => "None".to_string(),
         Ast::Tree(name, children) => {
             let children: Vec<_> = children.iter().map(show).collect();
             format!("{name}({})", children.join(" "))

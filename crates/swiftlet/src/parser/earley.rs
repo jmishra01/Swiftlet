@@ -60,6 +60,8 @@ enum BuildTask {
     /// Turn the nodes added since the matching `Open` into what the rule of this completed item
     /// contributes.
     Close(u32),
+    /// Add a node for a symbol of a `[...]` that the text left out.
+    Missing,
 }
 
 /// If `EarleyParser::build_all_sequence` builds items more often than this on average, it starts
@@ -82,6 +84,8 @@ enum BuildAllTask {
     Completer(u32),
     /// Push one empty sequence.
     Empty,
+    /// Append nodes for this many symbols of a `[...]` that the text left out to the top value.
+    Missing(usize),
     /// Append a token to the top value. It is only a part of the text if it is left out of the tree.
     Token(Token),
     /// Take the top two values: the children of an item so far, and those of this completed item
@@ -161,6 +165,9 @@ trait Output {
         span: Span,
     ) -> Result<Self::Node, Self::Error>;
 
+    /// Builds the node for a symbol of a `[...]` that the text left out.
+    fn missing(&mut self) -> Result<Self::Node, Self::Error>;
+
     /// Builds the root for a start rule that did not become a single node.
     fn root(
         &mut self,
@@ -202,6 +209,10 @@ impl Output for TreeOutput {
     ) -> Result<Ast, SwiftletError> {
         let children = nodes.drain(first..).collect();
         Ok(Ast::Tree(chart.name(completer).at(span), children))
+    }
+
+    fn missing(&mut self) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Missing)
     }
 
     fn root(&mut self, name: &str, nodes: Vec<Ast>, span: Span) -> Result<Ast, SwiftletError> {
@@ -253,6 +264,11 @@ impl<'t, A: Actions<'t>> Output for ActionOutput<'t, '_, A> {
             value: self.actions.rule(name, children)?,
             rule: Some(completer),
         })
+    }
+
+    fn missing(&mut self) -> Result<Self::Node, A::Error> {
+        let value = self.actions.missing()?;
+        Ok(Tagged { value, rule: None })
     }
 
     fn root(
@@ -492,6 +508,17 @@ impl EarleyParser {
             // A token or a rule that gets a node, and how much memory that takes.
             let (node, bytes) = match task {
                 BuildTask::Item(item) => {
+                    // What is missing at the end of a rule comes before its `Close`, because the
+                    // items that `leo_chain` returns are not at the end.
+                    let missing = chart.missing(item);
+                    if missing > 0 && !chart.is_complete(item) {
+                        tasks.extend((0..missing).map(|_| BuildTask::Missing));
+                    }
+                    let close = |completer: u32| {
+                        let missing = chart.missing_at_end(completer);
+                        let missing = (0..missing).map(|_| BuildTask::Missing);
+                        missing.chain([BuildTask::Close(completer)])
+                    };
                     match chart.items[item].backpointer {
                         // `prefer_derivations` leaves only one derivation.
                         Backpointer::Init | Backpointer::Several(_) => {}
@@ -500,7 +527,7 @@ impl EarleyParser {
                             tasks.push(BuildTask::Item(parent));
                         }
                         Backpointer::Complete { parent, completer } => {
-                            tasks.push(BuildTask::Close(completer));
+                            tasks.extend(close(completer).rev());
                             tasks.push(BuildTask::Item(completer));
                             tasks.push(BuildTask::Open(completer));
                             tasks.push(BuildTask::Item(parent));
@@ -511,7 +538,7 @@ impl EarleyParser {
                             let start = tasks.len();
                             let mut below = completer;
                             for item in chart.leo_chain(entry) {
-                                tasks.push(BuildTask::Close(below));
+                                tasks.extend(close(below));
                                 below = item;
                             }
                             tasks[start..].reverse();
@@ -526,6 +553,7 @@ impl EarleyParser {
                     }
                     continue;
                 }
+                BuildTask::Missing => (output.missing(), O::TOKEN_BYTES),
                 BuildTask::Token(token) => {
                     let token = &chart.tokens[token];
                     extend(&mut spans, Span::new(token.start(), token.end()));
@@ -813,8 +841,12 @@ impl EarleyParser {
                     visits += 1;
                     tasks.push(BuildAllTask::Leave(key));
                     derivations.extend(chart.derivations(key));
+                    let missing = chart.missing(key);
                     for backpointer in derivations.drain(..).rev() {
                         tasks.push(BuildAllTask::Merge);
+                        if missing > 0 {
+                            tasks.push(BuildAllTask::Missing(missing));
+                        }
                         self.expand(chart, backpointer, &mut tasks);
                     }
                 }
@@ -862,6 +894,13 @@ impl EarleyParser {
                         all = Rc::new(merged);
                     }
                     values.push(all);
+                }
+                BuildAllTask::Missing(count) => {
+                    let mut all = Sequences::owned(values.pop().unwrap_or_else(none))?;
+                    for _ in 0..count {
+                        all.push(&Ast::Missing)?;
+                    }
+                    values.push(Rc::new(all));
                 }
                 BuildAllTask::Token(token) => {
                     let mut all = Sequences::owned(values.pop().unwrap_or_else(none))?;
@@ -943,6 +982,9 @@ impl EarleyParser {
             }
         }
         path.pop();
+        for _ in 0..chart.missing(item) {
+            all.iter_mut().for_each(|seq| seq.nodes.push(Ast::Missing));
+        }
         Some(all)
     }
 

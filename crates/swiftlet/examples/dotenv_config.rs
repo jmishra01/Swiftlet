@@ -48,6 +48,7 @@ struct AppConfig {
 fn token_word(ast: &Ast) -> Option<&str> {
     match ast {
         Ast::Token(token) => Some(token.word()),
+        Ast::Missing => None,
         Ast::Tree(_, children) => children.iter().find_map(token_word),
     }
 }

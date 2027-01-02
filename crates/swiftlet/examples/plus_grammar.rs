@@ -5,6 +5,7 @@ use swiftlet::{ParserConfig, Swiftlet};
 fn transform(ast: &Ast) -> Option<i32> {
     match ast {
         Ast::Token(token) => token.word().parse::<i32>().ok(),
+        Ast::Missing => None,
         Ast::Tree(_, children) => {
             let mut r = 0;
             for i in children.iter() {

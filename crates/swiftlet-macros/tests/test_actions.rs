@@ -210,3 +210,79 @@ fn uses_of_a_template_share_its_method() {
         "start(list(a , b) ; list(1))"
     );
 }
+
+grammar! {
+    Fields, algorithm = LALR, keep_all_tokens = false, maybe_placeholders = true, actions = FieldActions, r#"
+        start: NAME [":" TYPE] "=" VALUE
+        TYPE: "int" | "str"
+        NAME: /[a-z]+/
+        VALUE: /[0-9]+/
+    "#
+}
+
+grammar! {
+    EarleyFields, maybe_placeholders = true, actions = EarleyFieldActions, r#"
+        start: "x" ["y"]
+    "#
+}
+
+struct Fields3;
+
+impl<'t> FieldActions<'t> for Fields3 {
+    type Value = Option<&'t str>;
+    type Error = SwiftletError;
+
+    fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<Option<&'t str>> {
+        Ok(Some(token.text()))
+    }
+
+    fn missing(&mut self) -> Result<Option<&'t str>> {
+        Ok(None)
+    }
+
+    fn start(&mut self, children: Children<Option<&'t str>>) -> Result<Option<&'t str>> {
+        // The type is always the second of three.
+        let [_, kind, _] = children.collect::<Vec<_>>()[..] else {
+            panic!("not three children");
+        };
+        Ok(kind)
+    }
+}
+
+impl<'t> EarleyFieldActions<'t> for Describe {
+    type Value = String;
+    type Error = SwiftletError;
+
+    fn token(&mut self, _: &str, token: Lexeme<'t>) -> Result<String> {
+        Ok(token.text().to_string())
+    }
+
+    fn missing(&mut self) -> Result<String> {
+        Ok("None".to_string())
+    }
+
+    fn start(&mut self, children: Children<String>) -> Result<String> {
+        describe("start", children)
+    }
+}
+
+#[test]
+fn missing_parts_have_a_value() {
+    let kind = |text| Fields::parse_with(text, &mut Fields3).unwrap();
+    assert_eq!(kind("x:int=4"), Some("int"));
+    assert_eq!(kind("x=5"), None);
+    assert_eq!(
+        Fields::parser()
+            .parse("x=5")
+            .unwrap()
+            .children()
+            .unwrap()
+            .len(),
+        3
+    );
+    let parse = |text| EarleyFields::parse_with(text, &mut Describe).unwrap();
+    assert_eq!(
+        (parse("x"), parse("xy")),
+        ("start(x None)".into(), "start(x y)".into())
+    );
+}

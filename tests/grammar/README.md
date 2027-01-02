@@ -16,14 +16,14 @@ Each file is a list of cases:
 | `name` | What the case is about |
 | `grammar` | The grammar, as a string or a list of lines |
 | `imports` | The names and texts of the grammars that this one imports from. A text is a string or a list of lines |
-| `start`, `ambiguity`, `keep_all_tokens` | Options of the parser. Without them, the defaults are used |
+| `start`, `ambiguity`, `keep_all_tokens`, `maybe_placeholders` | Options of the parser. Without them, the defaults are used |
 | `algorithms` | The algorithms to test. Default: all three |
 | `conflicts` | The algorithms that report a conflict. They do not parse the texts |
 | `texts` | Texts, each with its `tree` or `error`. A tree can come with `positions` |
 | `grammar_error` | A part of the message, for a grammar that cannot be used. Such a case has no texts |
 
 - A tree is a list with its name and then its children. A token is an object with the name of the terminal and the text:
-  `["add", {"INT": "1"}, {"+": "+"}, {"INT": "2"}]`.
+  `["add", {"INT": "1"}, {"+": "+"}, {"INT": "2"}]`. A part that is missing in the text, which needs `maybe_placeholders`, is `null`.
 - The positions are a list of all trees, each before its children: the name, the text that the rule matched, and the line and
   column where it starts, both counted from 1. A tree that matched no token has `null` and no line or column:
   `[["add", "1 + 2", 1, 1], ["end", null]]`.

@@ -398,19 +398,25 @@ fn check_precedence(
 
 /// Parses grammar text and transforms it into a runnable parser frontend.
 pub fn load_grammar(grammar: &str) -> Result<Arc<GrammarRuntime>, SwiftletError> {
-    load_grammar_with(grammar, &mut |name| Err(unknown_grammar(name)))
+    let merged = parse_grammar(grammar, &mut |name| Err(unknown_grammar(name)))?;
+    compile_grammar(&merged, None)
 }
 
-/// Like `load_grammar`, for a grammar that imports from others. `source` returns their texts.
-pub(crate) fn load_grammar_with(
-    grammar: &str,
-    source: &mut Source,
-) -> Result<Arc<GrammarRuntime>, SwiftletError> {
+/// Returns the syntax tree of a grammar, with what it imports from others. `source` returns their
+/// texts.
+pub(crate) fn parse_grammar(grammar: &str, source: &mut Source) -> Result<Merged, SwiftletError> {
     let parse = |grammar: &str| GRAMMAR_PARSER.parse(grammar).map_err(syntax_error);
-    let Merged { tree, origins } = merge(parse(grammar)?, source, &|grammar| {
+    merge(parse(grammar)?, source, &|grammar| {
         parse(&normalize_grammar(grammar))
-    })?;
+    })
+}
 
+/// Creates the rules and terminals of a grammar from its syntax tree. `placeholders` is for parsers
+/// with `maybe_placeholders`, and tells whether they keep all tokens.
+pub(crate) fn compile_grammar(
+    Merged { tree, origins }: &Merged,
+    placeholders: Option<bool>,
+) -> Result<Arc<GrammarRuntime>, SwiftletError> {
     let common_terminals = get_common_terminals();
     let mut known_terminals: HashMap<String, Arc<TerminalDef>> = HashMap::new();
     let mut imported = Vec::new();
@@ -458,7 +464,9 @@ pub(crate) fn load_grammar_with(
     }
 
     let declarations: Vec<_> = tree.iter_trees("precedence").collect();
-    let mut compiler = RuleCompiler::new(&terminals).with_origins(origins);
+    let mut compiler = RuleCompiler::new(&terminals)
+        .with_origins(origins.clone())
+        .with_placeholders(placeholders);
     if !declarations.is_empty() {
         compiler.expect_precedence();
     }

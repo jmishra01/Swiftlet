@@ -1,7 +1,9 @@
+import contextlib
+import io
 import unittest
 
 from helpers import ALGORITHMS, make_parse_test
-from swiftlet import Swiftlet
+from swiftlet import Swiftlet, Transformer, Tree, v_args
 
 
 RULE_CASES = {
@@ -193,6 +195,52 @@ class RuleTests(unittest.TestCase):
                     parser = Swiftlet(grammar, algorithm=algorithm, **options)
                     children = parser.parse("1+2").get_children()
                     self.assertEqual([token.get_word() for token in children], expected)
+
+    def test_maybe_placeholders(self) -> None:
+        grammar = 'start: NAME [":" TYPE] "=" VALUE\nTYPE: "int"\nNAME: /[a-z]+/\nVALUE: /[0-9]+/'
+
+        class Fields(Transformer):
+            def start(self, children: list[str | None]) -> tuple[str | None, ...]:
+                name, kind, value = children
+                return name, kind, value
+
+        class Inline(Transformer):
+            @v_args(inline=True)
+            def start(self, name: str, kind: str | None, value: str) -> str | None:
+                return kind
+
+        for algorithm in ALGORITHMS:
+            with self.subTest(algorithm=algorithm):
+                parser = Swiftlet(
+                    grammar, algorithm=algorithm, keep_all_tokens=False, maybe_placeholders=True
+                )
+                tree = parser.parse("x=5")
+                self.assertEqual(len(tree), 3)
+                self.assertIsNone(tree[1])
+                # Called while parsing, and with the finished tree.
+                self.assertEqual(parser.parse("x=5", Fields()), ("x", None, "5"))
+                self.assertEqual(Fields()(tree), ("x", None, "5"))
+                self.assertIsNone(parser.parse("x=5", Inline()))
+                self.assertEqual(parser.parse("x:int=5", Inline()), "int")
+
+    def test_missing_parts_do_not_disturb_searches(self) -> None:
+        parser = Swiftlet("start: [A] x [A]\nx: X [A]\nA: \"a\"\nX: \"x\"", maybe_placeholders=True)
+        tree = parser.parse("x")
+        self.assertEqual(str(tree), "Tree(start, [None, Tree(x, [Token(X, \"x\"), None]), None])")
+        self.assertEqual(len(list(tree.scan_values(lambda value: value is None))), 3)
+        self.assertEqual([token.get_word() for token in tree.find_token("X")], ["x"])
+        self.assertEqual(list(tree.find_token("A")), [])
+        self.assertEqual([node.get_name() for node in tree.iter_subtree()], ["start", "x"])
+        self.assertIsNone(tree.last_child())
+        by_hand = Tree("y", [None, tree, None])
+        self.assertEqual((by_hand.get_start(), by_hand.get_end()), (0, 1))
+        with self.assertRaisesRegex(RuntimeError, "has no tokens"):
+            Tree("y", [None]).get_start()
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            tree.pretty_print()
+            Swiftlet("start: [X]\nX: \"x\"", maybe_placeholders=True).parse("").pretty_print()
+        self.assertEqual(output.getvalue().count("None"), 4)
 
 
 for test_name, (grammar, texts, start) in RULE_CASES.items():

@@ -70,6 +70,14 @@ pub trait Actions<'t> {
         children: Children<'_, Self::Value>,
     ) -> Result<Self::Value, Self::Error>;
 
+    /// Returns the value for a symbol of a `[...]` that the text left out, such as `None`. Only
+    /// parsers with [`maybe_placeholders`](crate::ParserConfig::maybe_placeholders) need it.
+    ///
+    /// Unless it is overridden, it fails with [`ParseError::NoValueForMissing`].
+    fn missing(&mut self) -> Result<Self::Value, Self::Error> {
+        Err(SwiftletError::from(ParseError::NoValueForMissing).into())
+    }
+
     /// Like `rule`, but also gets the number of the rule, which is faster to compare. Only code
     /// that `grammar!` generates knows these numbers.
     #[doc(hidden)]
@@ -180,6 +188,7 @@ pub(crate) fn run_on_tree<'t, A: Actions<'t>>(
                     tasks.extend(children.iter().rev().map(Task::Visit));
                     continue;
                 }
+                Task::Visit(Ast::Missing) => actions.missing()?,
                 Task::Build(name, first) => {
                     actions.rule(name, Children::new(values.drain(first..), name.span))?
                 }

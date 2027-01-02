@@ -16,6 +16,7 @@ fn describe(ast: &Ast) -> String {
             token.end(),
             token.line()
         ),
+        Ast::Missing => "None".to_string(),
         Ast::Tree(name, children) => {
             let children: Vec<String> = children.iter().map(describe).collect();
             format!("{name}({})", children.join(", "))
@@ -38,6 +39,10 @@ impl<'t> Actions<'t> for Describe {
         ))
     }
 
+    fn missing(&mut self) -> Result<String, SwiftletError> {
+        Ok("None".to_string())
+    }
+
     fn rule(&mut self, rule: &str, children: Children<String>) -> Result<String, SwiftletError> {
         let children: Vec<String> = children.collect();
         Ok(format!("{rule}({})", children.join(", ")))
@@ -53,11 +58,14 @@ fn check(grammar: &str, texts: &[&str]) {
         (Algorithm::CLR, Ambiguity::Resolve),
         (Algorithm::LALR, Ambiguity::Resolve),
     ] {
-        for keep_all_tokens in [true, false] {
+        for (keep_all_tokens, maybe_placeholders) in
+            [(true, false), (false, false), (true, true), (false, true)]
+        {
             let config = ParserConfig::default()
                 .algorithm(algorithm.clone())
                 .ambiguity(ambiguity.clone())
-                .keep_all_tokens(keep_all_tokens);
+                .keep_all_tokens(keep_all_tokens)
+                .maybe_placeholders(maybe_placeholders);
             let (trees, actions) = (swiftlet.parser(config.clone()), swiftlet.parser(config));
             // After enough text, Earley switches to LR tables.
             for _ in 0..100 {
@@ -74,6 +82,42 @@ fn check(grammar: &str, texts: &[&str]) {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn actions_see_what_is_missing() {
+    let words = "\nA: \"a\"\nB: \"b\"\nX: \"x\"";
+    for (grammar, texts) in [
+        ("start: X [\"y\" A] [B]", ["x", "xya", "xyab"]),
+        ("!start: [A] \"y\" [\"z\" B] | x\nx: X", ["y", "ayzb", "x"]),
+        ("?start: [_h]\n_h: [A] B [_h]", ["", "b", "abbab"]),
+        ("start: item\nitem: X [A] [item]", ["x", "xaxxa", "xxx"]),
+        // Ambiguous, so the LR algorithms only report a conflict.
+        (
+            "start: [A] start [B] | X | start start",
+            ["x", "axb", "xxb"],
+        ),
+    ] {
+        check(&format!("{grammar}{words}"), &texts);
+    }
+}
+
+#[test]
+fn actions_need_a_value_for_what_is_missing() {
+    let swiftlet = Swiftlet::from_str("start: \"x\" [\"y\"]").unwrap();
+    for algorithm in [Algorithm::Earley, Algorithm::CLR, Algorithm::LALR] {
+        let config = ParserConfig::default().algorithm(algorithm);
+        let parser = swiftlet.parser(config.clone());
+        assert_eq!(parser.parse_with("x", &mut Count).unwrap(), 2);
+        let parser = swiftlet.parser(config.maybe_placeholders(true));
+        assert_eq!(parser.parse_with("xy", &mut Count).unwrap(), 3);
+        let error = parser.parse_with("x", &mut Count).unwrap_err();
+        assert!(matches!(
+            error,
+            SwiftletError::Parse(ParseError::NoValueForMissing)
+        ));
+        assert!(error.to_string().contains("method `missing`"), "{error}");
     }
 }
 

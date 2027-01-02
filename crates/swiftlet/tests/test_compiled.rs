@@ -43,11 +43,14 @@ const AMBIGUOUS: &str = r#"
 
 fn configs(algorithms: &[Algorithm]) -> Vec<ParserConfig> {
     let configs = algorithms.iter().flat_map(|algorithm| {
-        [true, false].map(|keep_all_tokens| {
-            ParserConfig::default()
-                .algorithm(algorithm.clone())
-                .keep_all_tokens(keep_all_tokens)
-        })
+        [(true, false), (false, false), (true, true), (false, true)].map(
+            |(keep_all_tokens, maybe_placeholders)| {
+                ParserConfig::default()
+                    .algorithm(algorithm.clone())
+                    .keep_all_tokens(keep_all_tokens)
+                    .maybe_placeholders(maybe_placeholders)
+            },
+        )
     });
     configs.collect()
 }
@@ -202,7 +205,7 @@ fn random_grammars_work() {
 
 #[test]
 fn unsuitable_data_is_not_read() {
-    let [config, _] = &configs(&[Algorithm::LALR])[..] else {
+    let [config, ..] = &configs(&[Algorithm::LALR])[..] else {
         unreachable!()
     };
     let swiftlet = Swiftlet::from_str(CALC).unwrap();

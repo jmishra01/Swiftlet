@@ -124,6 +124,9 @@ pub(crate) trait Builder {
         span: Span,
     ) -> Result<Self::Node, Self::Error>;
 
+    /// Builds the node for a symbol of a `[...]` that the text left out.
+    fn missing(&mut self) -> Result<Self::Node, Self::Error>;
+
     /// Builds the root for a hidden start rule, which gets no node otherwise.
     fn root(
         &mut self,
@@ -195,6 +198,10 @@ impl Builder for TreeBuilder<'_> {
         Ok(Ast::Tree(name, list))
     }
 
+    fn missing(&mut self) -> Result<Ast, SwiftletError> {
+        Ok(Ast::Missing)
+    }
+
     fn root(&mut self, name: &str, children: Vec<Ast>, span: Span) -> Result<Ast, SwiftletError> {
         Ok(Ast::Tree(NodeName::from(name).at(span), children))
     }
@@ -264,6 +271,13 @@ impl<'t, A: Actions<'t>> Builder for ActionBuilder<'t, '_, A> {
                 value,
                 rule: Some(rule as u32),
             })
+            .map_err(BuildError::Action)
+    }
+
+    fn missing(&mut self) -> Result<Self::Node, Self::Error> {
+        self.actions
+            .missing()
+            .map(|value| Tagged { value, rule: None })
             .map_err(BuildError::Action)
     }
 
@@ -1092,10 +1106,12 @@ valid texts."
     }
 
     #[inline]
-    /// Executes reduce action and performs goto transition.
+    /// Executes reduce action and performs goto transition. `missing` is the number of nodes that
+    /// `fill` added for this rule.
     fn reduce_action<B: Builder>(
         &self,
         pos: usize,
+        missing: usize,
         stack: &mut Vec<StackEntry>,
         nodes: &mut Vec<B::Node>,
         memory: &Memory,
@@ -1105,7 +1121,7 @@ valid texts."
         let below = stack.len() - shape.len as usize;
         let first_node = stack
             .get(below)
-            .map_or(nodes.len(), |entry| entry.first_node);
+            .map_or(nodes.len() - missing, |entry| entry.first_node);
 
         // The nodes of a hidden rule, and the only node of an expanded or aliased one, already
         // are where the rule that uses them looks for its children.
@@ -1161,6 +1177,29 @@ valid texts."
         }
         let spans = symbols.iter().map(|entry| entry.span);
         spans.fold(Span::NONE, Span::join)
+    }
+
+    /// Adds the nodes for what is missing in rule `pos` before it is reduced.
+    fn fill<B: Builder>(
+        &self,
+        pos: usize,
+        stack: &[StackEntry],
+        undecided: &mut [Undecided],
+        nodes: &mut Vec<B::Node>,
+        builder: &mut B,
+    ) -> Result<(), B::Error> {
+        let below = stack.len() - self.shapes[pos].len as usize;
+        // From the last one on, so that the places of the others stay right.
+        for before in self.rules[pos].missing.iter().rev() {
+            let place = below + before;
+            let index = stack.get(place).map_or(nodes.len(), |next| next.first_node);
+            nodes.insert(index, builder.missing()?);
+            let later = undecided.iter_mut().rev();
+            later
+                .take_while(|token| token.place >= place)
+                .for_each(|token| token.next_node += 1);
+        }
+        Ok(())
     }
 
     /// Settles which undecided tokens stay in the tree before rule `pos` is reduced, adds them to
@@ -2006,15 +2045,17 @@ impl LrParser {
         builder: &mut B,
         next_token: impl FnMut(&mut Tokenizer, usize) -> Lookahead,
     ) -> Result<B::Node, B::Error> {
-        if self.is_undecided.contains(&true) {
+        let has_missing = || self.rules.iter().any(|rule| !rule.missing.is_empty());
+        if self.is_undecided.contains(&true) || has_missing() {
             self.run_loop::<true, B>(tokenizer, builder, next_token)
         } else {
             self.run_loop::<false, B>(tokenizer, builder, next_token)
         }
     }
 
-    /// Does the work of `run`. `MARKED` is whether some tokens are undecided, so that grammars
-    /// without a `!rule` do not pay for it.
+    /// Does the work of `run`. `MARKED` is whether some tokens are undecided, or some parts can be
+    /// missing in the tree, so that parsers without a `!rule` or `maybe_placeholders` do not pay for
+    /// it.
     fn run_loop<const MARKED: bool, B: Builder>(
         &self,
         tokenizer: &mut Tokenizer,
@@ -2080,6 +2121,17 @@ impl LrParser {
                 Cell::Reduce(rule) => {
                     reductions += 1;
                     let rule = rule as usize;
+                    let mut missing = 0;
+                    if MARKED && !self.rules[rule].missing.is_empty() {
+                        missing = self.rules[rule].missing.len();
+                        let filled = self
+                            .fill(rule, &stack, &mut undecided, &mut nodes, builder)
+                            .and_then(|()| Ok(memory.add(missing * B::TOKEN_BYTES)?));
+                        if let Err(error) = filled {
+                            B::discard(nodes);
+                            return Err(error);
+                        }
+                    }
                     if MARKED && !undecided.is_empty() {
                         let height = stack.len();
                         let counted = self
@@ -2091,7 +2143,7 @@ impl LrParser {
                         }
                     }
                     let reduced =
-                        self.reduce_action(rule, &mut stack, &mut nodes, &memory, builder);
+                        self.reduce_action(rule, missing, &mut stack, &mut nodes, &memory, builder);
                     if let Err(error) = reduced {
                         B::discard(nodes);
                         return Err(error);

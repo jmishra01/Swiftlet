@@ -266,6 +266,13 @@ unindent does not match any outer level.\n{}\n{caret}\nHint: {UNINDENT_HINT}",
 The text is too long, or the grammar allows too many ways to read it."
     )]
     MemoryLimit { limit: usize },
+    /// The text left out a `[...]` of the grammar. With `maybe_placeholders`, the actions need the
+    /// method [`missing`](crate::actions::Actions::missing) then.
+    #[error(
+        "The text leaves out an optional part, and the actions have no value for it. \
+Add the method `missing` to them, or turn off `maybe_placeholders`."
+    )]
+    NoValueForMissing,
 }
 
 /// Public crate-level error type returned by Swiftlet APIs.
