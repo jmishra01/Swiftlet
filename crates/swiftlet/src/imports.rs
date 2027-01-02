@@ -12,6 +12,7 @@ use crate::transform::{
     undefined_terminal,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 
 type Result<T> = std::result::Result<T, SwiftletError>;
 
@@ -528,6 +529,36 @@ fn built_in_import(name: &str) -> Ast {
 pub(crate) fn unknown_built_in(name: &str) -> SwiftletError {
     let message = format!("'{name}' is not a built-in terminal, so it cannot be imported.");
     GrammarError::Parse(message).into()
+}
+
+/// Finds the file of the grammar `name` in a folder: `name.g` or `name.gmr`.
+pub(crate) fn find_file(folder: &Path, name: &str) -> Result<PathBuf> {
+    let [short, long] = ["g", "gmr"].map(|extension| folder.join(format!("{name}.{extension}")));
+    let message = match (short.exists(), long.exists()) {
+        (true, false) => return Ok(short),
+        (false, true) => return Ok(long),
+        (true, true) => format!(
+            "The grammar '{name}' is imported, but there are two files for it: `{}` and `{}`. \
+Remove or rename one of them.",
+            short.display(),
+            long.display()
+        ),
+        (false, false) if name == "common" => return Err(unknown_grammar(name)),
+        (false, false) => {
+            let lark = folder.join(format!("{name}.lark"));
+            let hint = if lark.exists() {
+                format!(" Rename `{}` to use it.", lark.display())
+            } else {
+                String::new()
+            };
+            format!(
+                "The grammar '{name}' is imported, but there is no file `{}` or `{}`.{hint}",
+                short.display(),
+                long.display()
+            )
+        }
+    };
+    Err(GrammarError::Parse(message).into())
 }
 
 /// Says that nobody gave the text of the grammar `name`.

@@ -8,16 +8,17 @@
 //! [`describe`] returns what `grammar!` needs to know to write a [`Lexer`] for the same parser.
 
 use crate::engine::ParserEngine;
-use crate::error::{GrammarError, SwiftletError};
+use crate::error::SwiftletError;
 use crate::grammar::{Algorithm, Precedence, Rule};
 use crate::lexer::{LexerConf, Symbol, TerminalDef};
 use crate::parser::earley::Prepared;
 use crate::parser::lr::LrParser;
 use crate::parser::lr_table::LrTable;
 use crate::parser_frontends::{GrammarRules, GrammarRuntime};
-use crate::{Parser, ParserConfig, Swiftlet};
+use crate::{Parser, ParserConfig, Swiftlet, imports};
 use indexmap::IndexSet;
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// Data from another version is not read, because its format or meaning may differ.
@@ -471,11 +472,14 @@ pub fn decode(data: &[u8], config: ParserConfig, lexer: Option<Lexer>) -> Option
 /// says why there is none.
 pub fn load(
     grammar: &str,
-    read: &mut dyn FnMut(&str) -> Result<String, String>,
+    read: &mut dyn FnMut(&str) -> Result<String, SwiftletError>,
 ) -> Result<Swiftlet, SwiftletError> {
-    Swiftlet::load_with(grammar, &mut |name| {
-        read(name).map_err(|message| GrammarError::Parse(message).into())
-    })
+    Swiftlet::load_with(grammar, read)
+}
+
+/// Finds the file of a grammar that is imported by one in this folder.
+pub fn find_file(folder: &Path, name: &str) -> Result<PathBuf, SwiftletError> {
+    imports::find_file(folder, name)
 }
 
 /// Like `parser`, for a grammar that imports from others. `imports` has their names and texts.

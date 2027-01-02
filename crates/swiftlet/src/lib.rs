@@ -76,7 +76,7 @@ pub use crate::span::line_column;
 
 use crate::actions::Actions;
 use crate::engine::ParserEngine;
-use crate::imports::{Source, unknown_grammar};
+use crate::imports::{Source, find_file, unknown_grammar};
 use crate::lexer::TerminalDef;
 use crate::load_grammar::load_grammar_with;
 use crate::parser_frontends::GrammarRuntime;
@@ -269,15 +269,11 @@ impl Swiftlet {
     /// Loads and validates a grammar from a file path.
     ///
     /// A grammar that it imports from, as in `%import numbers (INT, expr)`, is read from the file
-    /// `numbers.lark` in the same folder.
+    /// `numbers.g` or `numbers.gmr` in the same folder. The file at `path` can have any name.
     pub fn from_file(path: &str) -> Result<Self, SwiftletError> {
         let folder = Path::new(path).parent().unwrap_or(Path::new(""));
         Self::load_with(&read_file(path)?, &mut |name| {
-            let path = folder.join(format!("{name}.lark"));
-            if name == "common" && !path.exists() {
-                return Err(unknown_grammar(name));
-            }
-            read_file(&path.to_string_lossy())
+            read_file(&find_file(folder, name)?.to_string_lossy())
         })
     }
 

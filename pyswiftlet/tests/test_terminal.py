@@ -164,9 +164,9 @@ class TerminalTests(unittest.TestCase):
         grammar = "start: x\n%import other (x)"
         other = 'x: "a"'
         with tempfile.TemporaryDirectory() as temp_dir:
-            (Path(temp_dir) / "main.lark").write_text(grammar, encoding="utf-8")
-            (Path(temp_dir) / "other.lark").write_text(other, encoding="utf-8")
-            from_file = Swiftlet.from_file(str(Path(temp_dir) / "main.lark"))
+            (Path(temp_dir) / "main.gmr").write_text(grammar, encoding="utf-8")
+            (Path(temp_dir) / "other.g").write_text(other, encoding="utf-8")
+            from_file = Swiftlet.from_file(str(Path(temp_dir) / "main.gmr"))
         for parser in (from_file, Swiftlet(grammar, imports={"other": other})):
             self.assertEqual(parser.parse("a").get_children()[0].get_name(), "x")
         with self.assertRaisesRegex(ValueError, "it was not given"):

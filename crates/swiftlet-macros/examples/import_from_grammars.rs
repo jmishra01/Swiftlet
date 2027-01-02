@@ -1,9 +1,9 @@
 //! Uses the rules of a grammar file in `grammar!`.
 //!
-//! The macro reads `arithmetic.lark`, which is next to this file, while the program compiles. The
+//! The macro reads `arithmetic.gmr`, which is next to this file, while the program compiles. The
 //! finished program does not need it.
 //!
-//! Try to rename `sum` in `arithmetic.lark`: the program no longer compiles.
+//! Try to rename `sum` in `arithmetic.gmr`: the program no longer compiles.
 
 use swiftlet::actions::{Children, Lexeme};
 use swiftlet::error::SwiftletError;
@@ -28,7 +28,7 @@ fn operands(mut children: Children<f64>) -> (f64, f64) {
     }
 }
 
-// The imported rules have methods too. Names after `->` are the same as in `arithmetic.lark`.
+// The imported rules have methods too. Names after `->` are the same as in `arithmetic.gmr`.
 impl<'t> PrintActions<'t> for Calculator {
     type Value = f64;
     type Error = SwiftletError;

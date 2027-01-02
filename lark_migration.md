@@ -146,8 +146,8 @@ Since 0.14.0, rules and terminals can come from other grammar files, without the
 | `%import .numbers (INT, expr)` | `%import numbers (INT, expr)` |
 | `%import .numbers.expr` | `%import numbers (expr)` |
 
-Swiftlet reads `numbers.lark` in the folder of the grammar. For a grammar in a string, pass the others with
-`imports={"numbers": ...}`. As in Lark, rules and terminals that are not in the list get a prefix, such as
+Swiftlet reads `numbers.g` or `numbers.gmr` in the folder of the grammar, so rename the files that end in
+`.lark`. For a grammar in a string, pass the others with `imports={"numbers": ...}`. As in Lark, rules and terminals that are not in the list get a prefix, such as
 `numbers__digit`. Two things differ:
 
 - Names after `->` and built-in terminals get no prefix: `-> add` stays `add`, where Lark has `numbers__add`.

@@ -25,8 +25,8 @@ grammar! {
 }
 
 const IMPORTS: [(&str, &str); 2] = [
-    ("numbers", include_str!("numbers.lark")),
-    ("digits", include_str!("digits.lark")),
+    ("numbers", include_str!("numbers.gmr")),
+    ("digits", include_str!("digits.g")),
 ];
 
 #[test]

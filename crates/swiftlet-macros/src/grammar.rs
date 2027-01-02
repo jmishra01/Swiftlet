@@ -5,9 +5,9 @@ extern crate proc_macro;
 use crate::lexer;
 use proc_macro2::{Literal, Span, TokenStream};
 use quote::quote;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use swiftlet::compiled;
-use swiftlet::error::{ParseError, SwiftletError};
+use swiftlet::error::{GrammarError, ParseError, SwiftletError};
 use swiftlet::grammar::Algorithm;
 use swiftlet::{Ambiguity, Parser, ParserConfig};
 use syn::parse::{Parse, ParseStream};
@@ -22,14 +22,19 @@ struct Import {
 
 impl Import {
     /// Reads the grammar `name` from the folder of the Rust file `source`.
-    fn read(name: &str, source: Option<&Path>) -> std::result::Result<(Self, String), String> {
-        let source = source.ok_or_else(|| {
-            format!("cannot import from '{name}', because the folder of this file is not known")
+    fn read(
+        name: &str,
+        source: Option<&Path>,
+    ) -> std::result::Result<(Self, String), SwiftletError> {
+        let folder = source.and_then(Path::parent).ok_or_else(|| {
+            GrammarError::Parse(format!(
+                "cannot import from '{name}', because the folder of this file is not known"
+            ))
         })?;
-        let path: PathBuf = source.with_file_name(format!("{name}.lark"));
-        let failed = |error| {
-            let path = path.display();
-            format!("cannot import from '{name}', because `{path}` cannot be read: {error}")
+        let path = compiled::find_file(folder, name)?;
+        let failed = |source| SwiftletError::GrammarFileReadError {
+            path: path.display().to_string(),
+            source,
         };
         let text = std::fs::read_to_string(&path).map_err(failed)?;
         let absolute = std::path::absolute(&path).map_err(failed)?;

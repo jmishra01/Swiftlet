@@ -53,7 +53,7 @@ mod lexer;
 ///
 /// # Importing from other grammars
 ///
-/// `%import numbers (INT, expr)` reads the file `numbers.lark` in the folder of the Rust file when
+/// `%import numbers (INT, expr)` reads the file `numbers.g` or `numbers.gmr` in the folder of the Rust file when
 /// the program is compiled. The program does not need it later on.
 ///
 /// # Actions

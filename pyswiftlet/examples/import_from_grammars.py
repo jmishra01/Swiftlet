@@ -1,6 +1,6 @@
 """Uses the rules of one grammar in two others.
 
-``arithmetic.lark`` describes calculations. ``settings.lark`` imports them from that file, and so does a
+``arithmetic.gmr`` describes calculations. ``settings.gmr`` imports them from that file, and so does a
 grammar in a string.
 """
 
@@ -20,7 +20,7 @@ start: "print" sum
 
 @v_args(inline=True)
 class Calculate(Transformer):
-    """Calculates imported rules. Names after ``->`` are the same as in ``arithmetic.lark``."""
+    """Calculates imported rules. Names after ``->`` are the same as in ``arithmetic.gmr``."""
 
     def number(self, text):
         return float(text)
@@ -44,14 +44,14 @@ class Calculate(Transformer):
 def main() -> None:
     # A grammar in a file finds the other one in its own folder.
     settings = Swiftlet.from_file(
-        str(FOLDER / "settings.lark"), algorithm="lalr", keep_all_tokens=False
+        str(FOLDER / "settings.gmr"), algorithm="lalr", keep_all_tokens=False
     )
     text = "width = 2 * (3 + 4); height = 12 - 1.5;"
     for name, value in settings.parse(text, transformer=Calculate()):
         print(f"{name} = {value:g}")
 
     # A grammar in a string gets the others by name.
-    arithmetic = (FOLDER / "arithmetic.lark").read_text(encoding="utf-8")
+    arithmetic = (FOLDER / "arithmetic.gmr").read_text(encoding="utf-8")
     printer = Swiftlet(
         PRINT,
         algorithm="lalr",

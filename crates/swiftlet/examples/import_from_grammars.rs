@@ -1,12 +1,12 @@
 //! Uses the rules of one grammar in two others.
 //!
-//! `arithmetic.lark` describes calculations. `settings.lark` imports them from that file, and so does a
+//! `arithmetic.gmr` describes calculations. `settings.gmr` imports them from that file, and so does a
 //! grammar in a string.
 
 use swiftlet::error::SwiftletError;
 use swiftlet::{Algorithm, Ast, ParserConfig, Swiftlet};
 
-const SETTINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/settings.lark");
+const SETTINGS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/settings.gmr");
 
 /// Returns the text of a token.
 fn word(node: &Ast) -> &str {
@@ -15,7 +15,7 @@ fn word(node: &Ast) -> &str {
         .word()
 }
 
-/// Calculates the value of an imported rule. Names after `->` are the same as in `arithmetic.lark`.
+/// Calculates the value of an imported rule. Names after `->` are the same as in `arithmetic.gmr`.
 fn calculate(node: &Ast) -> f64 {
     let (name, children) = node.as_tree().expect("calculations are trees");
     let value = |index: usize| calculate(&children[index]);
@@ -24,7 +24,7 @@ fn calculate(node: &Ast) -> f64 {
         "sub" => value(0) - value(1),
         "mul" => value(0) * value(1),
         "number" => word(&children[0]).parse().expect("a number"),
-        _ => unreachable!("arithmetic.lark has no '{name}'"),
+        _ => unreachable!("arithmetic.gmr has no '{name}'"),
     }
 }
 
@@ -50,7 +50,7 @@ fn main() -> Result<(), SwiftletError> {
         %import WS
         %ignore WS
     "#;
-    let arithmetic = include_str!("arithmetic.lark");
+    let arithmetic = include_str!("arithmetic.gmr");
     let print = Swiftlet::from_str_with_imports(grammar, [("arithmetic", arithmetic)])?;
     let tree = print.parser(config).parse("print 1 + 2 * 3")?;
     println!(

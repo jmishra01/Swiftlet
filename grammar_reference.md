@@ -590,7 +590,7 @@ With the name of a grammar in front, `%import` takes rules and terminals from th
     start: "print" sum
     %import numbers (sum, INT)
 
-If the grammar is in a file, this reads `numbers.lark` in the same folder:
+If the grammar is in a file, this reads `numbers.g` or `numbers.gmr` in the same folder:
 
     sum: value ("+" value)*
     value: INT | "(" sum ")"
@@ -601,7 +601,7 @@ If it is a string, give the other grammars by name:
 | | |
 |---|---|
 | Rust | `Swiftlet::from_str_with_imports(grammar, [("numbers", numbers)])` |
-| Rust, `grammar!` | nothing to do: it reads `numbers.lark` in the folder of the Rust file when the program is compiled |
+| Rust, `grammar!` | nothing to do: it reads `numbers.g` or `numbers.gmr` in the folder of the Rust file when the program is compiled |
 | Python | `Swiftlet(grammar, imports={"numbers": numbers})` |
 | JavaScript | `Swiftlet.create(grammar, { imports: { numbers } })` |
 
@@ -616,7 +616,7 @@ The list can have rules, terminals and templates. To import from several grammar
     %import WS
     %ignore WS
 
-Here, `dates.lark` could be:
+Here, `dates.gmr` could be:
 
     date: YEAR "-" value "-" value
     value: /[0-9]{2}/
@@ -639,6 +639,7 @@ Examples: [Rust](crates/swiftlet/examples/import_from_grammars.rs),
 - `%ignore` and `%reserve` in the other grammar do not come along. `%left` and `%right` there are an error, because the trees
   could be different without them.
 - The other grammar can import from more grammars. If two of them use the same rule or terminal, there is only one of it.
+- If a folder has both `numbers.g` and `numbers.gmr`, that is an error. The main grammar in `from_file` can have any extension.
 - Names of grammars have only lowercase letters, digits and `_`.
 
 ------------------------------------------------------------------------

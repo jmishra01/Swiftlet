@@ -42,10 +42,10 @@ fn files_are_found_next_to_the_grammar() {
         &[
             ("main.txt", "start: \"print\" sum\n%import numbers (sum)"),
             (
-                "numbers.lark",
+                "numbers.gmr",
                 "\u{feff}\n\nsum: n (\"+\" n)*\r\n%import digits (n)\r\n",
             ),
-            ("digits.lark", "n: INT // the last line\n%import INT"),
+            ("digits.g", "n: INT // the last line\n%import INT"),
         ],
     );
     let swiftlet = folder.load("main.txt").unwrap();
@@ -56,28 +56,48 @@ fn files_are_found_next_to_the_grammar() {
 }
 
 #[test]
-fn missing_files_are_reported_with_their_path() {
-    let folder = Folder::new("missing", &[("main.lark", "start: x\n%import other (x)")]);
-    let error = folder.load("main.lark").err().unwrap();
-    assert!(
-        matches!(&error, SwiftletError::GrammarFileReadError { path, .. }
-        if path.ends_with("other.lark"))
+fn both_extensions_are_found_but_not_at_once() {
+    let main = ("main.txt", "start: x\n%import other (x)");
+    for (name, file) in [("short", "other.g"), ("long", "other.gmr")] {
+        let folder = Folder::new(name, &[main, (file, "x: \"a\"")]);
+        assert!(folder.load("main.txt").is_ok());
+    }
+    let folder = Folder::new(
+        "both",
+        &[main, ("other.g", "x: \"a\""), ("other.gmr", "x: \"b\"")],
     );
+    let error = message(folder.load("main.txt"));
+    assert!(error.contains("there are two files for it"), "{error}");
+}
+
+#[test]
+fn missing_files_are_reported_with_their_path() {
+    let main = ("main.gmr", "start: x\n%import other (x)");
+    let folder = Folder::new("missing", &[main]);
+    let error = message(folder.load("main.gmr"));
+    for part in ["there is no file", "other.g`", "other.gmr`"] {
+        assert!(error.contains(part), "{error}");
+    }
+    assert!(!error.contains("Rename"), "{error}");
+    // Lark has another extension.
+    let folder = Folder::new("lark", &[main, ("other.lark", "x: \"a\"")]);
+    let error = message(folder.load("main.gmr"));
+    assert!(error.contains("other.lark` to use it."), "{error}");
     let folder = Folder::new(
         "common",
-        &[("main.lark", "start: INT\n%import common (INT)")],
+        &[("main.gmr", "start: INT\n%import common (INT)")],
     );
-    assert!(message(folder.load("main.lark")).contains("`%import (INT, WS)`"));
+    assert!(message(folder.load("main.gmr")).contains("`%import (INT, WS)`"));
 }
 
 #[test]
 fn a_file_that_imports_itself_is_a_circle() {
     let folder = Folder::new(
         "circle",
-        &[("main.lark", "start: x\nx: \"a\"\n%import main (x)")],
+        &[("main.gmr", "start: x\nx: \"a\"\n%import main (x)")],
     );
     let expected = "Grammars cannot import each other in a circle: 'main' imports 'main'.";
-    assert!(message(folder.load("main.lark")).contains(expected));
+    assert!(message(folder.load("main.gmr")).contains(expected));
 }
 
 #[test]

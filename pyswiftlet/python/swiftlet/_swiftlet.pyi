@@ -170,7 +170,8 @@ class Swiftlet:
     ) -> Swiftlet:
         """Construct a parser from a grammar file path.
 
-        ``%import numbers (INT, expr)`` reads ``numbers.lark`` in the same folder.
+        ``%import numbers (INT, expr)`` reads ``numbers.g`` or ``numbers.gmr`` in the
+        same folder.
         """
 
     def parse(self, text: str, transformer: Transformer | None = None) -> Tree | Any:
