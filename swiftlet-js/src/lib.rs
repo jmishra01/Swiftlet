@@ -132,7 +132,11 @@ impl Parser {
         keep_all_tokens: bool,
         imports: &[String],
     ) -> Result<Self, Failure> {
-        let imports = imports.chunks_exact(2).map(|pair| (&pair[0], &pair[1]));
+        let imports = imports
+            .as_chunks()
+            .0
+            .iter()
+            .map(|[name, text]| (name, text));
         let config = ParserConfig::default()
             .start(start.to_string())
             .algorithm(match algorithm {
